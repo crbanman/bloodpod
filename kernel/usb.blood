@@ -1,6 +1,6 @@
-// EP0 only. Descriptors are little-endian words for the uncached DMA buffer.
+// EP0 control and EP2 bulk OUT. Descriptors are little-endian words for the uncached DMA buffer.
 // 1209:0001 is shared by private experiments. Never ship this VID/PID.
-priv fn descriptor(mut tx: [u32], value: u32, language: u32) -> u32 {
+priv fn descriptor(mut tx: [u32], value: u32, language: u32, full_speed: bool) -> u32 {
     if value == 0x0301 && language == 0x0409 {
         tx[0] = 0x00420312
         tx[1] = 0x006f006c
@@ -20,12 +20,14 @@ priv fn descriptor(mut tx: [u32], value: u32, language: u32) -> u32 {
             18
         }
         0x0200 | 0x0700 => {
-            tx[0] = 0x00120009 | value
+            tx[0] = 0x00190009 | value
             tx[1] = 0x80000101
             tx[2] = 0x00040932
-            tx[3] = 0x42ff0000
-            tx[4] = 0x0001
-            18
+            tx[3] = 0x42ff0100
+            tx[4] = 0x05070001
+            tx[5] = if full_speed == (value == 0x0200) { 0x00400202 } else { 0x02000202 }
+            tx[6] = 0
+            25
         }
         0x0300 => {
             tx[0] = 0x04090304
@@ -42,7 +44,7 @@ priv fn descriptor(mut tx: [u32], value: u32, language: u32) -> u32 {
 }
 
 // Two setup words: bmRequestType/bRequest/wValue and wIndex/wLength.
-// Return a single packet length, STALL, SET_ADDRESS, restart or stack scan.
+// Return a packet length, STALL or an action for the board driver.
 @export("usb_setup")
 @overflow(wrap)
 pub fn usb_setup(
@@ -55,7 +57,7 @@ pub fn usb_setup(
     let index = params & 0xffff
     let size = params >> 16
     if op == 0x0680 && size != 0 {
-        let n = descriptor(mut tx, value, index)
+        let n = descriptor(mut tx, value, index, log[14] != 0)
         if n == stall { return stall }
         return if n < size { n } else { size }
     }
@@ -80,10 +82,11 @@ pub fn usb_setup(
         return 1
     }
     if request == 0x0b01 && params == 0 { return 0 }
-    if request == 0x81 && params == 0x20000 {
+    if (request == 0x81 && params == 0x20000) || (request == 0x82 && params == 0x20002) {
         tx[0] = 0
         return 2
     }
+    if op == 0x60c0 || op == 0x6340 || op == 0x64c0 { return TRANSFER }
     if request == 0x425051c0 && params == 0x200000 {
         tx[0] = 0x444f5042 // BPOD
         tx[1] = 1

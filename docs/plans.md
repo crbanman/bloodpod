@@ -7,7 +7,6 @@ constraints in the architecture notes.
 
 - **Power.** Read battery level and charging state, then verify sleep and wake on the iPod.
 - **Display.** Control backlight brightness and support efficient full-frame and partial updates.
-- **USB.** Transfer arbitrary data to and from bounded RAM buffers and handle interrupted transfers.
 - **Storage.** Identify the storage hardware and layout using read-only probes.
 - **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.
 

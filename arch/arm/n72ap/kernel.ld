@@ -69,12 +69,17 @@ SECTIONS {
         bss_start = .;
         *(.bss .bss.* COMMON)
         . = ALIGN(4);
-        /* Only the capture ID and run count need initialization. */
+        /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
+        transfer_state = .;
+        . += 9 * 4;
         snapshot = .;
         . += 8;
         bss_end = .;
         . += LENGTH(display);
         snapshot_words = ABSOLUTE((. - snapshot) / 4);
+        transfer_banks = .;
+        . += 2 * 256K;
+        transfer_words = ABSOLUTE((. - transfer_banks) / 4);
         /* Private user data and descending stack end at the table boundary. */
         . = ALIGN(. + 4K, 16K) - 4K;
         user_data = .;

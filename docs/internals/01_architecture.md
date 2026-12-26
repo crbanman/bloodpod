@@ -64,8 +64,8 @@ including a reserved low page and framebuffer. Only unused space above
 `stack_top` in the kernel window is available for growth. Leave the rest
 unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
-reserve the full touch buffer. BSS includes the screenshot buffer and
-32 KiB of translation tables.
+reserve the full touch buffer. BSS includes the screenshot buffer, two
+256 KiB RAM transfer buffers and 32 KiB of translation tables.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build an identity
@@ -223,8 +223,9 @@ or idle response arrives.
 After touch startup, [Blood](../../kernel/usb_init.blood) brings up
 the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-otg-phy.c)
 and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
-endpoint zero. Only two fixed 64-byte buffers are used for
-DMA. This assumes identity mapping and disabled caches. Clock and controller
+control endpoint zero and bulk OUT endpoint two. DMA is confined to two
+64-byte control buffers and a separate 512-byte bulk buffer. This assumes
+identity mapping and disabled caches. Clock and controller
 setup waits are bounded so the button loop can still run without a host.
 
 [Blood](../../kernel/usb.blood) handles one-packet control requests. The
@@ -233,6 +234,23 @@ signature before sending commands. Any connected host can issue the requests
 on a configured device. Use a trusted USB host. The board waits for
 the IN status completion before writing the watchdog. A bus reset cancels
 the request and clears configuration while preserving recent events.
+
+[RAM transfers](../../kernel/transfer.blood) use two kernel-only, non-executable
+banks. Request 0x60 reports `BPR1`, capacity, published and pending
+(ID, length, CRC32) triples, received bytes and prefix CRC32 as little-endian
+words. Zero IDs mean empty slots. Request 0x64 reads the published ID in
+wValue at a 64-byte packet index in wIndex. Request 0x63 swaps banks only
+when wValue names the pending upload and its length and running CRC32 match.
+
+EP2 accepts one packet at a time so display updates can delay processing
+without tying up control requests. Three words (0x4250, length and CRC32)
+begin an upload and assign a fresh nonzero 16-bit ID. Each subsequent packet
+contains a 16-bit index, the ID and 60 data bytes, fitting both full and
+high speed. Only the final packet may be shorter. The driver processes bulk
+completion before a simultaneous control request. Only valid sequential
+packets advance the prefix. A USB reset drops the pending DMA transaction
+and preserves completed packets. A kernel restart clears both IDs. CRC32
+detects transmission errors and provides no authentication.
 
 Request 0x58 queues the fixed user test with no payload. A concurrent start
 stalls. Request 0x59 returns seven words after the log ring containing the
@@ -275,7 +293,8 @@ FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb
 The tests observe the watchdog write in RAM. The direct boot also injects
 a stalled SPI transfer and a synthetic touch through the FIFO registers.
 It checks the resulting error and contact frames. [Synthetic USB events](../../tests/usb.gdb)
-check the endpoint buffers, log access and restart acknowledgement.
+check the endpoint buffers, [interrupted transfers](../../tests/transfer.gdb),
+log access and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,
 stack use, return from idle and fallback on a stuck level.
 The [user test](../../tests/user.gdb) interrupts the running loop, checks

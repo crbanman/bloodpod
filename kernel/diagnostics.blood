@@ -1,6 +1,6 @@
 // Shared with USB. Header words 0..5 are configuration, newest sequence,
-// retained count, bad replies, good reports and last fault. Words 6..15 are
-// touch timing and reply scratch, 16..19 are timer statistics.
+// retained count, bad replies, good reports and last fault. Words 6..13 hold
+// touch timing and reply scratch, 14 USB speed and 16..19 timer statistics.
 priv const LOG_HEADER: u32 = 20
 @overflow(wrap)
 priv fn record(mut log: [u32], now: u32, kind: u32, detail: u32, retries: u32) {

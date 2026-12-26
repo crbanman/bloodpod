@@ -1,9 +1,11 @@
 """Exercise USB reports without opening hardware."""
 import contextlib
+import ctypes
 import errno
 import io
 import runpy
 import struct
+import zlib
 from unittest.mock import patch
 
 reader = runpy.run_path("tools/bloodpod.py")
@@ -103,3 +105,57 @@ with patch.dict(drive.__globals__, control=gesture_packet):
         else:
             raise AssertionError("Interrupted button hold completed")
     assert packets[-2:] == [(0x5c, 4, 0), (0x5e, 0x4250, 0)]
+
+
+# Exercise USBDEVFS_BULK framing and control reads, including a binary tail.
+data = bytes(range(64)) + b"\xff\0x"
+crc = zlib.crc32(data)
+prefix = zlib.crc32(data[:60])
+info = reader["Transfer"](128, 0, 0, 0, 7, len(data), crc, 60, prefix)
+complete = reader["Transfer"](128, 7, len(data), crc, 0, 0, 0, 0, 0)
+
+
+def ram_packet(fd, ioctl, setup):
+    if ioctl == 0x8004550f:
+        assert setup == bytes(4)
+        return 0
+    if ioctl & 0xffff == 0x5502:
+        endpoint, size, _, address = struct.unpack("@IIIP", setup)
+        assert endpoint == 2 and size <= 64
+        packets.append(ctypes.string_at(address, size))
+        return size
+    direction, request, value, index, size, _, address = struct.unpack("@BBHHHIP", setup)
+    if direction == 0x40:
+        packets.append((request, value, index, ctypes.string_at(address, size)))
+    else:
+        assert direction == 0xc0
+        if request == 0x60:
+            result = struct.pack("<4s9I", b"BPR1", *next(reports))
+        else:
+            assert (request, value) == (0x64, 7)
+            result = data[index * 64:][:64]
+        assert len(result) == size
+        ctypes.memmove(address, result, size)
+    return size
+
+
+with patch("fcntl.ioctl", side_effect=ram_packet), contextlib.redirect_stdout(io.StringIO()):
+    packets.clear()
+    reports = iter([complete])
+    reader["put"](None, info, data)
+    assert packets == [struct.pack("<HH", 1, 7) + data[60:], (0x63, 7, 0, b"")]
+    assert reader["get"](None, complete) == data
+    try:
+        reader["get"](None, complete._replace(crc=crc ^ 1))
+    except SystemExit as exc:
+        assert "CRC32" in str(exc)
+    else:
+        raise AssertionError("Returned unverified bytes")
+
+    # A matching target with a corrupt prefix requires a fresh upload.
+    packets.clear()
+    reports = iter([info._replace(pending=8, received=0, prefix=0), complete._replace(published=8)])
+    reader["put"](None, info._replace(prefix=prefix ^ 1), data)
+    assert packets == [struct.pack("<III", 0x4250, len(data), crc),
+                       struct.pack("<HH", 0, 8) + data[:60],
+                       struct.pack("<HH", 1, 8) + data[60:], (0x63, 8, 0, b"")]

@@ -84,6 +84,7 @@ check_frame
 setup 0x00010900 0 0
 ack
 check_frame
+source ../tests/transfer.gdb
 setup 0x425057c0 0x380000 56
 set $mem = (unsigned int*)$tx
 if $mem[0] != 128 * 1024 * 1024 || $mem[1] != 2 * 1024 * 1024 || $mem[2] != $end - $fb || $mem[3] != 4096

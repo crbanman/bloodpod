@@ -14,6 +14,7 @@ defaults to [recovery U-Boot for the next USB download](docs/operations/00_devel
 
 [USB diagnostics](docs/operations/00_development.md#live-usb-diagnostics)
 let a Linux host [drive the shell](docs/operations/00_development.md#drive-the-shell-over-usb),
+[transfer data in RAM](docs/operations/00_development.md#transfer-data-in-ram),
 capture PNG screenshots, follow the kernel log, check timer wakeups and
 restart a responsive iPod. The `user-test` command runs a built-in
 Blood program in user mode and checks preemption and recovery from a protected read.

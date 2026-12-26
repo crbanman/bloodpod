@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive BloodPod inputs, run USB diagnostics or explicitly request a restart."""
+"""Drive BloodPod inputs, transfer RAM data, run diagnostics or request a restart."""
 import argparse
 import ctypes
 import errno
@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import sys
 import time
+from typing import NamedTuple
 import zlib
 
 
@@ -41,11 +42,114 @@ def control(fd, request, value, index, size):
     return buf.raw
 
 
+def bulk_out(fd, data):
+    # USBDEVFS_BULK. One packet per request, even on a full-speed bus.
+    buf = ctypes.create_string_buffer(data, len(data))
+    request = struct.pack("@IIIP", 2, len(data), 1000, ctypes.addressof(buf))
+    count = fcntl.ioctl(fd, 0xc0005502 | (len(request) << 16), bytearray(request))
+    if count != len(data):
+        sys.exit(f"Short USB write ({count}/{len(data)})")
+
+
 def status(fd):
     magic, version, *fields = struct.unpack("<4s7I", control(fd, 0x51, 0x4250, 0, 32))
     if magic != b"BPOD" or version != 1 or fields[2] > 64:
         sys.exit("Unexpected BloodPod diagnostic protocol")
     return fields
+
+
+class Transfer(NamedTuple):
+    capacity: int
+    published: int
+    length: int
+    crc: int
+    pending: int
+    target: int
+    expected: int
+    received: int
+    prefix: int
+
+
+def transfer_info(fd):
+    try:
+        header = control(fd, 0x60, 0x4250, 0, 40)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support RAM transfers.")
+        raise
+    magic, *fields = struct.unpack("<4s9I", header)
+    info = Transfer(*fields)
+    if (magic != b"BPR1" or not 0 < info.capacity <= 65536 * 60
+            or max(info.published, info.pending) > 0xffff or info.length > info.capacity
+            or not info.received <= info.target <= info.capacity
+            or (info.received != info.target and info.received % 60)
+            or (info.pending and info.pending == info.published)):
+        sys.exit("Invalid BloodPod RAM transfer report")
+    return info
+
+
+def matches_upload(info, data, crc):
+    return (info.pending and info.target == len(data) and info.expected == crc
+            and info.prefix == zlib.crc32(data[:info.received]))
+
+
+def put(fd, info, data):
+    if len(data) > info.capacity:
+        sys.exit(f"Input exceeds the {info.capacity:,}-byte RAM buffer")
+    # Claim interface zero for bulk I/O. Closing the device releases it.
+    fcntl.ioctl(fd, 0x8004550f, bytearray(4))
+    crc = zlib.crc32(data)
+    if not matches_upload(info, data, crc):
+        bulk_out(fd, struct.pack("<III", 0x4250, len(data), crc))
+        info = transfer_info(fd)
+        if info.received or not matches_upload(info, data, crc):
+            sys.exit("RAM upload did not start")
+    for offset in range(info.received, len(data), 60):
+        header = struct.pack("<HH", offset // 60, info.pending)
+        bulk_out(fd, header + data[offset:offset + 60])
+    control(fd, 0x63, info.pending, 0, 0)
+    result = transfer_info(fd)
+    if (result.published, result.length, result.crc) != (info.pending, len(data), crc):
+        sys.exit("RAM upload did not commit")
+    resumed = f" (resumed at {info.received:,})" if info.received else ""
+    print(f"Uploaded {len(data):,} bytes  CRC32 {crc:08X}{resumed}")
+
+
+def get(fd, info):
+    if not info.published:
+        sys.exit("No data published in RAM")
+    data = bytearray()
+    for offset in range(0, info.length, 64):
+        data.extend(control(fd, 0x64, info.published, offset // 64, min(64, info.length - offset)))
+    if zlib.crc32(data) != info.crc:
+        sys.exit("RAM download CRC32 mismatch")
+    return data
+
+
+def transfer(fd, options):
+    status(fd)
+    info = transfer_info(fd)
+    if options.command == "transfer":
+        print(f"Capacity {info.capacity:,} bytes")
+        print(f"Published {info.length:,} bytes  CRC32 {info.crc:08X}" if info.published else "No published data")
+        if info.pending:
+            print(f"Pending {info.received:,}/{info.target:,} bytes  CRC32 {info.expected:08X}")
+    elif options.command == "put":
+        if options.path == "-":
+            data = sys.stdin.buffer.read(info.capacity + 1)
+        else:
+            with Path(options.path).open("rb") as source:
+                data = source.read(info.capacity + 1)
+        put(fd, info, data)
+    else:
+        write_output(options.path, get(fd, info))
+
+
+def write_output(path, data):
+    if path == "-":
+        sys.stdout.buffer.write(data)
+    else:
+        Path(path).write_bytes(data)
 
 
 def memory(fd):
@@ -268,6 +372,9 @@ def arguments(argv=None):
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
+    commands.add_parser("transfer", help="show RAM buffer and upload progress")
+    commands.add_parser("put", help="upload or resume into RAM").add_argument("path", help="file or - for stdin")
+    commands.add_parser("get", help="download verified RAM data").add_argument("path", help="file or - for stdout")
     commands.add_parser("screen", help="print the current screen and restart prompt state")
     tap = commands.add_parser("tap", help="tap a portrait pixel")
     drag = commands.add_parser("drag", help="drag between two portrait pixels")
@@ -290,6 +397,8 @@ def main():
     with device().open("r+b", buffering=0) as handle:
         if command in ("tap", "drag", "press", "screen"):
             print(drive(handle, options))
+        elif command in ("transfer", "put", "get"):
+            transfer(handle, options)
         elif command == "timer":
             status(handle)
             now, mode, ticks, waits, latch = struct.unpack("<5I", control(handle, 0x54, 0x4250, 0, 20))
@@ -299,11 +408,7 @@ def main():
         elif command == "memory":
             memory(handle)
         elif command == "screenshot":
-            data = screenshot(handle)
-            if options.output == "-":
-                sys.stdout.buffer.write(data)
-            else:
-                Path(options.output).write_bytes(data)
+            write_output(options.output, screenshot(handle))
         elif command == "user-test":
             user_test(handle)
         elif command == "restart":

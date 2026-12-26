@@ -114,7 +114,7 @@ SVC is the foreground stack. Peaks estimate the deepest word written since
 boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
-includes 32 KiB for page tables.
+includes 32 KiB for page tables and 512 KiB for USB transfer buffers.
 
 In `mode=idle`, expect about 1,000 waits per second on an untouched iPod.
 The two initial probe interrupts count toward `irqs` only. Both counters wrap
@@ -129,6 +129,29 @@ logs its first failure, powers of two, the sustained fault and recovery.
 runs from the start of the query to the event. `len_reply` is the full
 16-byte length response. The log omits coordinates and calibration data.
 A screenshot includes anything visible, including live touch coordinates.
+
+### Transfer data in RAM
+
+Use a trusted host. BloodPod holds one published file of up to 256 KiB and
+one upload in progress. The bytes have no filename on the iPod. The kernel
+never executes them or saves them to flash. Restarting clears both slots.
+
+```sh
+python3 tools/bloodpod.py put build/kernel.raw
+python3 tools/bloodpod.py transfer
+python3 tools/bloodpod.py get build/roundtrip.bin
+cmp build/kernel.raw build/roundtrip.bin
+```
+
+After a USB reset, disconnect or Ctrl+C, rerun the same `put`. The host resumes if the
+length, CRC32 and received prefix match. A different upload replaces the
+unfinished one. Until the iPod verifies the entire upload, `get` still reads
+the previous file. It checks the download CRC32 before opening the output.
+
+For a root-only USB node, keep file access under your own account with
+`sudo python3 -I tools/bloodpod.py put - < input.bin` and
+`sudo python3 -I tools/bloodpod.py get - > output.bin`. Shell redirection
+truncates the destination immediately, so use a fresh output path.
 
 ### Drive the shell over USB
 

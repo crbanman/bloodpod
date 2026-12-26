@@ -49,7 +49,7 @@ priv fn start_usb() -> u32 needs { Board } {
     if !reset_command(0x10, 0x10) || !reset_command(0x420, 0x20) { return USB_UNAVAILABLE }
     Board.write(OTG + 0x810, 13)
     Board.write(OTG + 0x814, 13)
-    Board.write(OTG + 0x81c, 0x10001)
+    Board.write(OTG + 0x81c, 0x50001)
     Board.write(OTG + 0x14, 0xffffffff)
     Board.write(OTG + 0x18, 0xc3000)
     Board.write(OTG + 8, 0x27) // DMA, INCR4. CPU IRQs remain masked.

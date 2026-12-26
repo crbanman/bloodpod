@@ -13,6 +13,8 @@ usb_rx:
     .space 64
 usb_tx:
     .space 64
+usb_bulk_rx:
+    .space 512           @ One high-speed bulk packet, isolated from EP0
 usb_state:
     .space 4             @ 0 cold, 1 listening, 2 restart status IN, -1 unavailable
 .global diagnostics
@@ -32,7 +34,7 @@ remote_input:
 .section .text.usb, "ax"
 .global usb_poll
 .type usb_poll, %function
-@ Polled DWC2 device. Only EP0 can DMA, to two fixed uncached buffers.
+@ Polled DWC2 device. EP0 and EP2 OUT use fixed uncached DMA buffers.
 usb_poll:
     push {r4-r8, lr}
     ldr r4, =OTG
@@ -50,9 +52,18 @@ usb_poll:
     str r0, [r4, #0x14]
     mov r0, #0x100             @ release global nonperiodic IN NAK
     str r0, [r4, #0x804]
+    ldr r0, [r4, #0x808]       @ DSTS enumerated speed
+    and r0, r0, #6
+    ldr r1, =diagnostics
+    str r0, [r1, #56]          @ Header word 14, zero at high speed
 check_out:
     tst r7, #0x80000
     beq check_in
+    @ Drain a completed upload packet before any simultaneous EP0
+    @ progress query or commit. The host can issue both back to back.
+    ldr r0, [r4, #0x818]       @ DAINT
+    tst r0, #0x40000
+    blne bulk_complete
     ldr r0, [r4, #0xb08]       @ DOEPINT0
     str r0, [r4, #0xb08]
     tst r0, #8
@@ -97,6 +108,18 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0x40000
+    beq transfer_control
+    ldr r1, =0x10900           @ SET_CONFIGURATION 1
+    cmp r6, r1
+    moveq r0, #1
+    beq bulk_config
+    ldr r1, =0x0b01            @ SET_INTERFACE 0
+    cmp r6, r1
+    moveq r0, #1
+    beq bulk_config
+    cmp r6, #0x900             @ SET_CONFIGURATION 0
+    beq bulk_config
     cmp r0, #0x30000
     bne check_restart
     ldr r0, =usb_tx
@@ -105,6 +128,90 @@ setup_received:
     ldr r3, =memory_words
     bl memory_report
     b transmit
+transfer_control:
+    ldr r0, =usb_tx
+    mov r2, r6
+    mov r3, r7
+    bl transfer_call
+    b transmit
+
+@ ACK of a bulk packet means the controller received it. Blood validates
+@ the contents before advancing progress. An invalid packet leaves it alone.
+bulk_complete:
+    push {r6, lr}
+    ldr r0, [r4, #0xb48]       @ DOEPINT2
+    str r0, [r4, #0xb48]
+    tst r0, #5
+    beq bulk_done
+    ldr r1, =diagnostics
+    ldr r2, [r1]
+    cmp r2, #1
+    bne bulk_done
+    tst r0, #4                 @ Discard a DMA error
+    bne bulk_again
+    ldr r0, [r1, #56]
+    cmp r0, #0
+    moveq r0, #512
+    movne r0, #64
+    ldr r1, [r4, #0xb50]       @ DOEPTSIZ2 residual
+    bic r1, r1, #0xff000000
+    bic r1, r1, #0x00f80000
+    sub r3, r0, r1
+    mov r2, #0                 @ Internal bulk dispatch, actual byte count in r3
+    ldr r0, =usb_bulk_rx
+    bl transfer_call
+bulk_again:
+    mov r2, #0                 @ Preserve DATA0/DATA1 on rearm
+    bl bulk_arm
+bulk_done:
+    pop {r6, pc}
+
+transfer_call:
+    mov r1, #16                @ Only the first 64 bytes are protocol data
+    push {r0-r3, r12, lr}      @ Packet slice, request, params and saved return
+    ldr r2, =transfer_banks
+    ldr r3, =transfer_words
+    ldr r0, =transfer_state
+    mov r1, #9
+    bl usb_transfer
+    add sp, sp, #16
+    pop {r12, pc}
+
+bulk_config:
+    mov r6, r0
+    bl bulk_stop
+    cmp r6, #0
+    movne r2, #0x10000000      @ Reset data toggle on configuration
+    blne bulk_arm
+    mov r0, #0
+    b transmit
+
+bulk_stop:
+    ldr r0, [r4, #0xb40]
+    tst r0, #0x80000000
+    movne r0, #0x48000000      @ EPDIS | SNAK
+    moveq r0, #0x08000000
+    str r0, [r4, #0xb40]
+    mvn r0, #0
+    str r0, [r4, #0xb48]
+    bx lr
+
+bulk_arm:
+    ldr r0, =diagnostics
+    ldr r0, [r0, #56]
+    cmp r0, #0
+    moveq r0, #512
+    movne r0, #64
+    ldr r1, =usb_bulk_rx
+    str r1, [r4, #0xb54]
+    orr r1, r0, #0x80000       @ One packet before NAK
+    str r1, [r4, #0xb50]
+    ldr r1, =0x84088000        @ EPENA | CNAK | bulk | USBACTEP
+    orr r0, r0, r1
+    orr r0, r0, r2
+    str r0, [r4, #0xb40]
+    bx lr
+
 check_restart:
     cmp r0, #0x20000
     moveq r1, #2
@@ -134,6 +241,7 @@ reject_request:
     b listen
 
 bus_reset:
+    bl bulk_stop
     mov r0, #0x1000
     str r0, [r4, #0x14]
     ldr r1, =diagnostics
