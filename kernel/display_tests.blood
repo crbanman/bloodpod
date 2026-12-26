@@ -27,12 +27,12 @@ test "timer refresh leaves static screen contents untouched" {
     assert(pixels[24 * 320 + 46] == 43)
 }
 
-test "canceling a hold restores both idle screens exactly" {
+test "canceling restart restores both idle screens exactly" {
     let idle = Vec.filled(320 * 480, 0u32)
     let live = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
     for screen in [0u32, CONSOLE] {
-        let holding = screen | 0x45
+        let holding = screen | PROMPT | DISMISS | HOME
         assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, 0xffffffff, touch[..]) == 0)
         assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, holding, 0xabcdef00, 0xffffffff, touch[..]) == 0)
         assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, holding, touch[..]) == 0)

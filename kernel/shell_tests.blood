@@ -1,32 +1,60 @@
-test "dragging off a target or losing the controller cancels the tap" {
+test "a tap activates on lift and cannot rearm by dragging back or recovering from a fault" {
     let state = [0u32; 8]
     let tile = 0x80a0011cu32
     let outside = 0x80a00190u32
-    let press = navigate(mut state[..], 0, 0, 0, tile, 0)
+    let press = route_touch(mut state[..], 0, 0, tile)
     assert(press == HIGHLIGHT)
-    assert(navigate(mut state[..], press, 0, tile, outside, 1) == 0)
-    assert(navigate(mut state[..], 0, 0, outside, tile, 2) == 0)
-    assert(navigate(mut state[..], 0, 0, tile, 0, 3) == 0)
-    assert(navigate(mut state[..], press, 0, tile, 0x40140011, 4) == 0)
+    assert(route_touch(mut state[..], press, tile, outside) == 0)
+    assert(route_touch(mut state[..], 0, outside, tile) == 0)
+    assert(route_touch(mut state[..], 0, tile, 0) == 0)
+    assert(route_touch(mut state[..], 0, 0, tile) == press)
+    assert(route_touch(mut state[..], press, tile, 0x40140011) == 0)
+    assert(route_touch(mut state[..], 0, 0x40140011, tile) == 0)
+    assert(route_touch(mut state[..], 0, tile, 0) == 0)
     // Sliding from the coordinate readout onto Home does not leave diagnostics.
-    assert(navigate(mut state[..], CONSOLE, 0, tile, 0x81100020, 5) == CONSOLE)
+    assert(route_touch(mut state[..], CONSOLE, 0, tile) == CONSOLE)
+    assert(route_touch(mut state[..], CONSOLE, tile, 0x81100020) == CONSOLE)
 }
 
 test "a short Home press returns across timer wrap but inspecting an error stays in the console" {
     let state = [0u32; 8]
-    let down = CONSOLE | HOME
-    assert(navigate(mut state[..], CONSOLE, HOME, 0, 0, 0xfffffff0) == CONSOLE)
-    assert(navigate(mut state[..], down, 0, 0, 0, 100000) == 0)
-    assert(navigate(mut state[..], CONSOLE, HOME, 0, 0x40140011, 200000) == CONSOLE)
-    assert(navigate(mut state[..], down, 0, 0x40140011, 0, 800000) == CONSOLE)
+    state[3] = CONTROLS_READY
+    assert(route_buttons(mut state[..], CONSOLE, 0, HOME, 0xfffffff0) == CONSOLE)
+    assert(route_buttons(mut state[..], CONSOLE, HOME, 0, 100000) == 0)
+    assert(route_buttons(mut state[..], CONSOLE, 0, HOME, 200000) == CONSOLE)
+    assert(route_buttons(mut state[..], CONSOLE, HOME, 0, 800000) == CONSOLE)
 }
 
-test "the drop is decorative and only the visible Console row takes taps" {
+test "the drop is decorative and only the visible Console row opens diagnostics" {
     let state = [0u32; 8]
     let drop = 0x80a000beu32
     let tile = 0x80a0011cu32
-    assert(navigate(mut state[..], 0, 0, 0, drop, 0) == 0)
-    assert(navigate(mut state[..], 0, 0, drop, tile, 1) == 0)
-    assert(navigate(mut state[..], HIGHLIGHT, 0, tile, drop, 2) == 0)
-    assert(navigate(mut state[..], 0, 0, drop, 0, 3) == 0)
+    assert(route_touch(mut state[..], 0, 0, drop) == 0)
+    assert(route_touch(mut state[..], 0, drop, tile) == 0)
+    assert(route_touch(mut state[..], 0, tile, 0) == 0)
+    assert(route_touch(mut state[..], 0, 0, tile) == HIGHLIGHT)
+    assert(route_touch(mut state[..], HIGHLIGHT, tile, drop) == 0)
+    assert(route_touch(mut state[..], 0, drop, 0) == 0)
+}
+
+test "restart needs a separate confirmation tap and never follows a slide between buttons" {
+    let state = [0u32; 8]
+    let first = 0x80e00180u32
+    let yes = 0x80e001b8u32
+    let no = 0x804001b8u32
+    for screen in [0u32, CONSOLE] {
+        let prompt = screen | PROMPT
+        assert(route_touch(mut state[..], screen, 0, first) == screen | RESTART)
+        assert(route_touch(mut state[..], screen | RESTART, first, 0) == prompt)
+        assert(route_touch(mut state[..], prompt, 0, first) == prompt)
+        assert(route_touch(mut state[..], prompt, first, 0) == prompt)
+        assert(route_touch(mut state[..], prompt, 0, yes) == prompt | CONFIRM)
+        assert(route_touch(mut state[..], prompt | CONFIRM, yes, no) == prompt)
+        assert(route_touch(mut state[..], prompt, no, yes) == prompt)
+        assert(route_touch(mut state[..], prompt, yes, 0) == prompt)
+        assert(route_touch(mut state[..], prompt, 0, no) == prompt | DISMISS)
+        assert(route_touch(mut state[..], prompt | DISMISS, no, 0) == screen)
+        assert(route_touch(mut state[..], prompt, 0, yes) == prompt | CONFIRM)
+        assert(route_touch(mut state[..], prompt | CONFIRM, yes, 0) == REBOOT)
+    }
 }

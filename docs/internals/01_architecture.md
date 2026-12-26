@@ -44,9 +44,10 @@ at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
 indicators change. The kernel leaves that counter and the display registers alone.
 
 The stack arguments to `paint` are the Timer F sample, previous display word
-and touch state slice. The [shell](../../kernel/shell.blood) keeps keys and
-restart progress in the low byte, with bits 8 and 9 for the console and a
-highlighted target. The first draw uses 0xffffffff for the previous word.
+and touch state slice. The [shell](../../kernel/shell.blood) keeps debounced
+keys in bits 0–3, the screen and its highlight in bits 8–9 and the restart
+prompt and pressed controls in bits 10–13. The first draw uses 0xffffffff
+for the previous word.
 Screen changes preserve the wordmark and restart panel and use the last
 dispatched touch value so the console can open without a new touch report.
 The panel reads from the same buffer throughout, so subsequent draws replace
@@ -117,8 +118,15 @@ After the startup probes, each acknowledged timer interrupt posts a tick to
 the [event loop](../../kernel/events.blood). The foreground samples button
 and touch changes and drains the four-entry FIFO with IRQs masked. It paints
 only changed controls and rows. A full queue keeps older events, so the next
-turn compares inputs with the last values dispatched. Button and USB restart
-requests bypass the queue.
+turn compares inputs with the last values dispatched. Physical buttons in
+the restart prompt and USB restart requests bypass the queue.
+
+The [input router](../../kernel/input.blood) translates samples into button
+presses and releases, touch down, move, lift and cancellation. A button
+change takes priority over a simultaneous touch. The system reserves Home,
+Power and the [restart prompt](../../kernel/restart.blood). The foreground
+screen receives the remaining events. A press that switches screens consumes
+its release. Console can still show the physical state of reserved controls.
 
 ## Fatal faults
 
@@ -148,7 +156,9 @@ are active low on pins 74 and 96. Home and Power are active high on 97 and 98.
 [Blood](../../kernel/controls.blood) uses four zeroed words in BSS and waits for
 50 ms of idle input so keys held through the picker cannot trigger a restart.
 
-After a completed hold and stable release or an acknowledged host restart, startup follows
+Restart requires a separate confirmation on release. The confirmation
+button sits outside the initial tap area so a double tap cannot trigger it.
+After confirmation or an acknowledged host restart, startup follows
 [N72 U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx.c)
 and writes 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L983-L991)
 at 0x3c800000. If execution continues, the CPU parks with status 4.

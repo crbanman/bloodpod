@@ -1,0 +1,72 @@
+// Screen events carry a single button or a portrait position (x << 16 | y).
+// Status words and controller faults stay in the diagnostics display.
+@derive(Copy)
+priv struct Input {
+    priv kind: u32
+    priv value: u32
+}
+
+priv const KEY_DOWN: u32 = 1
+priv const KEY_UP: u32 = 2
+priv const DOWN: u32 = 3
+priv const MOVE: u32 = 4
+priv const LIFT: u32 = 5
+priv const CANCEL: u32 = 6
+
+// Event state words 6 and 7 hold the Home press time and gesture owner.
+priv const TRACKING: u32 = 1
+priv const HOME_ARMED: u32 = 2
+priv const CAPTURED: u32 = 3
+
+@overflow(wrap)
+priv fn route_buttons(mut state: [u32], view: u32, old: u32, keys: u32, now: u32) -> u32 {
+    let mode = state[7]
+    if mode == CAPTURED || mode == HOME_ARMED {
+        state[7] = if keys == 0 { 0 } else { CAPTURED }
+        if mode == HOME_ARMED && keys == 0 && now - state[6] < 600_000 { return 0 }
+        return view
+    }
+    if keys == 0 { return route(view, Input { kind: KEY_UP, value: old }) }
+
+    // Never let a mixed gesture activate a target or confirm a restart.
+    if !controls_ready(state) || old != 0 || keys & (keys - 1) != 0 || mode == TRACKING {
+        state[7] = CAPTURED
+        return route(view, Input { kind: CANCEL, value: 0 })
+    }
+    if keys == HOME && view & PROMPT == 0 {
+        state[6] = now
+        state[7] = HOME_ARMED
+        return view
+    }
+    let next = route(view, Input { kind: KEY_DOWN, value: keys })
+    // A shortcut that opens another screen owns its release, too.
+    if (next ^ view) & CONSOLE != 0 { state[7] = CAPTURED }
+    next
+}
+
+priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u32 {
+    if contact & 0x80000000 != 0 {
+        let position = contact & 0x01ff01ff
+        if state[7] == TRACKING { return route(view, Input { kind: MOVE, value: position }) }
+        // A held finger cannot start a new tap after an interruption.
+        if before > 1 || state[7] != 0 { return view }
+        state[7] = TRACKING
+        return route(view, Input { kind: DOWN, value: position })
+    }
+    if state[7] != TRACKING { return view }
+    state[7] = 0
+    let kind = if contact == 0 { LIFT } else { CANCEL }
+    route(view, Input { kind, value: 0 })
+}
+
+@overflow(wrap)
+priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
+    let value = state[1]
+    if value & 0x80000000 != 0 { state[9] = now }
+    if keys & HOME != 0 && state[7] != 0 { return state[7] }
+    // A single low-pressure sample during a hold should not blank the row.
+    if value == 0 && state[8] & 0x80000000 != 0 && now - state[9] < 60000 {
+        return state[8]
+    }
+    value
+}

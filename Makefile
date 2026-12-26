@@ -112,7 +112,7 @@ N72_BOOT = -device loader,file=$(UBOOT_OUT)/u-boot.bin,addr=0x0b000000,force-raw
 N72_FIT = -device loader,file=build/bloodpod.itb,addr=0x09000000,force-raw=on
 
 define check_frames
-	rm -f $(1)/{frame,marker,restored,controls,release}.xrgb
+	rm -f $(1)/{frame,marker,restored,controls,prompt}.xrgb
 	$(call run_qemu,$(2),$(3),$(4) -ex 'cd $(1)' -x $(abspath tests/boot.gdb))
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef

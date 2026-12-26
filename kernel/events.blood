@@ -37,19 +37,7 @@ priv fn take_event(mut queue: [u32]) -> Event {
     Event { kind: queue[slot], value: queue[slot + 1] }
 }
 
-@overflow(wrap)
-priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
-    let value = state[1]
-    if value & 0x80000000 != 0 { state[9] = now }
-    if keys & HOME != 0 && state[7] != 0 { return state[7] }
-    // A single low-pressure sample during a hold should not blank the row.
-    if value == 0 && state[8] & 0x80000000 != 0 && now - state[9] < 60000 {
-        return state[8]
-    }
-    value
-}
-
-// Debounce, phase, display word, Home press time/armed flag and clock.
+// Debounce, phase, display word, Home press time, gesture owner and clock.
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
@@ -57,38 +45,53 @@ priv fn dispatch(
 ) -> u32 {
     let elapsed = advance_clock(mut state, now)
     let keys = poll_controls(mut state, bank9, bank12, now)
-    if keys == 0x80000000 { return 2 }
 
+    let old_phase = state[4]
+    let previous = state[5]
+    let before = touch[8]
+    let controls = previous & 15
+    let view = previous & VIEW_MASK
+    let key_change = false
+    // The modal button path stays usable even with a full foreground FIFO.
+    if controls != keys && view & PROMPT != 0 {
+        view = route_buttons(mut state, view, controls, keys, now)
+        if view == REBOOT { return 2 }
+        controls = keys
+        key_change = true
+    }
     let action = schedule_touch(mut state, mut touch, elapsed)
     // Polling fallback may reach a deadline without an interrupt.
     if queue[1] == 0 && elapsed >= deadline(state, MARKER_DUE) {
         let _ = post(mut queue, TICK_EVENT, 0)
     }
-    if keys != state[5] & 0xff { let _ = post(mut queue, BUTTON_EVENT, keys) }
+    if keys != controls { let _ = post(mut queue, BUTTON_EVENT, keys) }
     let contact = touch_value(mut touch, keys, now)
     if contact != touch[8] { let _ = post(mut queue, TOUCH_EVENT, contact) }
 
-    let old_phase = state[4]
-    let previous = state[5]
-    let before = touch[8]
-    let buttons_now = previous & 0xff
     let pending = queue[1]
     for _ in 0u32..pending {
         let event = take_event(mut queue)
         if event.kind == TICK_EVENT {
             run_marker(mut state, elapsed)
         } else if event.kind == BUTTON_EVENT {
-            buttons_now = event.value
+            if controls != event.value {
+                key_change = true
+                view = route_buttons(mut state, view, controls, event.value, now)
+                controls = event.value
+            }
         } else if event.kind == TOUCH_EVENT {
+            // Buttons are sampled first. A simultaneous lift cannot activate
+            // a target, and a held contact cannot follow a screen change.
+            if !key_change && controls == 0 {
+                view = route_touch(mut state, view, touch[8], event.value)
+            }
             touch[8] = event.value
         }
+        if view == REBOOT { return 2 }
     }
-    if before != touch[8] || buttons_now != previous & 0xff {
-        let view = navigate(mut state, previous, buttons_now, before, touch[8], now)
-        state[5] = buttons_now | view
-        if before != touch[8] && previous & view & CONSOLE != 0 {
-            paint_touch(mut frame, before, touch[8])
-        }
+    state[5] = controls | view
+    if before != touch[8] && previous & view & CONSOLE != 0 {
+        paint_touch(mut frame, before, touch[8])
     }
     if state[4] != old_phase || state[5] != previous { action | 1 } else { action }
 }

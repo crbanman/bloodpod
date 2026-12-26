@@ -1,7 +1,13 @@
-// The low byte of the display word holds the buttons and restart progress.
-// The two high flags select the screen and its highlighted touch target.
+// Low four bits are diagnostic key state. The rest belong to the shell.
 priv const CONSOLE: u32 = 0x100
 priv const HIGHLIGHT: u32 = 0x200
+priv const PROMPT: u32 = 0x400
+priv const RESTART: u32 = 0x800
+priv const DISMISS: u32 = 0x1000
+priv const CONFIRM: u32 = 0x2000
+priv const PANEL_KEYS: u32 = RESTART | DISMISS | CONFIRM
+priv const VIEW_MASK: u32 = CONSOLE | HIGHLIGHT | PROMPT | PANEL_KEYS
+priv const REBOOT: u32 = 0x80000000
 
 // Keep the hit area identical to the painted row. The drop is artwork.
 priv const TILE_X: u64 = 16
@@ -9,38 +15,19 @@ priv const TILE_Y: u64 = 252
 priv const TILE_WIDTH: u64 = 288
 priv const TILE_HEIGHT: u64 = 68
 
-priv fn inside_target(screen: u32, contact: u32) -> bool {
-    let x = ((contact >> 16) & 511).to_u64()
-    let y = (contact & 511).to_u64()
-    if screen == CONSOLE { return x >= 238 && y < 66 }
-    x >= TILE_X && x < TILE_X + TILE_WIDTH && y >= TILE_Y && y < TILE_Y + TILE_HEIGHT
-}
-
-// Activate on lift. Leaving the target, a fault, or a simultaneous key
-// cancels the gesture until the panel reports a clean release.
-@overflow(wrap)
-priv fn navigate(
-    mut state: [u32], previous: u32, keys: u32, before: u32, contact: u32, now: u32,
-) -> u32 {
-    let screen = previous & CONSOLE
-    let old_keys = previous & 0xff
-    let pressed = previous & HIGHLIGHT != 0
-    if old_keys != keys {
-        if old_keys == 0 && keys == HOME && screen == CONSOLE {
-            state[6] = now
-            state[7] = 1
-        } else {
-            let short_home = state[7] == 1 && keys == 0 && now - state[6] < 600000
-            state[7] = 0
-            if short_home { return 0 }
-            if old_keys == 0 && keys == VOLUME_DOWN && controls_ready(state) { return CONSOLE }
+priv fn foreground(view: u32, input: Input) -> u32 {
+    let screen = view & CONSOLE
+    let pressed = view & HIGHLIGHT != 0
+    if input.kind == KEY_DOWN && input.value == VOLUME_DOWN { return CONSOLE }
+    if input.kind == LIFT && pressed { return screen ^ CONSOLE }
+    if input.kind == DOWN || (input.kind == MOVE && pressed) {
+        let x = (input.value >> 16).to_u64()
+        let y = (input.value & 511).to_u64()
+        if screen == CONSOLE {
+            if x >= 242 && x < 308 && y >= 13 && y < 55 { return screen | HIGHLIGHT }
+        } else if x >= TILE_X && x < TILE_X + TILE_WIDTH && y >= TILE_Y && y < TILE_Y + TILE_HEIGHT {
+            return screen | HIGHLIGHT
         }
-        return screen
-    }
-    if keys != 0 { return screen }
-    if contact == 0 && pressed { return screen ^ CONSOLE }
-    if contact & 0x80000000 != 0 && (before <= 1 || pressed) && inside_target(screen, contact) {
-        return screen | HIGHLIGHT
     }
     screen
 }

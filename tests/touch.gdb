@@ -139,3 +139,18 @@ dump binary memory pressed.xrgb $fb $end
 lift
 expect_view 0x100
 dump binary memory ready.xrgb $fb $end
+
+# Open and dismiss the system prompt without leaving the foreground screen.
+set {unsigned int}$wdt = 0
+set {unsigned int}($s + 4) = 0x80e00180
+expect_view 0x900
+lift
+expect_view 0x500
+set {unsigned int}($s + 4) = 0x804001b8
+expect_view 0x1500
+lift
+expect_view 0x100
+if *(unsigned int*)$wdt != 0
+    echo Cancel wrote the watchdog\n
+    quit 1
+end

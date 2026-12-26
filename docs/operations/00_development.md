@@ -155,15 +155,15 @@ key mask in hex. Volume Up, Volume Down, Power and Home set bits 0 through 3
 respectively. Release all keys after the picker, then press each key separately
 and watch its label change from RELEASED to PRESSED.
 
-For a restart, hold **Power + Volume Up** together for two seconds. Releasing
-early cancels. Once the bar is full, release all buttons to request a reset.
-This gesture needs the new kernel and a working timer. A hung kernel still
-requires a hardware restart.
+On either screen, tap **Restart**, then **Cancel** to stay on the current
+screen or the red **Restart** button to return to the picker. Without touch,
+press and release Power to open the prompt. Press and release Home to cancel
+or Volume Up to confirm. A hung kernel still requires a hardware restart.
 
 ## Diagnose a failure
 
 If **PANIC** appears, photograph the screen before a hardware restart.
-The kernel has halted, so USB commands and the button gesture are unavailable.
+The kernel has halted, so USB commands and the restart prompt are unavailable.
 From the repository root, substitute the hex values shown on the screen.
 
 ```sh
@@ -182,5 +182,5 @@ directory to investigate older builds. The current ELF also works if its ID matc
   a real board implementation or a change in the calling code.
 - Check `readelf -A -l build/bloodpod.elf` for architecture and load ranges.
 - On a checksum mismatch inspect `build/frame.xrgb`, `build/marker.xrgb`,
-  `build/controls.xrgb` and `build/release.xrgb`. With FFmpeg installed, run
+  `build/controls.xrgb` and `build/prompt.xrgb`. With FFmpeg installed, run
   `ffplay -f rawvideo -pixel_format bgr0 -video_size 320x480 -loop 0 build/frame.xrgb`.

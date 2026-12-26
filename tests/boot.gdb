@@ -143,7 +143,7 @@ end
 open_console
 set {unsigned int}$timer = 0x80000
 
-# Hold Power and Volume Up. Only settled keys or new progress should repaint.
+# Power + Volume Up must no longer start a reset, even after two seconds.
 define check_controls
     set {unsigned int}$timer = 0x80000 + $arg0
     continue
@@ -161,22 +161,34 @@ set {unsigned int}$bank9 = 0
 set {unsigned int}$bank12 = 5
 check_frame
 check_controls 50000 0x105 0x100
-check_controls 1000000 0x145 0x105
+check_controls 2000000 0x105 0x105
 dump binary memory controls.xrgb $fb $end
-check_controls 2000000 0x185 0x145
-dump binary memory release.xrgb $fb $end
-
-# The full bar must wait for a stable release before requesting a reset.
 set {unsigned int}$bank9 = 4
 set {unsigned int}$bank12 = 1
 check_frame
-set {unsigned int}$timer = 0x80000 + 2049999
+check_controls 2050000 0x100 0x105
+
+# A separate Power press and release opens the confirmation. Only a
+# second, debounced Volume Up press and release writes the watchdog.
+set {unsigned int}$bank12 = 5
+check_frame
+check_controls 2100000 0x904 0x100
+set {unsigned int}$bank12 = 1
+check_frame
+check_controls 2150000 0x500 0x904
+dump binary memory prompt.xrgb $fb $end
+set {unsigned int}$bank9 = 0
+check_frame
+check_controls 2200000 0x2501 0x500
+set {unsigned int}$bank9 = 4
+check_frame
+set {unsigned int}$timer = 0x80000 + 2249999
 check_frame
 if *(unsigned int*)$wdt != 0
     echo Early watchdog write\n
     quit 1
 end
-set {unsigned int}$timer = 0x80000 + 2050000
+set {unsigned int}$timer = 0x80000 + 2250000
 continue
 if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 4 || *(unsigned int*)$wdt != 0x100000
     echo Missing watchdog reset request\n

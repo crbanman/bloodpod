@@ -203,7 +203,7 @@ event_state:
     .space 16              @ Button debounce
 console_state:
     .space 8               @ Phase and display word
-    .space 8               @ Home press time and armed flag
+    .space 8               @ Home press time and input capture
 last_sample:
     .space 4
 .global uptime_seconds

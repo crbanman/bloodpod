@@ -12,7 +12,6 @@ priv fn layout(mut frame: [u32]) {
     wordmark(mut frame)
     rect(mut frame, 16, 65, 288, 1, RULE)
     rect(mut frame, 16, 338, 288, 1, RULE)
-    line(mut frame, 19, b"power + volume up       ", FOREGROUND)
 }
 
 priv fn console_layout(mut frame: [u32], touch: [u32]) {
@@ -48,23 +47,6 @@ priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
     if changed & VOLUME_DOWN != 0 { key_state(mut frame, 14, controls & VOLUME_DOWN != 0) }
 }
 
-priv fn restart_panel(mut frame: [u32], controls: u32, changed: u32) {
-    let steps = (controls & 0xf0) >> 4
-    if changed & 0x80 != 0 {
-        rect(mut frame, 12, 358, 296, 22, BACKGROUND)
-        if steps == 8 {
-            stamp(mut frame, 17, b"RELEASE TO RESTART      ", 18)
-        } else {
-            stamp(mut frame, 17, b"RESTART                 ", 7)
-            line(mut frame, 17, b"                 hold 2s", QUIET)
-        }
-    }
-    for i in 0..8 {
-        rect(mut frame, 16 + i * 36, 442, 33, 12, if steps > 0 { BRAND } else { RULE })
-        if steps > 0 { steps -= 1 }
-    }
-}
-
 /// The panel scans this buffer continuously. Only the first call clears it.
 /// Subsequent calls replace live cells in place, without a blank intermediate frame.
 @export("paint")
@@ -93,7 +75,7 @@ pub fn paint(
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
-    if changed & 0xf0 != 0 { restart_panel(mut frame, controls, changed) }
+    if changed & (PROMPT | PANEL_KEYS) != 0 { restart_panel(mut frame, controls, changed) }
     rect(mut frame, 222, 27, 14, 14, if phase == 0 { RULE } else { ACCENT })
     0
 }
