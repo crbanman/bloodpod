@@ -8,11 +8,3 @@ end
 source tests/n72.gdb
 hbreak *_start
 continue
-delete breakpoints
-# ARM bootm supplies a big-endian FDT header in RAM through r2.
-if $pc != (unsigned int)&_start || $r0 != 0 || *(unsigned int*)$r2 != 0xedfe0dd0
-    echo Invalid U-Boot handoff\n
-    quit 1
-end
-cd build/uboot
-dump binary memory loaded.bin $pc ($pc + $kernel_size)

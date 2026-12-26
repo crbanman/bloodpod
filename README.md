@@ -15,8 +15,9 @@ Install the [development tools](docs/operations/00_development.md) and run the k
 make verify
 ```
 
-To test the loader as well, install the optional ARM build tools and run
-`make uboot-smoke`. Neither check requires an iPod.
+With the optional ARM build tools, run `make uboot-smoke` for the upstream
+loader or `make recovery-smoke` for the download and retry path. These checks
+run without an iPod.
 
 The [board image](arch/arm/n72ap/) assumes an initialized display and a specific
 RAM layout. Do not flash it to a device.

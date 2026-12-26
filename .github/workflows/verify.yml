@@ -28,4 +28,4 @@ jobs:
           echo "$PWD/toolchain" >> "$GITHUB_PATH"
       - run: make toolchain-test
       - run: make verify
-      - run: make -j2 uboot-smoke
+      - run: make -j2 uboot-smoke recovery-smoke

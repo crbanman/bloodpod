@@ -1,6 +1,7 @@
 set $timer = 0x3c7000b4
 # Advance Timer F on reads so U-Boot delays terminate. Timing is synthetic.
 rwatch *(unsigned int*)$timer
+set $timer_watch = $bpnum
 commands
     silent
     set {unsigned int}$timer = *(unsigned int*)$timer + 100000

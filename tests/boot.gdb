@@ -2,9 +2,14 @@ set pagination off
 set $fb = 0x0fc00000
 set $clcd = 0x38900000
 if $uboot
-    source tests/uboot.gdb
+    delete breakpoints
+    # ARM bootm supplies a big-endian FDT header in RAM through r2.
+    if $pc != (unsigned int)&_start || $r0 != 0 || *(unsigned int*)$r2 != 0xedfe0dd0
+        echo Invalid U-Boot handoff\n
+        quit 1
+    end
+    dump binary memory loaded.bin $pc ($pc + $kernel_size)
 else
-    cd build
     set $timer = 0x3c7000b4
     # The fast path loads the raw kernel and supplies the CLCD window.
     set {unsigned int}$clcd = 1

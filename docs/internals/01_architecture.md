@@ -42,11 +42,14 @@ panel responses in flat RAM. U-Boot programs the display window, processes the
 FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb).
 Neither confirms panel scanout or physical timing.
 
-Without a staged FIT, [the fallback test](../../tests/dfu.gdb) checks that U-Boot
-selects one USB DFU target covering 16 MiB of RAM at 0x09000000. This interface
-exists only while U-Boot is running. A valid FIT boots automatically, so a hung
-kernel can prevent another download if the same image is staged again at reset.
-Recovery needs a repeatable way to start U-Boot with the staging area empty.
-The [upstream installation guide](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/installation.md)
+The standard build boots a valid staged FIT immediately. Otherwise it offers
+[one USB DFU target](../../tests/dfu.gdb) covering 16 MiB of RAM at 0x09000000.
+The [recovery build](../../arch/arm/n72ap/recovery.config) clears that window
+before every download. This prevents a hung kernel from booting again from
+stale RAM and keeps a partial download from reusing old bytes. U-Boot checks
+the incoming image with `iminfo` before `bootm` and retries on failure.
+
+Both builds require a way to enter U-Boot after reset. Its USB service ends
+when it hands off to BloodPod. The [upstream installation guide](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/installation.md)
 covers persistent dual boot on MC units. A RAM-only entry path on early MB units
 remains unconfirmed.

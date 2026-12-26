@@ -15,7 +15,7 @@ endif
 QEMU ?= qemu-system-arm
 GDB ?= gdb-multiarch
 
-.PHONY: verify test kernel fit smoke uboot-smoke toolchain-test
+.PHONY: verify test kernel fit smoke uboot-smoke recovery-smoke toolchain-test
 
 verify: test smoke
 	blood check
@@ -82,16 +82,24 @@ N72_FIT = -device loader,file=build/bloodpod.itb,addr=0x09000000,force-raw=on
 
 define check_frames
 	rm -f $(1)/{frame,marker,restored}.xrgb
-	$(call run_qemu,$(2),build/bloodpod.elf,$(3) -x tests/boot.gdb)
+	$(call run_qemu,$(2),$(3),$(4) -ex 'cd $(1)' -x $(abspath tests/boot.gdb))
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
 
 smoke: fit
-	$(call check_frames,build,$(RAW_BOOT),-ex 'set $$uboot = 0')
+	$(call check_frames,build,$(RAW_BOOT),build/bloodpod.elf,-ex 'set $$uboot = 0')
+
+HANDOFF = -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw)
 
 uboot-smoke: uboot fit
-	$(call run_qemu,$(N72_BOOT),$(UBOOT_OUT)/u-boot,-x tests/dfu.gdb)
+	$(call run_qemu,$(N72_BOOT),$(UBOOT_OUT)/u-boot,-x tests/dfu.gdb -ex disconnect)
 	rm -f build/uboot/loaded.bin
-	$(call check_frames,build/uboot,$(N72_BOOT) $(N72_FIT),\
-	    -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw))
+	$(call check_frames,build/uboot,$(N72_BOOT) $(N72_FIT),build/bloodpod.elf,$(HANDOFF) -x tests/uboot.gdb)
 	cmp build/kernel.raw build/uboot/loaded.bin
+
+recovery-smoke: uboot-recovery fit
+	rm -f $(UBOOT_OUT)/{received.itb,loaded.bin}
+	$(call check_frames,$(UBOOT_OUT),$(N72_BOOT) $(N72_FIT),$(UBOOT_OUT)/u-boot,\
+	    $(HANDOFF) -ex 'set $$fit_size = '$$(stat -c %s build/bloodpod.itb) -x tests/recovery.gdb)
+	cmp build/bloodpod.itb $(UBOOT_OUT)/received.itb
+	cmp build/kernel.raw $(UBOOT_OUT)/loaded.bin

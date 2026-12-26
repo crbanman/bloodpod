@@ -47,6 +47,21 @@ it compares the loaded kernel byte for byte and runs the same frame checks as
 `make smoke`. Inspect the resulting frames in `build/uboot/`. Neither command
 accesses a USB device.
 
+### Recovery build
+
+`make uboot-recovery` builds a separate loader at
+`build/uboot/recovery/u-boot.bin` that waits for a fresh download on each boot.
+`make recovery-smoke` starts it with a valid but stale FIT, sends a truncated
+header, then retries with the complete BloodPod image. The [test](../../tests/recovery.gdb)
+calls U-Boot’s DFU functions in QEMU and checks the received FIT, loaded kernel
+and both frames. GDB supplies the data and detach events. Physical USB transfers
+and reconnects remain untested.
+
+On Linux, `dfu-util --list --device 05ac:ff00` is a read-only check for the
+[N72 U-Boot USB interface](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/recovery.md).
+Expect a single `payload` target at alternate 0. A successful listing alone
+does not establish that a reset returns to the loader.
+
 ## Expected display
 
 The left half is red. The right half is green above blue. A white 32 × 32 square
