@@ -22,7 +22,7 @@ test "heartbeat toggles only its inset square for the same timer sample" {
     for i in 0..dark.len() {
         let x = i % 320
         let y = i / 320
-        assert((dark[i] != light[i]) == (x >= 16 && x < 30 && y >= 22 && y < 36))
+        assert((dark[i] != light[i]) == (x >= 222 && x < 236 && y >= 27 && y < 41))
     }
 }
 
@@ -30,8 +30,17 @@ test "timer refresh leaves static screen contents untouched" {
     let pixels = Vec.filled(320 * 480, 0u32)
     assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff) == 0)
     pixels[0] = 42
-    pixels[22 * 320 + 40] = 43
+    pixels[24 * 320 + 46] = 43
     assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, 0) == 0)
     assert(pixels[0] == 42)
-    assert(pixels[22 * 320 + 40] == 43)
+    assert(pixels[24 * 320 + 46] == 43)
+}
+
+test "canceling a hold restores the idle console exactly" {
+    let idle = Vec.filled(320 * 480, 0u32)
+    let live = Vec.filled(320 * 480, 0u32)
+    assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, 0, 0x12345678, 0xffffffff) == 0)
+    assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, 0x45, 0xabcdef00, 0xffffffff) == 0)
+    assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, 0, 0x12345678, 0x45) == 0)
+    assert(live == idle)
 }

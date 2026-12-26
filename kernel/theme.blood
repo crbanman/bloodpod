@@ -1,0 +1,7 @@
+// Scalar helpers keep the palette usable in freestanding Blood 0.0.22.
+priv fn background() -> u32 { 0x0a0a0a }
+priv fn foreground() -> u32 { 0xe3e1dd }
+priv fn quiet() -> u32 { 0xa2a2a2 }
+priv fn rule() -> u32 { 0x383838 }
+priv fn brand() -> u32 { 0xdc1f3a }
+priv fn accent() -> u32 { 0xff4258 }
