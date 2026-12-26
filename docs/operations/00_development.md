@@ -130,11 +130,18 @@ or invalid checksum stops the scan without attempting a repair.
 
 The same image adds **Files** to Home. Open **Applications**, tap **Next**
 then **Prev**, and tap **Up** to return to the same page of System.
-Red folders open. Gray file entries are labels only. The
+Red folders open. Gray entries are unavailable. The
 [directory browser](../internals/01_architecture.md#system-directory-listings)
 omits dot names and NUL-prefixed metadata. It shows up to 20 characters
 and substitutes a question mark for unsupported glyphs. Home cancels a
-scan. After a read error, reopen Files to start over.
+scan. After a directory read error, reopen Files to start over.
+
+Tap a red document to read it. **Text** wraps printable ASCII, tabs and
+line breaks. Other blocks show **Hex** with printable characters alongside.
+The two numbers give the end of the visible page and total file size in
+bytes. Use **Next** and **Prev** to page through the file. **Up** returns
+to the same folder page, including after a file read error. On the test
+iPod, check text with `/kloader/boot.cfg` and hex with `/bin/cat`.
 
 For a visible recovery check, open System or Console before running
 `user-test`. Look for `User read blocked` with nonzero preemptions and

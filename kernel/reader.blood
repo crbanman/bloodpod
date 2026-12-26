@@ -1,0 +1,77 @@
+// Right-align the end offset and file size. Both fit nine decimal
+// digits on the N72 System partition.
+priv fn byte_count(mut frame: [u32], right: u64, value: u32) -> u64 {
+    let digits = b"0123456789"
+    let rest = value
+    let x = right
+    for _ in 0..10 {
+        x -= 12
+        letter(mut frame, x, 110, digits[rest%10], QUIET, BACKGROUND)
+        rest /= 10
+        if rest == 0 { break }
+    }
+    x
+}
+
+priv fn hex_line(mut frame: [u32], f: [u32], start: u32, y: u64) {
+    let digits = b"0123456789ABCDEF"
+    for i in 0u32..8 {
+        if start+i >= f[FILE_AFTER] { break }
+        let byte = preview_byte(f, start+i)
+        let x = 16 + i.to_u64()*22 + (i/4).to_u64()*8
+        let ink = if i%2 == 0 { FOREGROUND } else { QUIET }
+        letter(mut frame, x, y, digits[byte/16], ink, BACKGROUND)
+        letter(mut frame, x+11, y, digits[byte%16], ink, BACKGROUND)
+        let printable = byte >= 32 && byte < 127
+        let ch = if printable { byte.to_u8() } else { '.' }
+        letter(mut frame, 208 + i.to_u64()*12, y, ch, if printable { ACCENT } else { RULE }, BACKGROUND)
+    }
+}
+
+priv fn preview_layout(mut frame: [u32], f: [u32], pressed: u32) {
+    let row = LIST + (f[OPEN_ROW]-1)*ROW_WORDS
+    document_icon(mut frame, 82, ACCENT, BACKGROUND)
+    file_label(mut frame, f, row, 82, FOREGROUND, BACKGROUND)
+    if f[FS_ERROR] != 0 {
+        line(mut frame, 6, b"read error              ", QUIET)
+        hex_word(mut frame, 6, f[FS_ERROR], ACCENT)
+    } else if f[FS_STAGE] != 0 {
+        line(mut frame, 6, b"reading file...         ", QUIET)
+        return
+    } else if f[FILE_SIZE] == 0 {
+        line(mut frame, 6, b"empty file              ", QUIET)
+    } else {
+        let hex = f[FILE_HEX] != 0
+        let mode = if hex { b"HEX " } else { b"TEXT" }
+        for i in 0..4 { letter(mut frame, 16+i*12, 110, mode[i], ACCENT, BACKGROUND) }
+        let x = byte_count(mut frame, 304, f[FILE_SIZE])
+        letter(mut frame, x-12, 110, '/', QUIET, BACKGROUND)
+        let _ = byte_count(mut frame, x-12, f[FILE_BASE]+f[FILE_AFTER])
+        rect(mut frame, 16, 136, 288, 1, RULE)
+        let at = f[FILE_FIRST]
+        for i in 0u32..VIEW_LINES {
+            if at >= f[FILE_AFTER] { break }
+            let y = 152 + i.to_u64()*20
+            if hex {
+                hex_line(mut frame, f, at, y)
+                at += 8
+            } else {
+                let end = line_end(f, at)
+                let col = 0u64
+                for j in at..end {
+                    let ch = preview_byte(f, j)
+                    if col == 24 || ch == 10 || ch == 13 { break }
+                    if ch == 9 { col += 4 - col%4 }
+                    else {
+                        letter(mut frame, 16+col*12, y, ch.to_u8(), FOREGROUND, BACKGROUND)
+                        col += 1
+                    }
+                }
+                at = end
+            }
+        }
+    }
+    let ok = f[FS_ERROR] == 0
+    file_controls(mut frame, pressed, true, ok && (f[FILE_BASE] != 0 || f[FILE_FIRST] != 0),
+        ok && f[FILE_BASE] + f[FILE_AFTER] < f[FILE_SIZE])
+}

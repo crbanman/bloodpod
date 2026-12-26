@@ -425,13 +425,24 @@ The [catalog reader](../../kernel/hfs.blood) follows
 [Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
 It requires a clean HFS+ or HFSX System volume, 4 KiB allocation blocks,
 4 KiB B-tree nodes and a catalog contained in one extent. The volume must
-match its GPT bounds. No journal replay, file data reads or link traversal.
+match its GPT bounds. Files never replays the journal or follows links.
 
 Seek the folder ID and empty name, then follow leaf links while the parent
 ID matches. A page holds six visible names. Its next bookmark points to the
 first unshown record. The path holds 16 levels including the root and shares
 512 bookmarks. Limit each page to eight leaf transitions to bound damaged
 chains. Navigation uses catalog IDs even when display names are shortened.
+
+The [file reader](../../kernel/preview.blood) retains the regular file's
+data fork alongside each visible name. Its allocation must fit in the eight
+inline extents. Check that their ranges are disjoint, lie inside System
+and cover the declared block count and logical size. Skip compressed files,
+hard-link placeholders, special files and resource forks.
+
+One private 4 KiB buffer holds a verified logical block. The last block
+ends at the file's byte count. Each block starts a new screen and selects
+text or hex independently. Prev recomputes line breaks within one block,
+so the directory bookmarks remain available even after a failed read.
 
 ## USB diagnostics
 

@@ -42,6 +42,7 @@ priv fn volume_header(mut f: [u32], d: [u32], blocks: u32) -> u32 {
     if be32(d, 1296) != 0 || bytes < 8192 || bytes % 4096 != 0 ||
         start == 0 || start >= blocks || count > blocks - start ||
         count != be32(d, 1308) || bytes / 4096 > count { return 39 }
+    f[SYSTEM_BLOCKS] = blocks
     f[CATALOG] = start
     f[NODES] = bytes / 4096
     f[FS_STAGE] = TREE
@@ -122,6 +123,7 @@ priv fn catalog_node(mut f: [u32], d: [u32]) -> u32 {
         }
         let row = LIST + ROW_WORDS*f[ROWS]
         f[row] = if kind == 1 { id } else { 0 }
+        if kind == 2 { catalog_fork(mut f, f[ROWS], d, value) }
         catalog_name(mut f, row, d, key, length)
         f[ROWS] += 1
     }

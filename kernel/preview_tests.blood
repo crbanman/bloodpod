@@ -1,0 +1,140 @@
+// A two-block synthetic file with a noncontiguous tail. No device files
+// or private read program are needed to exercise the reader.
+priv fn sample_fork(mut d: [u32]) {
+    put_be16(mut d, 42, 0x81a4)
+    put_be32(mut d, 92, 4100)
+    put_be32(mut d, 100, 2)
+    put_be32(mut d, 104, 80)
+    put_be32(mut d, 108, 1)
+    put_be32(mut d, 112, 45)
+    put_be32(mut d, 116, 1)
+}
+
+test "file ranges must be complete, disjoint and inside System" {
+    let f = [0u32; 2688]
+    let d = [0u32; 1024]
+    f[SYSTEM_BLOCKS] = 100
+    sample_fork(mut d[..])
+    catalog_fork(mut f[..], 0, d[..], 0)
+    assert(f[FORKS] == 4100)
+    for bad in [0u32, 80, 100, 0xffffffff] {
+        put_be32(mut d[..], 112, bad)
+        catalog_fork(mut f[..], 0, d[..], 0)
+        assert(f[FORKS] == REJECT)
+    }
+    sample_fork(mut d[..])
+    put_be32(mut d[..], 100, 3)
+    catalog_fork(mut f[..], 0, d[..], 0)
+    assert(f[FORKS] == REJECT)
+    sample_fork(mut d[..])
+    put_be32(mut d[..], 92, 8193)
+    catalog_fork(mut f[..], 0, d[..], 0)
+    assert(f[FORKS] == REJECT)
+    sample_fork(mut d[..])
+    for bad in [0xa1ffu32, 0x2081a4, 0x21ff] {
+        put_be32(mut d[..], 40, bad)
+        catalog_fork(mut f[..], 0, d[..], 0)
+        assert(f[FORKS] == REJECT)
+    }
+    sample_fork(mut d[..])
+    put_be32(mut d[..], 48, 0x686c6e6b)
+    catalog_fork(mut f[..], 0, d[..], 0)
+    assert(f[FORKS] == REJECT)
+}
+
+test "Next crosses an extent only at the block boundary and Up preserves the directory" {
+    let f = [0u32; 2688]
+    let s = [0u32; 832]
+    let work = [0u32; 1040]
+    let tx = [0u32; 16]
+    f[SYSTEM_BLOCKS] = 100
+    f[ROWS] = 1
+    f[BOOK] = 3
+    f[NEXT_NODE] = 17
+    s[CAPACITY] = 1024
+    s[PARTS] = 6
+    s[PARTS+1] = 100
+    s[SLOT] = 512
+    sample_fork(mut work[..])
+    catalog_fork(mut f[..], 0, work[..], 0)
+    assert(file_action(mut f[..], mut s[..], 1) == 0 && s[LPN] == 86)
+    assert(f[OPEN_ROW] == 1 && f[FS_STAGE] == FILE_READING)
+    s[PHASE] = LOGICAL
+    work[10] = 0x1000
+    work[8] = 85
+    assert(file_step(mut f[..], mut s[..], tx[..], work[..]) == 31)
+    work[8] = 86
+    assert(file_step(mut f[..], mut s[..], tx[..], work[..]) == 0)
+    assert(f[FILE_HEX] == 1 && f[FILE_AFTER] == 96)
+    for _ in 0..42 { assert(file_action(mut f[..], mut s[..], FILE_NEXT) == 0) }
+    assert(f[FILE_FIRST] == 4032 && f[FILE_AFTER] == 4096 && f[FS_STAGE] == 0)
+    assert(file_action(mut f[..], mut s[..], FILE_NEXT) == 0 && s[LPN] == 51)
+    s[PHASE] = LOGICAL
+    work[8] = 51
+    work[16] = 0x0a434241
+    assert(file_step(mut f[..], mut s[..], tx[..], work[..]) == 0)
+    assert(f[FILE_HEX] == 0 && f[FILE_LIMIT] == 4 && f[FILE_AFTER] == 4)
+    assert(file_action(mut f[..], mut s[..], FILE_NEXT) == 0 && f[FS_STAGE] == 0)
+    assert(file_action(mut f[..], mut s[..], FILE_PREV) == 0 && s[LPN] == 86)
+    s[PHASE] = LOGICAL
+    work[8] = 86
+    assert(file_step(mut f[..], mut s[..], tx[..], work[..]) == 0)
+    assert(f[FILE_FIRST] == 4032 && f[FILE_AFTER] == 4096)
+    assert(file_action(mut f[..], mut s[..], FILE_UP) == 0)
+    assert(f[OPEN_ROW] == 0 && f[BOOK] == 3 && f[NEXT_NODE] == 17)
+}
+
+test "text wraps, treats CRLF once and ignores allocation slack" {
+    let f = [0u32; 2688]
+    let d = [0x41414141u32; 1024]
+    d[6] = 0x42090a0d
+    d[75] = 0xff004342
+    f[FILE_SIZE] = 302
+    preview_loaded(mut f[..], d[..])
+    assert(f[FILE_HEX] == 0 && line_end(f[..], 0) == 26 && line_end(f[..], 26) == 47)
+    assert(f[FILE_AFTER] == 287 && screen_end(f[..], 287) == 302)
+    assert(previous_screen(f[..], 287) == 0 && previous_screen(f[..], 302) == 287)
+    f[FILE_SIZE] = 303
+    preview_loaded(mut f[..], d[..])
+    assert(f[FILE_HEX] == 1)
+}
+
+test "empty files need no read and a failed file can be closed" {
+    let f = [0u32; 2688]
+    let s = [0u32; 832]
+    f[ROWS] = 1
+    assert(file_action(mut f[..], mut s[..], 1) == 0)
+    assert(f[OPEN_ROW] == 1 && f[FS_STAGE] == 0 && s[PHASE] == 0)
+    f[FS_ERROR] = 31
+    assert(file_action(mut f[..], mut s[..], FILE_UP) == 0)
+    assert(f[OPEN_ROW] == 0 && f[FS_ERROR] == 0)
+}
+
+test "returning from a binary preview clears every pixel" {
+    let live = Vec.filled(320*480, 0u32)
+    let clean = Vec.filled(320*480, 0u32)
+    let f = [0u32; 2688]
+    f[ROWS] = 1
+    f[OPEN_ROW] = 1
+    f[FILE_SIZE] = 96
+    f[FILE_AFTER] = 96
+    f[FILE_HEX] = 1
+    file_layout(mut live.items.slice_mut(0, 320*480), f[..], 0)
+    f[OPEN_ROW] = 0
+    file_layout(mut live.items.slice_mut(0, 320*480), f[..], 0)
+    file_layout(mut clean.items.slice_mut(0, 320*480), f[..], 0)
+    assert(live == clean)
+}
+
+test "the reader wraps at words without losing the next byte" {
+    let f = [0u32; 2688]
+    let d = [0x41414141u32; 1024]
+    f[FILE_SIZE] = 51
+    d[4] = 0x20414141
+    preview_loaded(mut f[..], d[..])
+    assert(line_end(f[..], 0) == 20)
+    assert(line_end(f[..], 20) == 44 && line_end(f[..], 44) == 51)
+    d[6] = 0x41414120
+    preview_loaded(mut f[..], d[..])
+    assert(line_end(f[..], 0) == 25)
+}

@@ -14,7 +14,7 @@
 .equ DISPLAY_WORDS, 12
 .global AUDIO_WORDS
 .equ AUDIO_WORDS, 18
-.equ FILE_WORDS, 1520          @ Listing, 16 path levels and 512 bookmarks
+.equ FILE_WORDS, 2688          @ Browser, six data forks and one 4 KiB file block
 .equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS
 
 .section .bss, "aw", %nobits

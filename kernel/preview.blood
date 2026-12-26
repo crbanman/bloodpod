@@ -1,0 +1,168 @@
+// Each visible file keeps the logical size and eight inline extent pairs
+// from its catalog record. Folder navigation never depends on these words.
+priv const FORKS: u32 = REVISION + 1
+priv const FORK_WORDS: u32 = 17
+priv const OPEN_ROW: u32 = FORKS + PAGE_ROWS*FORK_WORDS // one-based, zero for the listing
+priv const SYSTEM_BLOCKS: u32 = OPEN_ROW + 1
+priv const FILE_SIZE: u32 = OPEN_ROW + 2
+priv const FILE_BASE: u32 = OPEN_ROW + 3 // byte offset of the cached allocation block
+priv const FILE_LIMIT: u32 = OPEN_ROW + 4 // valid bytes in the block
+priv const FILE_FIRST: u32 = OPEN_ROW + 5
+priv const FILE_AFTER: u32 = OPEN_ROW + 6
+priv const FILE_HEX: u32 = OPEN_ROW + 7
+priv const FILE_CACHE: u32 = 1664
+priv const FILE_READING: u32 = 5
+priv const VIEW_LINES: u32 = 12
+
+// TN1150 HFSPlusCatalogFile. Leave unsupported rows visible but inert.
+// Never interpret symlinks, hard-link placeholders or compressed forks
+// as plain files. The resource fork is outside the reader's scope.
+priv fn catalog_fork(mut f: [u32], slot: u32, d: [u32], value: u32) {
+    let fork = FORKS + slot*FORK_WORDS
+    f[fork] = REJECT
+    if be16(d, value + 42) & 0xf000 != 0x8000 || be16(d, value + 40) & 0x20 != 0 ||
+        be32(d, value + 48) == 0x686c6e6b || be32(d, value + 88) != 0 { return }
+    let size = be32(d, value + 92)
+    let blocks = be32(d, value + 100)
+    let volume = f[SYSTEM_BLOCKS]
+    if size == REJECT || blocks > volume || (size != 0 && (size - 1)/4096 >= blocks) { return }
+    let left = blocks
+    for i in 0u32..8 {
+        let start = be32(d, value + 104 + i*8)
+        let count = be32(d, value + 108 + i*8)
+        if left == 0 {
+            if start != 0 || count != 0 { return }
+            continue
+        }
+        if count == 0 || count > left || start == 0 || start >= volume || count > volume - start { return }
+        for j in 0u32..i {
+            let other = f[fork + 1 + 2*j]
+            if start < other + f[fork + 2 + 2*j] && other < start + count { return }
+        }
+        f[fork + 1 + 2*i] = start
+        f[fork + 2 + 2*i] = count
+        left -= count
+    }
+    // Overflow extents would require a separate B-tree lookup.
+    if left == 0 { f[fork] = size }
+}
+
+priv fn preview_read(mut f: [u32], mut s: [u32], base: u32, backwards: bool) -> u32 {
+    let fork = FORKS + (f[OPEN_ROW]-1)*FORK_WORDS
+    let block = base/4096
+    if base >= f[FILE_SIZE] { return 48 }
+    for i in 0u32..8 {
+        let count = f[fork + 2 + 2*i]
+        if block < count {
+            let page = f[fork + 1 + 2*i] + block
+            if page >= s[PARTS+1] { return 48 }
+            f[FILE_BASE] = base
+            f[FILE_FIRST] = if backwards { REJECT } else { 0 }
+            f[FS_STAGE] = FILE_READING
+            return logical_page(mut s, s[PARTS] + page)
+        }
+        block -= count
+    }
+    48
+}
+
+priv fn preview_byte(f: [u32], offset: u32) -> u32 {
+    (f[FILE_CACHE + offset/4] >> ((offset & 3)*8)) & 255
+}
+
+// Advance past one wrapped line. A newline immediately after column
+// 24 belongs to this line. Treat CRLF as one break inside the block.
+priv fn line_end(f: [u32], start: u32) -> u32 {
+    let at = start
+    let col = 0u32
+    let split = start
+    let seen_word = false
+    while at < f[FILE_LIMIT] {
+        let ch = preview_byte(f, at)
+        if ch == 13 || ch == 10 {
+            at += 1
+            if ch == 13 && at < f[FILE_LIMIT] && preview_byte(f, at) == 10 { at += 1 }
+            break
+        }
+        let space = ch == 32 || ch == 9
+        // Prefer a word boundary. Keep indentation attached to its
+        // first word and split long tokens only when they cannot fit.
+        if col == 24 {
+            if space { return at + 1 }
+            if split > start { return split }
+            break
+        }
+        if !space { seen_word = true }
+        else if seen_word { split = at + 1 }
+        col += if ch == 9 { 4 - col%4 } else { 1 }
+        at += 1
+    }
+    at
+}
+
+priv fn screen_end(f: [u32], start: u32) -> u32 {
+    if f[FILE_HEX] != 0 {
+        let end = start + 8*VIEW_LINES
+        return if end < f[FILE_LIMIT] { end } else { f[FILE_LIMIT] }
+    }
+    let at = start
+    for _ in 0u32..VIEW_LINES {
+        at = line_end(f, at)
+        if at == f[FILE_LIMIT] { break }
+    }
+    at
+}
+
+// Recompute at most one block when stepping back. This keeps memory
+// independent of the file length, even for a file of blank lines.
+priv fn previous_screen(f: [u32], before: u32) -> u32 {
+    let start = 0u32
+    while start < before {
+        let end = screen_end(f, start)
+        if end >= before { break }
+        start = end
+    }
+    start
+}
+
+priv fn preview_loaded(mut f: [u32], d: [u32]) {
+    let remaining = f[FILE_SIZE] - f[FILE_BASE]
+    let n = if remaining < 4096 { remaining } else { 4096u32 }
+    f[FILE_LIMIT] = n
+    for i in 0u32..((n+3)/4) { f[FILE_CACHE + i] = d[i] }
+    f[FILE_HEX] = 0
+    for i in 0u32..n {
+        let ch = preview_byte(f, i)
+        if (ch < 32 && ch != 9 && ch != 10 && ch != 13) || ch > 126 {
+            f[FILE_HEX] = 1
+            break
+        }
+    }
+    if f[FILE_FIRST] == REJECT { f[FILE_FIRST] = previous_screen(f, n) }
+    f[FILE_AFTER] = screen_end(f, f[FILE_FIRST])
+    f[FS_STAGE] = 0
+}
+
+priv fn preview_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
+    if button == FILE_UP {
+        f[OPEN_ROW] = 0
+        f[FS_ERROR] = 0
+    } else if f[FS_ERROR] != 0 { return 0 }
+    else if button == FILE_PREV {
+        if f[FILE_FIRST] == 0 {
+            if f[FILE_BASE] == 0 { return 0 }
+            return preview_read(mut f, mut s, f[FILE_BASE]-4096, true)
+        }
+        f[FILE_AFTER] = f[FILE_FIRST]
+        f[FILE_FIRST] = previous_screen(f, f[FILE_FIRST])
+    } else if button == FILE_NEXT {
+        if f[FILE_BASE] + f[FILE_AFTER] == f[FILE_SIZE] { return 0 }
+        if f[FILE_AFTER] == f[FILE_LIMIT] {
+            return preview_read(mut f, mut s, f[FILE_BASE]+4096, false)
+        }
+        f[FILE_FIRST] = f[FILE_AFTER]
+        f[FILE_AFTER] = screen_end(f, f[FILE_FIRST])
+    } else { return 0 }
+    f[REVISION] = (f[REVISION] + 1) & 0xffff
+    0
+}

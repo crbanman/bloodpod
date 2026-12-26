@@ -24,6 +24,7 @@ priv fn file_reset(mut f: [u32]) {
 // search from the tree root. Retain each parent's page on descent.
 priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
     if button == 0 {
+        f[OPEN_ROW] = 0
         f[FS_STAGE] = MAPPING
         f[FS_ERROR] = 0
         f[DEPTH] = 0
@@ -36,7 +37,9 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
         if !map_request(mut s, 0) { return 23 }
         return 0
     }
-    if f[FS_STAGE] != 0 || f[FS_ERROR] != 0 { return 0 }
+    if f[FS_STAGE] != 0 { return 0 }
+    if f[OPEN_ROW] != 0 { return preview_action(mut f, mut s, button) }
+    if f[FS_ERROR] != 0 { return 0 }
     let level = PATH + f[DEPTH]*LEVEL
     let mark = f[BOOK]
     if button == FILE_UP {
@@ -49,7 +52,19 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
     } else {
         if button == FILE_NEXT {
             if f[NEXT_NODE] == 0 { return 0 }
-        } else if button > f[ROWS] || f[LIST + (button - 1)*ROW_WORDS] == 0 { return 0 }
+        } else if button > f[ROWS] { return 0 }
+        else if f[LIST + (button - 1)*ROW_WORDS] == 0 {
+            let size = f[FORKS + (button - 1)*FORK_WORDS]
+            if size == REJECT { return 0 }
+            f[OPEN_ROW] = button
+            f[FILE_SIZE] = size
+            f[FILE_BASE] = 0
+            f[FILE_FIRST] = 0
+            f[FILE_AFTER] = 0
+            f[REVISION] = (f[REVISION] + 1) & 0xffff
+            if size == 0 { return 0 }
+            return preview_read(mut f, mut s, 0, false)
+        }
         if mark + 1 == MAX_MARKS || (button != FILE_NEXT && f[DEPTH] == 15) { return 46 }
         mark += 1
         if button == FILE_NEXT {
@@ -89,6 +104,10 @@ priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32]) -> u32 {
     if tx[0] != 0 { return tx[0] }
     if !logical_match(s, work) { return 31 }
     let data = work[16..NAND_STRIDE]
+    if f[FS_STAGE] == FILE_READING {
+        preview_loaded(mut f, data)
+        return 0
+    }
     let result = match f[FS_STAGE] {
         VOLUME => volume_header(mut f, data, s[PARTS+1]),
         TREE => tree_header(mut f, data),

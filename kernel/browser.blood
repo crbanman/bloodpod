@@ -20,6 +20,10 @@ priv fn file_label(mut frame: [u32], f: [u32], row: u32, y: u64, ink: u32, paper
 
 priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
     rect(mut frame, 16, 66, 288, 414, BACKGROUND)
+    if f[OPEN_ROW] != 0 {
+        preview_layout(mut frame, f, pressed)
+        return
+    }
     let level = PATH + f[DEPTH]*LEVEL
     if f[DEPTH] == 0 {
         stamp(mut frame, 3, b"FILES                   ", 5)
@@ -43,25 +47,34 @@ priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
         let top = ROW_Y + i.to_u64()*ROW_PITCH
         let row = LIST + i*ROW_WORDS
         let folder = f[row] != 0
-        let active = folder && pressed == i+1
+        let readable = folder || f[FORKS + i*FORK_WORDS] != REJECT
+        let active = readable && pressed == i+1
         let paper = if active { ACCENT } else if folder { SURFACE } else { BACKGROUND }
-        let ink = if active { BACKGROUND } else if folder { FOREGROUND } else { QUIET }
+        let ink = if active { BACKGROUND } else if readable { FOREGROUND } else { QUIET }
         rect(mut frame, 16, top, 288, ROW_PITCH-8, paper)
         if folder {
             let fill = if active { BACKGROUND } else { ACCENT }
             rect(mut frame, 26, top+12, 8, 3, fill)
             rect(mut frame, 26, top+15, 18, 13, fill)
         } else {
-            rect(mut frame, 28, top+12, 14, 16, QUIET)
-            rect(mut frame, 30, top+14, 10, 12, paper)
-            rect(mut frame, 32, top+18, 6, 2, QUIET)
+            document_icon(mut frame, top+12, if active { BACKGROUND } else if readable { ACCENT } else { QUIET }, paper)
         }
         file_label(mut frame, f, row, top+12, ink, paper)
     }
+    file_controls(mut frame, pressed, f[DEPTH] != 0, f[BOOK] > f[level + ROW_WORDS], f[NEXT_NODE] != 0)
+}
+
+priv fn document_icon(mut frame: [u32], y: u64, ink: u32, paper: u32) {
+    rect(mut frame, 28, y, 14, 16, ink)
+    rect(mut frame, 30, y+2, 10, 12, paper)
+    rect(mut frame, 32, y+6, 6, 2, ink)
+}
+
+priv fn file_controls(mut frame: [u32], pressed: u32, up: bool, prev: bool, next: bool) {
     rect(mut frame, 16, 402, 288, 1, RULE)
     for i in 0u32..3 {
         let left = 16 + i.to_u64()*99
-        let enabled = if i == 0 { f[DEPTH] != 0 } else if i == 1 { f[BOOK] > f[level + ROW_WORDS] } else { f[NEXT_NODE] != 0 }
+        let enabled = if i == 0 { up } else if i == 1 { prev } else { next }
         let active = enabled && pressed == FILE_UP+i
         let paper = if active { ACCENT } else { SURFACE }
         let ink = if active { BACKGROUND } else if enabled { FOREGROUND } else { RULE }

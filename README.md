@@ -22,8 +22,8 @@ captured over USB from the iPod. Open any image to see it at full size.
 - **[Home](docs/screenshots/home.png)** is the launcher. Press the Home
   button briefly to return from any screen.
 - **[Files](docs/screenshots/files.png)** browses the System volume read-only
-  with the private NAND read program. Tap a folder to open it or **Up** to go
-  back. File contents and the Data volume stay closed.
+  with the private NAND read program. Tap a red document to preview text or
+  hex, then **Up** to return to the folder. The Data volume stays closed.
 - **[System](docs/screenshots/system.png)** shows battery voltage, kernel
   activity and brightness controls. Press Volume Up to open it.
 - **[Console](docs/screenshots/console.png)** shows live touch coordinates,

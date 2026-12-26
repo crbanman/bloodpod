@@ -11,7 +11,7 @@ priv fn put_be32(mut d: [u32], offset: u32, value: u32) {
 }
 
 test "System catalog stays inside the clean partition and its first extent" {
-    let f = [0u32; 1520]
+    let f = [0u32; 2688]
     let d = [0u32; 1024]
     put_be32(mut d[..], 1024, 0x48580005)
     put_be32(mut d[..], 1064, 4096)
@@ -41,7 +41,7 @@ test "System catalog stays inside the clean partition and its first extent" {
 }
 
 test "seek the folder thread before named separators and reject broken offsets" {
-    let f = [0u32; 1520]
+    let f = [0u32; 2688]
     let d = [0u32; 1024]
     f[HEIGHT] = 2
     f[FOLDER] = 16
@@ -71,7 +71,7 @@ test "seek the folder thread before named separators and reject broken offsets" 
 }
 
 test "folder pages follow leaves and Up returns to the same page" {
-    let f = [0u32; 1520]
+    let f = [0u32; 2688]
     let d = [0u32; 1024]
     let s = [0u32; 832]
     s[CAPACITY] = 1000
@@ -114,8 +114,8 @@ test "folder pages follow leaves and Up returns to the same page" {
     assert(f[NODE] == 4 && f[BOOK] == 0)
 }
 
-test "thread and hidden names take no slots and files cannot open" {
-    let f = [0u32; 1520]
+test "thread and hidden names take no slots and unknown modes cannot open" {
+    let f = [0u32; 2688]
     let d = [0u32; 1024]
     let s = [0u32; 832]
     f[HEIGHT] = 1
@@ -162,7 +162,7 @@ test "Files refresh and restart prompt leave no stale pixels" {
     let pixels = Vec.filled(320 * 480, 0u32)
     let expected = Vec.filled(320 * 480, 0u32)
     let page = [0u32; 16]
-    let log = [0u32; 2388]
+    let log = [0u32; 3556]
     log[FILE_LOG+ROWS] = 1
     log[FILE_LOG+LIST] = 34
     log[FILE_LOG+LIST+1] = 65
