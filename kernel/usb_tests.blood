@@ -111,3 +111,26 @@ test "capture packs exact RGB runs and never reads stale or oversized packets" {
     assert(read_capture(shot[..], mut tx[..], 2, 9599, 64) == 64)
     assert(tx[0] == 0 && tx[15] == 1)
 }
+
+test "NAND identification requires the exact request and idle hardware" {
+    let log = empty_log()
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    let request = 0x42506cc0u32
+    let params = 0x204944u32
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 0) == REJECT)
+    log[0] = 1
+    for bad in [0x42506c40u32, 0x6cc0, 0x42516cc0] {
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], bad, params, 0) == REJECT)
+    }
+    for bad in [0x200000u32, 0x204945, 0x104944, 0x4944] {
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, bad, 0) == REJECT)
+    }
+    for slot in [AUDIO, USER_REPORT] {
+        log[slot] = 1
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 0) == REJECT)
+        log[slot] = 0
+    }
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 42) == FMSS_ID)
+    assert(log[15] == 42)
+}

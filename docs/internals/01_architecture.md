@@ -341,6 +341,25 @@ driver waits 2.5 ms and checks data-ready again. For alternating reads it
 discards a stale reply and repeats the same sequence until a valid frame
 or idle response arrives.
 
+## NAND identification
+
+[The storage probe](../../kernel/storage.blood) uses the S5L8720 FMSS
+controller at 0x38a00000. USB request 0x6c (wValue 0x4250, wIndex 0x4944)
+returns four words for result, last chip select and the clock gate register
+before and after, followed by eight bytes each from CE0 and CE1. The host
+cannot supply commands or addresses. The [direct ID path](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/block/n72-nand/s5l8720-fmss-debug.c#L15-L70)
+uses only Reset and Read ID at address zero, with write protection asserted.
+Require both clocks gated on entry. Verify both open before accessing FMSS,
+refuse a busy sequencer and restore the gates even on timeout.
+
+The MB test unit matches the [Intel MD516 configuration](https://datasheet4u.com/pdf/988765/JS29F32G08CAMC1.pdf#page=29)
+with two 4 GiB chip selects. Each page has 4,096 data bytes and 218 spare
+bytes. A block holds 128 pages. The [reference board](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L504-L520)
+uses 8 KiB pages. Never infer page geometry from the board name alone.
+iOS reports 680 MiB for the system and 7,334,961,152 bytes for data.
+These are logical capacities. They do not establish physical offsets,
+bad-block mappings or the flash translation format.
+
 ## USB diagnostics
 
 After touch startup, [Blood](../../kernel/usb_init.blood) brings up

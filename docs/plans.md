@@ -5,7 +5,7 @@ constraints in the architecture notes.
 
 ## Handheld hardware
 
-- **Storage.** Identify the storage hardware and layout using read-only probes.
+- **Storage.** Verify repeatable read-only NAND page reads and error correction on the 4 KiB variant. Identify the translation format before mapping iOS partitions.
 
 ## Remaining hardware checks
 
@@ -16,5 +16,5 @@ constraints in the architecture notes.
 
 - **Deeper sleep.** Investigate peripheral suspend and wake sources beyond the timer. Measure screen-off current when a meter is available.
 - **RAM-only loader entry.** The test iPod has an OS picker. A path for unmodified early boards remains open.
-- **Flash writes.** Early units can use a different storage layout. Revisit after read-only identification and a tested recovery path.
+- **Flash writes.** Revisit after verifying read-only partition mapping and a tested recovery path.
 - **Heap and general-purpose multitasking.** Revisit when fixed buffers or a single foreground program become limiting.

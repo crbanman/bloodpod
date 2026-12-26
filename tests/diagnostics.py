@@ -276,3 +276,38 @@ with patch.dict(play.__globals__, control=audio_packet, transfer_info=lambda fd:
     audio_states = iter([(0,) * 8, (0, 0, 42, 1, 0, 0, 0, 0)])
     play(None, arguments(["play", "--tone"]))
     assert "tap PLAY SOUND" in output.getvalue()
+
+
+def storage_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    assert (request, value, index, size) == (0x6c, 0x4250, 0x4944, 32)
+    return struct.pack("<4I8s8s", result, 1, 0x220, gates, ident, other)
+
+
+storage = reader["storage"]
+output = io.StringIO()
+with patch.dict(storage.__globals__, control=storage_packet), contextlib.redirect_stdout(output):
+    other = b"\xff" * 8
+    result, gates, ident = 0, 0x220, bytes.fromhex("ec 01 02 03 04 05 06 07")
+    storage(None)
+    assert "CE0  ec 01 02 03 04 05 06 07  Samsung" in output.getvalue()
+    assert "CE1  ff ff ff ff ff ff ff ff  no valid ID" in output.getvalue()
+    for result, gates, ident, message in [(7, 0x220, ident, "reset timeout"), (0, 0, ident, "gates changed"),
+                                          (0, 0x220, bytes(8), "Neither chip")]:
+        try:
+            storage(None)
+        except SystemExit as exc:
+            assert message in str(exc)
+        else:
+            raise AssertionError("Accepted an invalid NAND probe")
+
+    assert "Unrecognized geometry" in output.getvalue()
+    result, gates = 0, 0x220
+    ident = bytes.fromhex("89 d7 d5 3e 78")
+    other = ident + b"xyz"
+    storage(None)
+    assert "8 GiB raw" in output.getvalue() and "4,096 data + 218 spare" in output.getvalue()
+    other = bytes.fromhex("89 d7 d5 3e 74")
+    storage(None)
+    assert output.getvalue().count("8 GiB raw") == 1

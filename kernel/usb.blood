@@ -86,6 +86,11 @@ pub fn usb_setup(
         tx[0] = 0
         return 2
     }
+    if request == 0x42506cc0 && params == 0x204944 {
+        if log[AUDIO] != 0 || log[USER_REPORT] == RUNNING { return stall }
+        log[15] = now
+        return FMSS_ID
+    }
     if request == 0x42506bc0 && params == 0x200000 {
         for i in 0u32..8 { tx[i] = log[AUDIO + i] }
         return 32

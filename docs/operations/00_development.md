@@ -93,6 +93,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |
 | `python3 tools/bloodpod.py battery` | Read voltage, estimated capacity, USB power, charger state and sample number |
+| `python3 tools/bloodpod.py storage` | Temporarily enable FMSS clocks, reset and identify NAND on both chip selects, then restore the gates |
 | `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py user-test` | Run the built-in user program, check preemption and fault recovery, and return to Home |
@@ -102,6 +103,11 @@ If the USB node is root-only, run the command as `sudo python3 -I tools/bloodpod
 or substitute the desired operation. Restart needs a responsive kernel and
 drops the in-memory log. Capture it first. Once U-Boot returns, use the
 usual deployment command. No host command changes the picker's default.
+
+Run [storage identification](../internals/01_architecture.md#nand-identification)
+with playback and user tests idle. It reads manufacturer and configuration
+bytes only. Unknown parts get no geometry estimate. No NAND pages or boot
+flash are accessed.
 
 For a visible recovery check, open System or Console before running
 `user-test`. Look for `User read blocked` with nonzero preemptions and

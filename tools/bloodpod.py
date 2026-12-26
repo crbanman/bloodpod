@@ -405,6 +405,48 @@ def battery(fd):
     print(f"Battery {percent}% estimated  {mv} mV  {power}  sample {sample}")
 
 
+def storage(fd):
+    status(fd)
+    try:
+        packet = control(fd, 0x6c, 0x4250, 0x4944, 32)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("Storage request rejected. Check kernel support and wait for audio or user tests to finish.")
+        raise
+    result, ce, before, after, first, second = struct.unpack("<4I8s8s", packet)
+    faults = ("ok", "clocks already in use", "clock enable failed", "sequencer busy",
+              "buffer reset timeout", "controller reset timeout", "CE or write protection mismatch",
+              "NAND reset timeout", "Read ID timeout", "address timeout", "data timeout",
+              "FIFO timeout", "controller recovery failed", "clock restore failed")
+    if result >= len(faults) or ce > 1:
+        sys.exit("Invalid BloodPod storage report")
+    if before != after:
+        sys.exit(f"FMSS clock gates changed ({before:08X} -> {after:08X})")
+    if result:
+        sys.exit(f"FMSS CE{ce}: {faults[result]}")
+    if ce != 1 or before & 0x220 != 0x220:
+        sys.exit("Incomplete BloodPod storage report")
+    print("S5L8720 FMSS  NAND Read ID  clocks restored")
+    vendors = {0x98: "Toshiba", 0xec: "Samsung", 0xad: "Hynix", 0x2c: "Micron", 0x89: "Intel"}
+    valid = False
+    for index, ident in enumerate((first, second)):
+        if ident[0] in (0, 0xff) or len(set(ident)) == 1:
+            label = "no valid ID"
+        else:
+            label = vendors.get(ident[0], "unknown manufacturer")
+            valid = True
+        print(f"CE{index}  {ident.hex(' ')}  {label}")
+    if not valid:
+        sys.exit("Neither chip select returned a usable ID")
+    # Intel MD516, table 15. Match the public five-byte configuration
+    # on both CEs. The other FIFO bytes are outside the defined ID.
+    if first[:5] == second[:5] == bytes.fromhex("89 d7 d5 3e 78"):
+        print("Intel MD516 family  8 GiB raw  2 chip selects × 4 GiB")
+        print("4,096 data + 218 spare bytes/page  128 pages/block  512 KiB/block")
+    else:
+        print("Unrecognized geometry")
+
+
 def memory(fd):
     status(fd)
     packet = control(fd, 0x57, 0x4250, 0, 56)
@@ -624,6 +666,7 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
+    commands.add_parser("storage", help="temporarily clock FMSS and read NAND IDs on CE0 and CE1")
     commands.add_parser("audio", help="read speaker and DMA status")
     play = commands.add_parser("play", help="load a RAM clip for the Play Sound button on Home")
     source = play.add_mutually_exclusive_group(required=True)
@@ -681,6 +724,8 @@ def main():
             names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")
             label = names[mode] if mode < len(names) else f"unknown({mode})"
             print(f"timer={now}us mode={label} irqs={ticks} waits={waits} latch={latch:08X}")
+        elif command == "storage":
+            storage(handle)
         elif command == "memory":
             memory(handle)
         elif command == "screenshot":

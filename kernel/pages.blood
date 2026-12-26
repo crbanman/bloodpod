@@ -54,7 +54,7 @@ pub fn build_pages(mut tables: [u32], layout: [u32]) -> u32 {
     next = map_pages(mut tables, base, next, layout[8], layout[9], data)
 
     // Strongly ordered, privileged RW, never executable.
-    let devices = [OTG, VIC0, VIC1, PHY, CLOCK, I2C0, TIMER_F, 0x3c800000, GPIO, SPI4, CLCD, CLCD + 0x1000, I2S0, DMA0]
+    let devices = [OTG, VIC0, VIC1, PHY, CLOCK, I2C0, TIMER_F, 0x3c800000, GPIO, SPI4, CLCD, CLCD + 0x1000, I2S0, DMA0, FMSS]
     for i in 0..devices.len {
         let page = devices[i] & 0xfffff000
         next = map_pages(mut tables, base, next, page, page + PAGE, 0x12 | XN)

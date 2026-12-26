@@ -1,0 +1,110 @@
+// S5L8720 flash controller. The foreground owns both gates for the
+// duration of a single diagnostic request. Never run a sequencer program.
+priv const FMSS: u32 = 0x38a00000
+priv const FMSS_GATES: u32 = 0x220
+priv const FMSS_ID: u32 = 0x60000
+priv const FM_SELECT: u32 = 0x77001 // slow setup/hold, WP# asserted, all CEs off
+
+priv fn flash_wait(offset: u32, mask: u32, wanted: u32) -> bool needs { Board } {
+    for _ in 0..52 {
+        if Board.read(FMSS + offset) & mask == wanted { return true }
+        Board.delay(10)
+    }
+    false
+}
+
+// Refuse a busy sequencer. Never resume a program left by a previous boot.
+priv fn flash_reset() -> u32 needs { Board } {
+    if Board.read(FMSS + 0xc08) != 0 { return 3 }
+    Board.write(FMSS + 0xc00, 8)
+    if !flash_wait(0xc08, 0xffffffff, 0) { return 3 }
+    if Board.read(FMSS + 0xc6c) != 0x10 {
+        Board.write(FMSS + 0xc60, 1)
+        let ready = flash_wait(0xc64, 0xffffffff, 1)
+        Board.write(FMSS + 0xc60, 0)
+        if !ready { return 4 }
+    }
+    Board.write(FMSS + 0xc00, 0x80000)
+    Board.write(FMSS + 4, 0x800)
+    if !flash_wait(4, 0x40000000, 0x40000000) { return 5 }
+    Board.write(FMSS + 4, 0x80000000)
+    Board.write(FMSS + 0x81c, 1)
+    0
+}
+
+priv fn flash_done(bit: u32) -> bool needs { Board } {
+    let done = flash_wait(0x48, bit, bit)
+    Board.write(FMSS + 0x48, bit)
+    done
+}
+
+// Only RESET and READ ID reach the NAND command register. The single
+// address byte selects the manufacturer/device ID, never a page.
+priv fn flash_id(mut tx: [u32], ce: u32) -> u32 needs { Board } {
+    Board.write(FMSS + 4, 0x033338e0)
+    Board.write(FMSS + 0x48, 0x0ff00ffe)
+    let select = FM_SELECT | (2u32 << ce)
+    Board.write(FMSS, select)
+    if Board.read(FMSS) & 0x9ff != select & 0x9ff { return 6 }
+    Board.write(FMSS + 8, 0xff)
+    if !flash_done(2) { return 7 }
+    Board.delay(1000)
+    Board.write(FMSS + 8, 0x90)
+    if !flash_done(2) { return 8 }
+    Board.write(FMSS + 0x2c, 0)
+    Board.write(FMSS + 0xc, 0)
+    Board.write(FMSS + 4, 1)
+    if !flash_done(4) { return 9 }
+    Board.write(FMSS + 0x30, 7)
+    Board.write(FMSS + 0x14, 0x10)
+    Board.write(FMSS + 4, 0xe2)
+    if !flash_done(8) { return 10 }
+    Board.write(FMSS + 0x40, 0x82)
+    if !flash_wait(0x40, 2, 0) { return 11 }
+    tx[4 + 2 * ce] = Board.read(FMSS + 0x60)
+    tx[5 + 2 * ce] = Board.read(FMSS + 0x64)
+    0
+}
+
+priv fn flash_probe(mut tx: [u32]) -> u32 needs { Board } {
+    let fault = flash_reset()
+    if fault != 0 { return fault }
+    for ce in 0u32..2 {
+        tx[1] = ce
+        fault = flash_id(mut tx, ce)
+        Board.write(FMSS, FM_SELECT)
+        if fault != 0 {
+            if flash_reset() != 0 { return 12 }
+            return fault
+        }
+    }
+    0
+}
+
+// Result, last chip select, initial/final gates and two eight-byte IDs.
+// A gated load can hang the bus. Check both clocks before touching FMSS.
+@export("storage_report")
+pub fn storage_report(mut tx: [u32]) -> u32 {
+    for i in 0..8 { tx[i] = 0 }
+    provide { Board } {
+        let gate = CLOCK + 0x48
+        let before = Board.read(gate)
+        tx[2] = before
+        if before & FMSS_GATES != FMSS_GATES {
+            tx[0] = 1
+        } else {
+            Board.write(gate, before & (0xffffffff ^ FMSS_GATES))
+            if Board.read(gate) & FMSS_GATES != 0 {
+                tx[0] = 2
+            } else {
+                let result = flash_probe(mut tx)
+                tx[0] = result
+                if result != 3 { Board.write(FMSS + 0xc0c, Board.read(FMSS + 0xc0c)) }
+            }
+            Board.write(gate, Board.read(gate) | FMSS_GATES)
+        }
+        tx[3] = Board.read(gate)
+        if tx[3] & FMSS_GATES != before & FMSS_GATES { tx[0] = 13 }
+    }
+    32
+}
