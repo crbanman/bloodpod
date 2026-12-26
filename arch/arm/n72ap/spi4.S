@@ -57,15 +57,12 @@ touch_active:
     add sp, sp, #8
     cmp r0, #0
     bne timed_out
-settle:
-    ldr r0, [r4, #8]
-    cmp r0, #0
-    blne delay_us
+    @ The foreground schedules the post-transfer delay in touch_state[2].
     pop {r4-r8, pc}
 
 wait_irq:
     mov r9, #1
-    b settle
+    pop {r4-r8, pc}
 disabled:
     mov r9, #0
     pop {r4-r8, pc}

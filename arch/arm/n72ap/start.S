@@ -99,10 +99,10 @@ write_control:
     beq bad_mapping
     bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
-    ldr r5, [r4]
-    ldr r0, =second_start
-    str r5, [r0]
-    mov r8, r5
+    ldr r8, [r4]
+    ldr r0, =last_sample
+    str r8, [r0]
+    mov r5, #0                 @ Foreground scheduling flags
     ldr r9, =touch_image
     ldr r9, [r9]         @ Zero in the public FIT
     ldr r0, =48612
@@ -126,28 +126,33 @@ draw:
     bne finish
     mcr p15, 0, r0, c7, c10, 4
 poll_timer:
+    ldr r8, [r4]
+    tst r5, #4                 @ Don't start SPI before its deadline
+    bne poll_usb
     cmp r9, #0
     blne touch_poll
+poll_usb:
     bl usb_poll
     cmp r0, #1
     beq restart
     ldr r8, [r4]
     ldr r0, =event_state
-    mov r1, #10
+    ldr r1, =STATE_WORDS
     ldr r2, =event_queue
     mov r3, #EVENT_WORDS
     ldr r10, =framebuffer
     ldr r11, =frame_pixels
-    push {r5, r8}              @ Start and current Timer F samples
+    push {r8, r10}             @ Current Timer F sample and alignment padding
     push {r10, r11}
     ldr r10, =touch_state
     mov r11, #10
     push {r10, r11}
     bl event_turn
     add sp, sp, #24
-    cmp r0, #2
-    beq restart
-    cmp r0, #0
+    mov r5, r0
+    tst r5, #2
+    bne restart
+    tst r5, #1
     beq idle
     mov r10, r7
     ldr r0, =console_state
@@ -155,7 +160,10 @@ poll_timer:
     b draw
 
 idle:
-    cmp r9, #2                 @ Finish active touch exchanges without a wait
+    tst r5, #8                 @ A touch deadline just expired
+    bne poll_timer
+    tst r5, #4
+    cmpeq r9, #2               @ Back-to-back transfers skip idle
     blne irq_idle
     b poll_timer
 
@@ -196,11 +204,14 @@ event_state:
 console_state:
     .space 8               @ Phase and display word
     .space 8               @ Home press time and armed flag
-second_start:
+last_sample:
     .space 4
 .global uptime_seconds
 uptime_seconds:
     .space 4
+    .space 4                   @ Fractional microseconds
+    .space 16                  @ Marker and touch deadlines, two words each
+.equ STATE_WORDS, (. - event_state) / 4
 .global event_queue, EVENT_WORDS
 event_queue:
     .space EVENT_WORDS * 4

@@ -1,0 +1,49 @@
+// The foreground owns the clock and one absolute deadline per deferred job.
+// Event state words 8..10 hold the Timer F sample, whole seconds (also
+// read by the panic handler) and fractional microseconds. Sample at least
+// once per 32-bit wrap. Split the delta before adding the saved fraction.
+@overflow(wrap)
+priv fn advance_clock(mut state: [u32], sample: u32) -> u64 {
+    let delta = sample - state[8]
+    state[8] = sample
+    let micros = state[10] + delta % 1_000_000
+    state[9] += delta / 1_000_000 + micros / 1_000_000
+    state[10] = micros % 1_000_000
+    state[9].to_u64() * 1_000_000 + state[10].to_u64()
+}
+
+priv const MARKER_DUE: u64 = 11
+priv const TOUCH_DUE: u64 = 13
+
+priv fn deadline(state: [u32], slot: u64) -> u64 {
+    (state[slot + 1].to_u64() << 32) | state[slot].to_u64()
+}
+
+priv fn schedule_at(mut state: [u32], slot: u64, when: u64) {
+    state[slot] = (when & 0xffffffff).to_u32()
+    state[slot + 1] = (when >> 32).to_u32()
+}
+
+// Anchor to boot. A late turn skips missed edges in one step.
+priv fn run_marker(mut state: [u32], now: u64) {
+    if now < deadline(state, MARKER_DUE) { return }
+    state[4] = ((now >> 19) & 1).to_u32()
+    schedule_at(mut state, MARKER_DUE, (now | 0x7ffff) + 1)
+}
+
+priv const TOUCH_WAIT: u32 = 4
+priv const TOUCH_RESUME: u32 = 8
+
+// Consume each post-transfer delay once. On expiry, poll again immediately
+// so a waiting data-ready pin never costs a second idle tick.
+priv fn schedule_touch(mut state: [u32], mut touch: [u32], now: u64) -> u32 {
+    if touch[2] != 0 {
+        schedule_at(mut state, TOUCH_DUE, now + touch[2].to_u64())
+        touch[2] = 0
+    }
+    let due = deadline(state, TOUCH_DUE)
+    if due == 0 { return 0 }
+    if now < due { return TOUCH_WAIT }
+    schedule_at(mut state, TOUCH_DUE, 0)
+    TOUCH_RESUME
+}

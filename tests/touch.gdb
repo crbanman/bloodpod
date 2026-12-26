@@ -35,6 +35,10 @@ if $pc != (unsigned int)&halt || $r0 != 1 || *(unsigned int*)$spi != 0 || *(unsi
 end
 
 set {unsigned int}$blob = 48612
+# Start 50 ms earlier so the reset deadline coincides with the original
+# console timer sample. Use the wait to exercise real button dispatch.
+set {unsigned int}$timer = *(unsigned int*)$timer - 50000
+set $reset_start = *(unsigned int*)$timer
 set $pc = (unsigned int)&_start
 continue
 check_frame
@@ -46,12 +50,18 @@ if *(unsigned int*)$gpio != 0xa0500 || *(unsigned int*)0x3c500058 != 0xffffffef 
     echo Incorrect SPI4 gate or input configuration\n
     quit 1
 end
+set {unsigned int}$timer = $reset_start + 50000
+check_frame
+open_console
+if *(unsigned int*)$s != 1 || *(unsigned int*)$timer - $reset_start != 200000 || $r5 != 9
+    echo Expected a paint and touch resume at the reset deadline\n
+    quit 1
+end
 check_frame
 if $r9 != 0 || *(unsigned int*)$spi != 0 || *(unsigned int*)$gpio != 0xa070f
     echo SPI timeout failed to release the bus\n
     quit 1
 end
-open_console
 dump binary memory timeout.xrgb $fb $end
 
 # Start at the first length query. One byte per poll exercises FIFO refill.

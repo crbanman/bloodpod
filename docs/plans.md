@@ -13,7 +13,6 @@ constraints in the architecture notes.
 
 ## Kernel and shell
 
-- **Scheduling.** Add monotonic deadlines and schedule work without blocking input or USB.
 - **Input.** Unify touch and button events. Reserve system gestures and route other input to the foreground screen.
 - **Shell.** Show system status and manage switching between foreground screens and Home.
 - **Execution control.** Run a built-in user-mode program, preempt a busy loop and return to Home after a user fault.

@@ -49,31 +49,19 @@ priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
     value
 }
 
-// Count complete seconds in the foreground. Fault handlers must not read
-// a peripheral to report time. Keep the fraction across Timer F wrap.
-@overflow(wrap)
-priv fn update_uptime(mut state: [u32], now: u32) {
-    let elapsed = now - state[8]
-    if elapsed >= 1000000 {
-        let seconds = elapsed / 1000000
-        state[8] += seconds * 1000000
-        state[9] += seconds
-    }
-}
-
 // Debounce, phase, display word, Home press time/armed flag and clock.
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
-    start: u32, now: u32, bank9: u32, bank12: u32,
+    now: u32, bank9: u32, bank12: u32,
 ) -> u32 {
-    update_uptime(mut state, now)
+    let elapsed = advance_clock(mut state, now)
     let keys = poll_controls(mut state, bank9, bank12, now)
     if keys == 0x80000000 { return 2 }
 
-    // Without a wakeup (polling fallback or active SPI), only post a clock
-    // event at a visible phase change. Always use the latest Timer F sample.
-    if queue[1] == 0 && marker_phase(start, now) != state[4] {
+    let action = schedule_touch(mut state, mut touch, elapsed)
+    // Polling fallback may reach a deadline without an interrupt.
+    if queue[1] == 0 && elapsed >= deadline(state, MARKER_DUE) {
         let _ = post(mut queue, TICK_EVENT, 0)
     }
     if keys != state[5] & 0xff { let _ = post(mut queue, BUTTON_EVENT, keys) }
@@ -88,7 +76,7 @@ priv fn dispatch(
     for _ in 0u32..pending {
         let event = take_event(mut queue)
         if event.kind == TICK_EVENT {
-            state[4] = marker_phase(start, now)
+            run_marker(mut state, elapsed)
         } else if event.kind == BUTTON_EVENT {
             buttons_now = event.value
         } else if event.kind == TOUCH_EVENT {
@@ -102,18 +90,18 @@ priv fn dispatch(
             paint_touch(mut frame, before, touch[8])
         }
     }
-    if state[4] != old_phase || state[5] != previous { 1 } else { 0 }
+    if state[4] != old_phase || state[5] != previous { action | 1 } else { action }
 }
 
-// Return 0 to idle, 1 for a single incremental paint, 2 to reboot.
+// Bit 0 requests paint, bit 1 restarts. Bits 2 and 3 defer or resume touch.
 @export("event_turn")
 pub fn event_turn(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
-    start: u32, now: u32,
+    now: u32,
 ) -> u32 {
     provide { Board } {
         let bank9 = Board.read(GPIO + 0x124)
         let bank12 = Board.read(GPIO + 0x184)
-        dispatch(mut state, mut queue, mut touch, mut frame, start, now, bank9, bank12)
+        dispatch(mut state, mut queue, mut touch, mut frame, now, bank9, bank12)
     }
 }

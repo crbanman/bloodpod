@@ -1,0 +1,28 @@
+test "marker crosses Timer F wrap and skips missed edges without drifting" {
+    let state = [0u32; 15]
+    state[8] = 0xfff80000
+    let samples = [0xfff80000u32, 0xffffffff, 0, 0x7ffff, 0x80000, 0x200123, 0x280000]
+    let phases = [0u32, 0, 1, 1, 0, 1, 0]
+    for i in 0..samples.len {
+        let elapsed = advance_clock(mut state[..], samples[i])
+        run_marker(mut state[..], elapsed)
+        assert(state[4] == phases[i])
+        assert(deadline(state[..], MARKER_DUE) > elapsed)
+    }
+    assert(deadline(state[..], MARKER_DUE) == 0x380000)
+}
+
+test "one-shot touch delay crosses the low clock word and fires exactly once" {
+    let state = [0u32; 15]
+    let touch = [0u32; 10]
+    touch[2] = 2500
+    let start = advance_clock(mut state[..], 0xfffffff0)
+    assert(schedule_touch(mut state[..], mut touch[..], start) == TOUCH_WAIT)
+    assert(touch[2] == 0 && deadline(state[..], TOUCH_DUE) == start + 2500)
+    let early = advance_clock(mut state[..], 2483)
+    assert(schedule_touch(mut state[..], mut touch[..], early) == TOUCH_WAIT)
+    let due = advance_clock(mut state[..], 2484)
+    assert(due == start + 2500)
+    assert(schedule_touch(mut state[..], mut touch[..], due) == TOUCH_RESUME)
+    assert(schedule_touch(mut state[..], mut touch[..], due) == 0)
+}

@@ -110,13 +110,36 @@ if $mem[11] != 4096 || $mem[11] != $mem[10] || $mem[9] != 0
 end
 ack
 check_frame
+# A malformed length reply schedules a 2.5 ms retry. Leave data-ready
+# asserted and complete a control transfer while SPI is deferred.
+set {unsigned int}$s = 19
+set {unsigned int}&packet = 0
+set {unsigned int}0x3cf00144 = 0
+set $r9 = 2
+check_frame
+set {unsigned int}$timer = *(unsigned int*)$timer + 2499
 setup 0x425054c0 0x140000 20
-if *(unsigned int*)($tx + 4) != 2 || *(unsigned int*)($tx + 8) != 0
+if *(unsigned int*)$tx != *(unsigned int*)$timer || *(unsigned int*)($tx + 4) != 2 || *(unsigned int*)($tx + 8) != 0
     echo Missing timer fallback status\n
     quit 1
 end
+if $r5 != 4 || $r9 != 1 || *(unsigned int*)$s != 18
+    echo Touch retried before its deadline\n
+    quit 1
+end
 ack
+set {unsigned int}$timer = *(unsigned int*)$timer + 1
 check_frame
+if $r5 != 8
+    echo Touch was not released at its deadline\n
+    quit 1
+end
+set {unsigned int}0x3cf00144 = 32
+check_frame
+if $r5 != 0 || *(unsigned int*)$s != 18
+    echo Touch resumed twice or ignored data-ready\n
+    quit 1
+end
 setup 0x425051c0 0x200000 32
 if *(unsigned int*)$tx != 0x444f5042 || *(unsigned int*)($tx + 24) != 1
     echo Missing diagnostic signature or synthetic touch count\n

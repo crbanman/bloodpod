@@ -83,7 +83,7 @@ USB request 0x57 returns 56 bytes. [Blood](../../kernel/memory.blood)
 copies the linker's byte counts and scans each stack from its low end
 while interrupts are masked. Only sizes and peaks leave the device.
 
-## Timer interrupts and the event loop
+## Timer interrupts, deadlines and the event loop
 
 [ARM1176 startup](../../arch/arm/n72ap/irq.S) points VBAR at a 32-byte aligned
 vector table in the kernel and reserves a separate IRQ stack. The low page
@@ -101,8 +101,17 @@ assembly briefly unmasks IRQs. Exception return masks them again before the
 driver loop resumes. A missing, unexpected or stuck interrupt during dispatch
 disables the tick and leaves polling available. The wait itself has no second
 wake source if the timer stops. USB, buttons and touch still use polling.
-Active SPI exchanges skip idle. Ticks can coalesce, so elapsed time always
-comes from Timer F.
+Back-to-back SPI transfers skip idle. Ticks can coalesce, so elapsed time
+always comes from Timer F.
+
+The [foreground scheduler](../../kernel/schedule.blood) accumulates Timer F
+deltas into monotonic microseconds. Each job has one fixed deadline slot.
+The marker follows 524,288 µs boundaries from startup and skips missed
+edges in a single turn. A touchscreen settling delay starts after the
+transfer and defers only the next touch poll. The loop still checks
+buttons and USB and can idle until the next tick. When the deadline
+expires, the loop polls again before sleeping. Individual SPI transfers
+and USB initialization remain synchronous.
 
 After the startup probes, each acknowledged timer interrupt posts a tick to
 the [event loop](../../kernel/events.blood). The foreground samples button

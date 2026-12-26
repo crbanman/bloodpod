@@ -5,15 +5,6 @@ test "wrong size leaves the caller's buffer untouched" {
     assert(pixels[1] == 43)
 }
 
-test "timer phase starts dark and toggles across counter wrap" {
-    let start = 0xfff80000u32
-    assert(marker_phase(start, start) == 0)
-    assert(marker_phase(start, 0xffffffff) == 0)
-    assert(marker_phase(start, 0) == 1)
-    assert(marker_phase(start, 0x7ffff) == 1)
-    assert(marker_phase(start, 0x80000) == 0)
-}
-
 test "heartbeat toggles only its inset square for the same timer sample" {
     let dark = Vec.filled(320 * 480, 0u32)
     let light = Vec.filled(320 * 480, 0u32)

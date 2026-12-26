@@ -1,10 +1,10 @@
 test "panic uptime keeps fractional seconds across timer wrap and delayed turns" {
-    let state = [0u32; 10]
+    let state = [0u32; 15]
     state[8] = 0xfff80000
-    update_uptime(mut state[..], 0)
+    advance_clock(mut state[..], 0)
     assert(state[9] == 0)
-    update_uptime(mut state[..], 2_000_000)
+    advance_clock(mut state[..], 2_000_000)
     assert(state[9] == 2)
-    update_uptime(mut state[..], 3_000_000 - 0x80000)
+    advance_clock(mut state[..], 3_000_000 - 0x80000)
     assert(state[9] == 3)
 }
