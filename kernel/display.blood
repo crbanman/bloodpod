@@ -12,12 +12,41 @@ priv fn color(x: u64, y: u64, phase: u32) -> u32 {
     0x0000ff
 }
 
+@overflow(wrap)
+priv fn rect(mut frame: [u32], x: u64, y: u64, width: u64, height: u64, fill: u32) {
+    for row in y..(y + height) {
+        for col in x..(x + width) {
+            frame[row * 320 + col] = fill
+        }
+    }
+}
+
+priv fn indicators(mut frame: [u32], controls: u32) {
+    if controls & power() != 0 { rect(mut frame, 256, 16, 48, 12, 0xffffff) }
+    if controls & home() != 0 { rect(mut frame, 148, 440, 24, 24, 0xffffff) }
+    if controls & volume_up() != 0 {
+        rect(mut frame, 16, 104, 24, 8, 0xffffff)
+        rect(mut frame, 24, 96, 8, 24, 0xffffff)
+    }
+    if controls & volume_down() != 0 { rect(mut frame, 16, 148, 24, 8, 0xffffff) }
+
+    let steps = controls >> 4
+    if steps == 0 { return }
+    rect(mut frame, 32, 404, 256, 12, 0x202020)
+    for i in 0..8 {
+        if steps == 0 { break }
+        rect(mut frame, 32 + i * 32, 404, 32, 12, 0xffffff)
+        steps -= 1
+    }
+}
+
 /// Fill one tightly packed 320 × 480 XRGB8888 surface. Reject other sizes before writing.
 @export("paint")
-pub fn paint(mut frame: [u32], phase: u32) -> u32 {
+pub fn paint(mut frame: [u32], phase: u32, controls: u32) -> u32 {
     if frame.len != 320 * 480 { return 1 }
     for i in 0..frame.len {
         frame[i] = color(i % 320, i / 320, phase)
     }
+    indicators(mut frame, controls)
     0
 }

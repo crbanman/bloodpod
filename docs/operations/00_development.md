@@ -20,7 +20,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | Run host tests | `make test` |
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
-| Run the extracted kernel under QEMU and verify both frames | `make smoke` |
+| Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
 | Exercise the compiler target tables | `make toolchain-test` |
 | Run kernel checks, boot test, lint and whitespace checks | `make verify` |
 
@@ -54,7 +54,7 @@ accesses a USB device.
 `make recovery-smoke` starts it with a valid but stale FIT, sends a truncated
 header, then retries with the complete BloodPod image. The [test](../../tests/recovery.gdb)
 calls U-Boot’s DFU functions in QEMU and checks the received FIT, loaded kernel
-and both frames. GDB supplies the data and detach events. Physical USB transfers
+and display frames. GDB supplies the data and detach events. Physical USB transfers
 and reconnects remain untested.
 
 On Linux, `dfu-util --list --device 05ac:ff00` is a read-only check for the
@@ -67,7 +67,15 @@ does not establish that a reset returns to the loader.
 The left half is red. The right half is green above blue. A white 32 × 32 square
 inset 16 pixels from the top left should toggle every 0.52 seconds. A static
 pattern does not demonstrate that the timer works.
-The test checks the initial frame, the marked frame and the return to the original.
+
+Release all buttons after leaving the picker. Press each key separately. Look for
+a white bar at the top right for Power, a square at the bottom for Home and
+a plus or minus on the left for volume.
+
+For a restart, hold **Power + Volume Up** together for two seconds. Releasing
+early cancels. Once the bar is full, release all buttons to request a reset.
+This gesture needs the new kernel and a working timer. A hung kernel still
+requires a hardware restart.
 
 ## Diagnose a failure
 
@@ -75,5 +83,5 @@ The test checks the initial frame, the marked frame and the return to the origin
   std. A missing runtime symbol needs a real board implementation or a change in
   the calling code.
 - Check `readelf -A -l build/bloodpod.elf` for architecture and load ranges.
-- On a checksum mismatch inspect `build/frame.xrgb` and `build/marker.xrgb`. With FFmpeg installed, run
+- On a checksum mismatch inspect `build/frame.xrgb`, `build/marker.xrgb` and `build/controls.xrgb`. With FFmpeg installed, run
   `ffplay -f rawvideo -pixel_format bgr0 -video_size 320x480 -loop 0 build/frame.xrgb`.

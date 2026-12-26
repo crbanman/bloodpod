@@ -6,7 +6,7 @@ test "quadrants meet at the center" {
 
 test "wrong size leaves the caller's buffer untouched" {
     let pixels: Vec<u32> = [42, 43]
-    assert(paint(mut pixels.items.slice_mut(0, 2), 0) == 1)
+    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0) == 1)
     assert(pixels[0] == 42)
     assert(pixels[1] == 43)
 }

@@ -3,9 +3,10 @@
 An experimental bare-metal operating system in [Blood](https://github.com/anomalyco/blood)
 for the second-generation iPod touch (N72AP).
 
-The kernel draws a 320 × 480 test pattern with a blinking white square. We package
-it as a FIT image that N72 U-Boot loads in QEMU. The emulator uses simulated
-peripheral registers. Physical boot, USB recovery and the panel remain unverified.
+The 320 × 480 test pattern and blinking square have run on a physical iPod.
+The kernel now shows [button presses and restart progress](docs/operations/00_development.md#expected-display).
+The new controls and reset request have only been tested in QEMU with simulated
+registers. Physical USB recovery remains unverified.
 
 ## Run locally
 

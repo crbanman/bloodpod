@@ -1,0 +1,43 @@
+test "button wiring ignores the other GPIO pins" {
+    assert(buttons(4, 1) == 0)
+    assert(buttons(0, 1) == volume_up())
+    assert(buttons(4, 0) == volume_down())
+    assert(buttons(4, 3) == home())
+    assert(buttons(4, 5) == power())
+    assert(buttons(0xfffffffb, 0xfffffffe) == (volume_up() | volume_down() | home() | power()))
+}
+
+test "debounce and hold ignore keys held across startup" {
+    let s = [0u32; 4]
+    assert(poll_controls(mut s[..], 0, 5, 100_000) == 0)
+    assert(poll_controls(mut s[..], 0, 5, 149_999) == 0)
+    assert(poll_controls(mut s[..], 0, 5, 150_000) == (volume_up() | power()))
+    assert(poll_controls(mut s[..], 0, 5, 4_000_000) == (volume_up() | power()))
+    poll_controls(mut s[..], 4, 1, 4_100_000)
+    assert(poll_controls(mut s[..], 4, 1, 4_150_000) == 0)
+}
+
+test "hold must be continuous and release must settle" {
+    let s = [0u32; 4]
+    poll_controls(mut s[..], 4, 1, 0)
+    poll_controls(mut s[..], 4, 1, 50_000)
+    poll_controls(mut s[..], 0, 5, 100_000)
+    assert(poll_controls(mut s[..], 0, 5, 2_099_999) == 0x75)
+    poll_controls(mut s[..], 4, 5, 2_100_000)
+    poll_controls(mut s[..], 0, 5, 2_100_001)
+    assert(poll_controls(mut s[..], 0, 5, 2_150_001) == 5)
+    assert(poll_controls(mut s[..], 0, 5, 4_100_001) == 0x85)
+    assert(poll_controls(mut s[..], 4, 5, 4_200_000) != 0x80000000)
+    assert(poll_controls(mut s[..], 4, 5, 4_300_000) == 0x84)
+    poll_controls(mut s[..], 4, 1, 4_400_000)
+    assert(poll_controls(mut s[..], 4, 1, 4_449_999) != 0x80000000)
+    assert(poll_controls(mut s[..], 4, 1, 4_450_000) == 0x80000000)
+}
+
+test "hold spans Timer F wrap" {
+    let s = [0u32; 4]
+    poll_controls(mut s[..], 4, 1, 0)
+    poll_controls(mut s[..], 4, 1, 50_000)
+    poll_controls(mut s[..], 0, 5, 0xffff0000)
+    assert(poll_controls(mut s[..], 0, 5, 2_000_000 - 65_536) == 0x85)
+}

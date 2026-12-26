@@ -30,8 +30,23 @@ The loader owns [panel setup](https://github.com/n72-linux/u-boot/blob/1af1ab2e6
 Before painting, startup checks both display enable bits and the window settings
 for a packed 320 × 480 XRGB8888 buffer at 0x0fc00000. Blood receives a slice
 length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-timer.c)
-at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds changes. It never
-writes display or timer registers.
+at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
+indicators change. It never writes display or timer registers.
+
+## Buttons and reset
+
+Startup reads the [GPIO data registers](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/pinctrl/pinctrl-s5l8720.c#L43-L46)
+at 0x3cf00124 and 0x3cf00184, leaving pin configuration to the loader.
+[Volume Up and Down](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L219-L256)
+are active low on pins 74 and 96. Home and Power are active high on 97 and 98.
+[Blood](../../kernel/controls.blood) uses four zeroed words in BSS and waits for
+50 ms of idle input so keys held through the picker cannot trigger a restart.
+
+Only after a completed hold and stable release does startup follow
+[N72 U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx.c)
+and write 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L983-L991)
+at 0x3c800000. If execution continues, the CPU parks with status 4.
+This requires a running kernel and leaves the boot selection unchanged.
 
 ## What the boot tests cover
 
@@ -40,7 +55,8 @@ writes display or timer registers.
 at 0x0b000000. [GDB](../../tests/n72.gdb) supplies synthetic timer, GPIO and
 panel responses in flat RAM. U-Boot programs the display window, processes the
 FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb).
-Neither confirms panel scanout or physical timing.
+The tests observe the watchdog write in RAM. QEMU cannot confirm panel scanout,
+button timing or a physical reset.
 
 The standard build boots a valid staged FIT immediately. Otherwise it offers
 [one USB DFU target](../../tests/dfu.gdb) covering 16 MiB of RAM at 0x09000000.

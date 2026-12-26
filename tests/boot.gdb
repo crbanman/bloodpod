@@ -24,6 +24,13 @@ if $pc != (unsigned int)&_start
     echo Kernel loaded at the wrong address\n
     quit 1
 end
+# Simulate released keys and a stopped watchdog in flat RAM.
+set $bank9 = 0x3cf00124
+set $bank12 = 0x3cf00184
+set $wdt = 0x3c800000
+set {unsigned int}$bank9 = 4
+set {unsigned int}$bank12 = 1
+set {unsigned int}$wdt = 0
 set $end = $fb + 320 * 480 * 4
 set {unsigned int}($fb - 4) = 0xabcde001
 set {unsigned int}$end = 0xabcde002
@@ -43,7 +50,7 @@ if $sp != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned
     echo Stack or BSS initialization failed\n
     quit 1
 end
-if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0
+if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0 || $r3 != 0
     echo Invalid framebuffer pointer, pixel count or initial phase\n
     quit 1
 end
@@ -82,6 +89,41 @@ if $pc != (unsigned int)&paint || $r2 != 0
 end
 check_frame
 dump binary memory restored.xrgb $fb $end
+
+# Hold Power and Volume Up. Only settled keys or new progress should repaint.
+define check_controls
+    set {unsigned int}$timer = 0x80000 + $arg0
+    continue
+    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp != (unsigned int)&stack_top
+        echo Unexpected button indicators or stack pointer\n
+        quit 1
+    end
+    check_frame
+end
+set {unsigned int}$bank9 = 0
+set {unsigned int}$bank12 = 5
+check_frame
+check_controls 50000 0x05
+check_controls 1000000 0x45
+dump binary memory controls.xrgb $fb $end
+check_controls 2000000 0x85
+
+# The full bar must wait for a stable release before requesting a reset.
+set {unsigned int}$bank9 = 4
+set {unsigned int}$bank12 = 1
+check_frame
+set {unsigned int}$timer = 0x80000 + 2049999
+check_frame
+if *(unsigned int*)$wdt != 0
+    echo Early watchdog write\n
+    quit 1
+end
+set {unsigned int}$timer = 0x80000 + 2050000
+continue
+if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 4 || *(unsigned int*)$wdt != 0x100000
+    echo Missing watchdog reset request\n
+    quit 1
+end
 
 # Exercise rejection paths only after checking the original entry state.
 set {unsigned int}&boot_status = 0xdeadbeef

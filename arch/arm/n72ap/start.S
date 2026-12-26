@@ -50,22 +50,46 @@ check_sctlr:
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
     mov r6, #0
+    mov r7, #0
 draw:
     ldr r0, =framebuffer
     ldr r1, =frame_pixels
     mov r2, r6
+    mov r3, r7
     bl paint
     cmp r0, #0
     bne finish
     mcr p15, 0, r0, c7, c10, 4
 poll_timer:
+    ldr r8, [r4]
+    ldr r0, =controls
+    ldr r3, =0x3cf00000
+    mov r1, #4
+    ldr r2, [r3, #0x124]  @ GPIO bank 9 data
+    ldr r3, [r3, #0x184]  @ GPIO bank 12 data
+    str r8, [sp, #-8]!   @ Fifth argument, keep the stack 8-byte aligned
+    bl poll_controls
+    add sp, sp, #8
+    cmp r0, #0x80000000
+    beq restart
+
+    mov r1, r8
+    mov r8, r0
     mov r0, r5
-    ldr r1, [r4]
     bl marker_phase
     cmp r0, r6
+    cmpeq r8, r7
     beq poll_timer
     mov r6, r0
+    mov r7, r8
     b draw
+
+restart:
+    ldr r1, =0x3c800000  @ WDTCON, same reset request as N72 U-Boot
+    mov r0, #0x100000
+    str r0, [r1]
+    mov r0, #4
+    b finish
 
 bad_entry:
     b bad_entry
@@ -73,6 +97,9 @@ bad_display:
     mov r0, #3
     b finish
 
+.global __blood_trap_bounds_check
+.type __blood_trap_bounds_check, %function
+__blood_trap_bounds_check:
 .global __blood_trap_assertion_failed
 .type __blood_trap_assertion_failed, %function
 __blood_trap_assertion_failed:
@@ -93,3 +120,5 @@ halt:
 .global boot_status
 boot_status:
     .space 4
+controls:
+    .space 16  @ Four u32 words for poll_controls

@@ -1,0 +1,58 @@
+// Blood 0.0.22 requires runtime export frames for module constants and structs.
+// Use scalar helpers and a four-word state slice at the freestanding boundary.
+priv fn volume_up() -> u32 { 1 }
+priv fn volume_down() -> u32 { 2 }
+priv fn power() -> u32 { 4 }
+priv fn home() -> u32 { 8 }
+
+// N72 GPIO 74 and 96 are active low. Home (97) and Power (98) are active high.
+priv fn buttons(bank9: u32, bank12: u32) -> u32 {
+    let keys = 0u32
+    if bank9 & 4 == 0 { keys |= volume_up() }
+    if bank12 & 1 == 0 { keys |= volume_down() }
+    if bank12 & 2 != 0 { keys |= home() }
+    if bank12 & 4 != 0 { keys |= power() }
+    keys
+}
+
+/// Return stable key bits 0..3 and hold progress in bits 4..7, or bit 31 for reset.
+/// Start disarmed so a press carried over from the picker cannot reboot us.
+@export("poll_controls")
+@overflow(wrap)
+pub fn poll_controls(mut state: [u32], bank9: u32, bank12: u32, now: u32) -> u32 {
+    let sample = 0u64
+    let changed_at = 1u64
+    let stable = 2u64
+    let mode = 3u64
+    let wait_idle = 1u32
+    let ready = 2u32
+    let wait_release = 3u32
+
+    let keys = buttons(bank9, bank12)
+    if state[mode] == 0 {
+        state[mode] = wait_idle
+        state[changed_at] = now
+    }
+    if keys != state[sample] {
+        state[sample] = keys
+        state[changed_at] = now
+    }
+    let elapsed = now - state[changed_at]
+    if elapsed >= 50_000 {
+        state[stable] = keys
+        if keys == 0 {
+            if state[mode] == wait_release { return 0x80000000 }
+            state[mode] = ready
+        }
+    }
+    if state[mode] == wait_release { return state[stable] | (8 << 4) }
+    if state[mode] == ready && keys == (power() | volume_up()) && elapsed >= 50_000 {
+        // Eight quarter-second steps on Timer F. Any raw break restarts the hold.
+        if elapsed >= 2_000_000 {
+            state[mode] = wait_release
+            return keys | (8 << 4)
+        }
+        return keys | ((elapsed / 250_000) << 4)
+    }
+    state[stable]
+}
