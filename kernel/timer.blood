@@ -73,7 +73,14 @@ pub fn timer_irq(mut stats: [u32], mut queue: [u32]) {
         } else {
             Board.write(TIMER_STATUS, COMPARE)
             stats[1] += 1
-            if Board.read(VIC0) != 0 {
+            // After a long masked turn the next compare can land during
+            // acknowledgement. Coalesce it once, never spin in the IRQ.
+            let remaining = Board.read(VIC0)
+            if remaining == TIMER_IRQ {
+                if Board.read(TIMER_STATUS) & COMPARE != 0 { Board.write(TIMER_STATUS, COMPARE) }
+                remaining = Board.read(VIC0)
+            }
+            if remaining != 0 {
                 stop_tick(mut stats, 5)
             } else if stats[0] == 1 {
                 // Skip the two startup probes. Idle always starts with an empty FIFO.

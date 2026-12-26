@@ -126,7 +126,8 @@ probes must deliver successive interrupts before the first wait.
 Between polls the core waits for an interrupt with IRQs masked so an arrival
 just before the wait still wakes it. After the [N72 settling delay](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/cpuidle/cpuidle-s5l8720.c#L161-L180),
 assembly briefly unmasks IRQs. Exception return masks them again before the
-driver loop resumes. A missing, unexpected or stuck interrupt during dispatch
+driver loop resumes. A second compare during acknowledgement gets one
+more clear and shares the same tick event. A missing, unexpected or stuck interrupt during dispatch
 disables the tick and leaves polling available. The wait itself has no second
 wake source if the timer stops. USB, buttons and touch still use polling.
 Back-to-back SPI transfers skip idle. Ticks can coalesce, so elapsed time

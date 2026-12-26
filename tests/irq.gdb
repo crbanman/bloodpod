@@ -137,13 +137,33 @@ check_frame
 set $light[2] = 0
 set $light[4] = *(unsigned int*)$timer
 set $light[5] = *(unsigned int*)$timer
-# Hold the level through acknowledgement. Return masked and keep polling
-# instead of reentering the vector or going back to sleep.
 continue
 if $pc != (unsigned int)&wait_tick || *(unsigned int*)($tick + 8) != 1000 || $clk[0] != 0x1000
     echo Missing full-speed idle wait on wake\n
     quit 1
 end
+# After a long foreground turn the next compare can coincide with the
+# first acknowledgement. Release the level only at the second clear.
+fire_tick 1
+continue
+if $pc != (unsigned int)&n72_write32 || $r1 != 0x10000 || *(unsigned int*)($tick + 4) != 1
+    echo A second compare stopped the running timer\n
+    quit 1
+end
+set {unsigned int}$vic = 0
+python irq(0)
+check_frame
+if *(unsigned int*)$stats != 1 || *(unsigned int*)($queue + 4) != 1
+    echo Expected one coalesced event and IRQ idle\n
+    quit 1
+end
+continue
+if $pc != (unsigned int)&wait_tick
+    echo Missing idle wait after a second compare\n
+    quit 1
+end
+# Hold the level through acknowledgement. Return masked and keep polling
+# instead of reentering the vector or going back to sleep.
 fire_tick 1
 disable $ack_break
 check_frame
