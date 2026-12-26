@@ -21,7 +21,7 @@ touch_poll:
     ldr r0, =0x3cf00144
     ldr r0, [r0]
     tst r0, #32
-    bne refresh_touch
+    bxne lr
 touch_active:
     mov r9, #2
     push {r4-r8, lr}
@@ -61,23 +61,14 @@ settle:
     ldr r0, [r4, #8]
     cmp r0, #0
     blne delay_us
-    pop {r4-r8, lr}
-    b refresh_touch
+    pop {r4-r8, pc}
 
 wait_irq:
     mov r9, #1
     b settle
 disabled:
     mov r9, #0
-    pop {r4-r8, lr}
-refresh_touch:
-    ldr r0, =framebuffer
-    ldr r1, =frame_pixels
-    ldr r2, =touch_state
-    mov r3, #10
-    push {r7, r8, r12, lr}   @ Stable keys and timer, including between interrupts
-    bl paint_touch
-    pop {r7, r8, r12, pc}
+    pop {r4-r8, pc}
 timed_out:
     ldr r0, =diagnostics
     ldr r1, =DIAG_WORDS

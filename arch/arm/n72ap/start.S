@@ -1,5 +1,6 @@
 .syntax unified
 .arm
+.equ EVENT_WORDS, 2 + 4 * 2   @ FIFO header and four events
 .section .text.boot, "ax"
 .global _start
 .type _start, %function
@@ -77,26 +78,26 @@ poll_timer:
     cmp r0, #1
     beq restart
     ldr r8, [r4]
-    ldr r0, =controls
-    ldr r3, =0x3cf00000
-    mov r1, #4
-    ldr r2, [r3, #0x124]  @ GPIO bank 9 data
-    ldr r3, [r3, #0x184]  @ GPIO bank 12 data
-    str r8, [sp, #-8]!   @ Fifth argument, keep the stack 8-byte aligned
-    bl poll_controls
-    add sp, sp, #8
-    cmp r0, #0x80000000
+    ldr r0, =event_state
+    mov r1, #6
+    ldr r2, =event_queue
+    mov r3, #EVENT_WORDS
+    ldr r10, =framebuffer
+    ldr r11, =frame_pixels
+    push {r5, r8}              @ Start and current Timer F samples
+    push {r10, r11}
+    ldr r10, =touch_state
+    mov r11, #10
+    push {r10, r11}
+    bl event_turn
+    add sp, sp, #24
+    cmp r0, #2
     beq restart
-
-    mov r1, r8
-    mov r10, r7
-    mov r7, r0
-    mov r0, r5
-    bl marker_phase
-    cmp r0, r6
-    cmpeq r10, r7
+    cmp r0, #0
     beq idle
-    mov r6, r0
+    mov r10, r7
+    ldr r0, =console_state
+    ldm r0, {r6, r7}
     b draw
 
 idle:
@@ -143,8 +144,13 @@ halt:
 .global boot_status
 boot_status:
     .space 4
-controls:
-    .space 16  @ Four u32 words for poll_controls
+event_state:
+    .space 16              @ Button debounce
+console_state:
+    .space 8               @ Phase and keys
+.global event_queue, EVENT_WORDS
+event_queue:
+    .space EVENT_WORDS * 4
 
 @ Clang uses the ARM EABI byte fill for padding fixed-width text rows.
 .section .text.__aeabi_memset, "ax"

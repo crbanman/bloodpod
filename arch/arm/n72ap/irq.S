@@ -22,6 +22,8 @@ irq_entry:
     push {r0-r3, r12, lr}
     ldr r0, =timer_stats
     mov r1, #4
+    ldr r2, =event_queue
+    ldr r3, =EVENT_WORDS
     bl timer_irq
     mcr p15, 0, r0, c7, c10, 4
     @ Accept at most one interrupt per window, even for a stuck level.

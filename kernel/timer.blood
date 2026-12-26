@@ -58,7 +58,7 @@ pub fn timer_probe(mut stats: [u32]) -> u32 {
 
 @export("timer_irq")
 @overflow(wrap)
-pub fn timer_irq(mut stats: [u32]) {
+pub fn timer_irq(mut stats: [u32], mut queue: [u32]) {
     provide { Board } {
         let pending = Board.read(VIC0)
         let latch = Board.read(TIMER_STATUS)
@@ -68,7 +68,12 @@ pub fn timer_irq(mut stats: [u32]) {
         } else {
             Board.write(TIMER_STATUS, COMPARE)
             stats[1] += 1
-            if Board.read(VIC0) != 0 { stop_tick(mut stats, 5) }
+            if Board.read(VIC0) != 0 {
+                stop_tick(mut stats, 5)
+            } else if stats[0] == 1 {
+                // Skip the two startup probes. Idle always starts with an empty FIFO.
+                let _ = post(mut queue, TICK_EVENT, 0)
+            }
         }
     }
 }

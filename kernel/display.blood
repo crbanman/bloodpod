@@ -1,7 +1,6 @@
 /// Timer F runs at 1 MHz. A power-of-two period keeps the blink continuous across wrap.
-@export("marker_phase")
 @overflow(wrap)
-pub fn marker_phase(start: u32, now: u32) -> u32 {
+priv fn marker_phase(start: u32, now: u32) -> u32 {
     ((now - start) >> 19) & 1
 }
 
@@ -93,24 +92,7 @@ priv fn coordinate(mut frame: [u32], col: u64, value: u32) {
 }
 
 // Only the firmware-equipped image repurposes the display geometry row.
-@overflow(wrap)
-priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
-    let value = state[1]
-    if value & 0x80000000 != 0 { state[9] = now }
-    if keys & HOME != 0 && state[7] != 0 { return state[7] }
-    // A single low-pressure sample during a hold should not blank the row.
-    if value == 0 && state[8] & 0x80000000 != 0 && now - state[9] < 60000 {
-        return state[8]
-    }
-    value
-}
-
-@export("paint_touch")
-pub fn paint_touch(mut frame: [u32], mut state: [u32], keys: u32, now: u32) {
-    let previous = state[8]
-    let value = touch_value(mut state, keys, now)
-    if value == previous { return }
-    state[8] = value
+priv fn paint_touch(mut frame: [u32], previous: u32, value: u32) {
     if value & previous & 0x80000000 == 0 {
         rect(mut frame, 16, 122, 288, 16, BACKGROUND)
         line(mut frame, 5, b"touch                   ", QUIET)

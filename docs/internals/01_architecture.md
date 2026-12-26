@@ -50,7 +50,7 @@ the marker, counter and changed controls in place. Clearing the display on each
 tick briefly exposes a blank screen. Startup supplies the ARM EABI byte fill
 that Clang uses for padded console rows.
 
-## Timer interrupts and idle
+## Timer interrupts and the event loop
 
 [ARM1176 startup](../../arch/arm/n72ap/irq.S) points VBAR at a 32-byte aligned
 vector table in the kernel and reserves a separate IRQ stack. The low page
@@ -71,9 +71,16 @@ wake source if the timer stops. USB, buttons and touch still use polling.
 Active SPI exchanges skip idle. Ticks can coalesce, so elapsed time always
 comes from Timer F.
 
+After the startup probes, each acknowledged timer interrupt posts a tick to
+the [event loop](../../kernel/events.blood). The foreground samples button
+and touch changes and drains the four-entry FIFO with IRQs masked. It paints
+only changed controls and rows. A full queue keeps older events, so the next
+turn compares inputs with the last values dispatched. Button and USB restart
+requests bypass the queue.
+
 ## Buttons and reset
 
-Startup reads the [GPIO data registers](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/pinctrl/pinctrl-s5l8720.c#L43-L46)
+The event loop reads the [GPIO data registers](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/pinctrl/pinctrl-s5l8720.c#L43-L46)
 at 0x3cf00124 and 0x3cf00184, leaving pin configuration to the loader.
 [Volume Up and Down](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L219-L256)
 are active low on pins 74 and 96. Home and Power are active high on 97 and 98.

@@ -1,0 +1,51 @@
+test "full FIFO keeps older events and wraps after a partial drain" {
+    let q = [0u32; 10]
+    assert(post(mut q[..], TICK_EVENT, 0))
+    assert(post(mut q[..], TICK_EVENT, 0))
+    assert(q[1] == 1)
+    assert(post(mut q[..], BUTTON_EVENT, HOME))
+    assert(post(mut q[..], TOUCH_EVENT, 0x80000000))
+    assert(post(mut q[..], BUTTON_EVENT, 0))
+    assert(!post(mut q[..], TOUCH_EVENT, 0))
+    assert(take_event(mut q[..]).kind == TICK_EVENT)
+    assert(take_event(mut q[..]).value == HOME)
+    assert(post(mut q[..], TOUCH_EVENT, 0))
+    assert(post(mut q[..], TICK_EVENT, 0))
+    assert(take_event(mut q[..]).value == 0x80000000)
+    assert(take_event(mut q[..]).kind == BUTTON_EVENT)
+    assert(take_event(mut q[..]).kind == TOUCH_EVENT)
+    assert(take_event(mut q[..]).kind == TICK_EVENT)
+    assert(q[1] == 0)
+}
+
+test "one turn handles a tick, stable button and contact together without a second paint" {
+    let s = [0u32; 6]
+    let q = [0u32; 10]
+    let touch = [0u32; 10]
+    let frame = Vec.filled(320 * 480, 0u32)
+    let start = 0xfff80000u32
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), start, start, 0, 1) == 0)
+    touch[1] = 0x80a000ef
+    assert(post(mut q[..], TICK_EVENT, 0))
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 320 * 480), start, 0, 0, 1) == 1)
+    assert(q[1] == 0 && s[4] == 1 && s[5] == VOLUME_UP && touch[8] == touch[1])
+    // With no new input the next tick must not even access the framebuffer.
+    assert(post(mut q[..], TICK_EVENT, 0))
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), start, 1000, 0, 1) == 0)
+    assert(q[1] == 0)
+}
+
+test "a stable restart release bypasses even a full queue" {
+    let s = [0u32; 6]
+    let q = [0u32; 10]
+    let touch = [0u32; 10]
+    let frame = [0u32; 1]
+    poll_controls(mut s[..], 4, 1, 0)
+    poll_controls(mut s[..], 4, 1, 50000)
+    poll_controls(mut s[..], 0, 5, 100000)
+    poll_controls(mut s[..], 0, 5, 2100000)
+    poll_controls(mut s[..], 4, 1, 2200000)
+    for i in 0u32..EVENT_CAPACITY { assert(post(mut q[..], TOUCH_EVENT, i)) }
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 0, 2250000, 4, 1) == 2)
+    assert(q[1] == EVENT_CAPACITY)
+}

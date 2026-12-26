@@ -15,9 +15,8 @@ priv fn buttons(bank9: u32, bank12: u32) -> u32 {
 
 /// Return stable key bits 0..3 and hold progress in bits 4..7, or bit 31 for reset.
 /// Start disarmed so a press carried over from the picker cannot reboot us.
-@export("poll_controls")
 @overflow(wrap)
-pub fn poll_controls(mut state: [u32], bank9: u32, bank12: u32, now: u32) -> u32 {
+priv fn poll_controls(mut state: [u32], bank9: u32, bank12: u32, now: u32) -> u32 {
     let sample = 0u64
     let changed_at = 1u64
     let stable = 2u64

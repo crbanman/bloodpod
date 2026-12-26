@@ -1,0 +1,98 @@
+// On this single core the IRQ window closes before the foreground touches
+// the queue. Use Timer F for elapsed time because wakeups can coalesce.
+priv const TICK_EVENT: u32 = 1
+priv const BUTTON_EVENT: u32 = 2
+priv const TOUCH_EVENT: u32 = 3
+priv const EVENT_CAPACITY: u32 = 4
+
+// Two header words (head, count) followed by four (kind, value) pairs.
+priv fn event_slot(index: u32) -> u32 { 2 + 2 * (index % EVENT_CAPACITY) }
+
+// Never evict an older event. Inputs are resampled against the last
+// dispatched values on the next turn. Restart requests bypass the FIFO.
+priv fn post(mut queue: [u32], kind: u32, value: u32) -> bool {
+    let count = queue[1]
+    let tail = queue[0] + count
+    if kind == TICK_EVENT && count != 0 && queue[event_slot(tail - 1)] == TICK_EVENT {
+        return true
+    }
+    if count == EVENT_CAPACITY { return false }
+    let slot = event_slot(tail)
+    queue[slot] = kind
+    queue[slot + 1] = value
+    queue[1] += 1
+    true
+}
+
+@derive(Copy)
+priv struct Event {
+    priv kind: u32
+    priv value: u32
+}
+
+priv fn take_event(mut queue: [u32]) -> Event {
+    let slot = event_slot(queue[0])
+    queue[0] = (queue[0] + 1) % EVENT_CAPACITY
+    queue[1] -= 1
+    Event { kind: queue[slot], value: queue[slot + 1] }
+}
+
+@overflow(wrap)
+priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
+    let value = state[1]
+    if value & 0x80000000 != 0 { state[9] = now }
+    if keys & HOME != 0 && state[7] != 0 { return state[7] }
+    // A single low-pressure sample during a hold should not blank the row.
+    if value == 0 && state[8] & 0x80000000 != 0 && now - state[9] < 60000 {
+        return state[8]
+    }
+    value
+}
+
+// State holds the four debounce words, then the console phase and keys.
+// Drain one bounded batch before sleeping.
+priv fn dispatch(
+    mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
+    start: u32, now: u32, bank9: u32, bank12: u32,
+) -> u32 {
+    let keys = poll_controls(mut state, bank9, bank12, now)
+    if keys == 0x80000000 { return 2 }
+
+    // Without a wakeup (polling fallback or active SPI), only post a clock
+    // event at a visible phase change. Always use the latest Timer F sample.
+    if queue[1] == 0 && marker_phase(start, now) != state[4] {
+        let _ = post(mut queue, TICK_EVENT, 0)
+    }
+    if keys != state[5] { let _ = post(mut queue, BUTTON_EVENT, keys) }
+    let contact = touch_value(mut touch, keys, now)
+    if contact != touch[8] { let _ = post(mut queue, TOUCH_EVENT, contact) }
+
+    let old_phase = state[4]
+    let old_keys = state[5]
+    let pending = queue[1]
+    for _ in 0u32..pending {
+        let event = take_event(mut queue)
+        if event.kind == TICK_EVENT {
+            state[4] = marker_phase(start, now)
+        } else if event.kind == BUTTON_EVENT {
+            state[5] = event.value
+        } else if event.kind == TOUCH_EVENT {
+            paint_touch(mut frame, touch[8], event.value)
+            touch[8] = event.value
+        }
+    }
+    if state[4] != old_phase || state[5] != old_keys { 1 } else { 0 }
+}
+
+// Return 0 to idle, 1 for a single incremental console paint, 2 to reboot.
+@export("event_turn")
+pub fn event_turn(
+    mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
+    start: u32, now: u32,
+) -> u32 {
+    provide { Board } {
+        let bank9 = Board.read(0x3cf00124)
+        let bank12 = Board.read(0x3cf00184)
+        dispatch(mut state, mut queue, mut touch, mut frame, start, now, bank9, bank12)
+    }
+}

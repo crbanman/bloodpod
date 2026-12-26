@@ -5,8 +5,7 @@ constraints in the architecture notes.
 
 ## Next
 
-1. **Event loop.** Add a bounded event queue and migrate drivers incrementally, retaining polling where needed.
-2. **System shell.** Build a touch-driven home screen that opens the diagnostics console and lets the user return home.
+1. **System shell.** Build a touch-driven home screen that opens the diagnostics console and lets the user return home.
 
 ### Remaining hardware checks
 - Trace why a completed DFU transfer occasionally returns to U-Boot until the same image is sent again.

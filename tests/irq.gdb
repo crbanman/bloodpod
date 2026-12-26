@@ -3,6 +3,7 @@ set $vic = 0x38e00000
 set $latch = 0x3c700118
 set $tick = 0x3c7000c0
 set $stats = (unsigned int)&timer_stats
+set $queue = (unsigned int)&event_queue
 if *(unsigned int*)$stats != 2 || *(unsigned int*)($tick + 4) != 0
     echo Timer timeout did not fall back to polling\n
     quit 1
@@ -57,6 +58,11 @@ if $pc != (unsigned int)&paint || *(unsigned int*)$stats != 1
     echo IRQ probe failed to enable idle\n
     quit 1
 end
+if *(unsigned int*)($queue + 4) != 0
+    echo Probe interrupt posted a runtime event\n
+    quit 1
+end
+set $start_time = *(unsigned int*)$timer
 check_frame
 continue
 if $pc != (unsigned int)&wait_tick || ($cpsr & 0xdf) != 0xd3
@@ -69,6 +75,19 @@ if *(unsigned int*)($stats + 4) != 3 || *(unsigned int*)($stats + 8) != 1 || ($c
     echo Failed to resume polling after WFI\n
     quit 1
 end
+# The IRQ only enqueues. Advance Timer F after exception return, then
+# check that the foreground drains the tick using the latest sample.
+if *(unsigned int*)($queue + 4) != 1 || *(unsigned int*)($queue + 8) != 1
+    echo Missing queued timer event\n
+    quit 1
+end
+set {unsigned int}$timer = $start_time + 0x80000
+continue
+if $pc != (unsigned int)&paint || $r2 != 1 || *(unsigned int*)$sp != *(unsigned int*)$timer || *(unsigned int*)($queue + 4) != 0
+    echo Timer event was not dispatched before paint\n
+    quit 1
+end
+check_frame
 # Hold the level through acknowledgement. Return masked and keep polling
 # instead of reentering the vector or going back to sleep.
 continue
@@ -81,6 +100,10 @@ disable $ack_break
 check_frame
 if *(unsigned int*)$stats != 5 || *(unsigned int*)($tick + 4) != 0 || *(unsigned int*)($vic + 0x14) != 128
     echo Stuck interrupt was not disabled\n
+    quit 1
+end
+if *(unsigned int*)($queue + 4) != 0
+    echo Stuck interrupt queued a tick\n
     quit 1
 end
 check_frame
