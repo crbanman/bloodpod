@@ -41,7 +41,7 @@ Before painting, startup checks both display enable bits and the window settings
 for a packed 320 × 480 XRGB8888 buffer at 0x0fc00000. Blood receives a slice
 length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-timer.c)
 at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
-indicators change. The kernel never writes display or timer registers.
+indicators change. The kernel leaves that counter and the display registers alone.
 
 The two stack arguments to `paint` are the Timer F sample and previous controls.
 The first draw uses 0xffffffff for the previous controls and paints the layout.
@@ -49,6 +49,27 @@ The panel reads from the same buffer throughout, so subsequent draws replace
 the marker, counter and changed controls in place. Clearing the display on each
 tick briefly exposes a blank screen. Startup supplies the ARM EABI byte fill
 that Clang uses for padded console rows.
+
+## Timer interrupts and idle
+
+[ARM1176 startup](../../arch/arm/n72ap/irq.S) points VBAR at a 32-byte aligned
+vector table in the kernel and reserves a separate IRQ stack. The low page
+stays untouched. Unexpected exceptions park with boot status 5.
+
+The [timer driver](../../kernel/timer.blood) uses [channel 5](https://theapplewiki.com/wiki/S5L8720/Hardware_-_Timers)
+at 0x3c7000c0, separate from U-Boot's Timer F at 0x3c7000a0. It unmasks only
+[IRQ 7 on VIC0](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L264-L285)
+and clears only the channel's compare bit in the shared latch. Two timed
+probes must deliver successive interrupts before the first wait.
+
+Between polls the core waits for an interrupt with IRQs masked so an arrival
+just before the wait still wakes it. After the [N72 settling delay](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/cpuidle/cpuidle-s5l8720.c#L161-L180),
+assembly briefly unmasks IRQs. Exception return masks them again before the
+driver loop resumes. A missing, unexpected or stuck interrupt during dispatch
+disables the tick and leaves polling available. The wait itself has no second
+wake source if the timer stops. USB, buttons and touch still use polling.
+Active SPI exchanges skip idle. Ticks can coalesce, so elapsed time always
+comes from Timer F.
 
 ## Buttons and reset
 
@@ -127,8 +148,10 @@ FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb
 The tests observe the watchdog write in RAM. The direct boot also injects
 a stalled SPI transfer and a synthetic touch through the FIFO registers.
 It checks the resulting error and contact frames. [Synthetic USB events](../../tests/usb.gdb)
-check the endpoint buffers, log access and restart acknowledgement. QEMU
-cannot confirm USB enumeration on a real bus, panel scanout,
+check the endpoint buffers, log access and restart acknowledgement.
+[QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,
+stack use, return from idle and fallback on a stuck level. The timer and VIC
+registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 
 The standard build boots a valid staged FIT immediately. Otherwise it offers

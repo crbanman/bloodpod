@@ -84,6 +84,13 @@ check_frame
 setup 0x00010900 0 0
 ack
 check_frame
+setup 0x425054c0 0x140000 20
+if *(unsigned int*)($tx + 4) != 2 || *(unsigned int*)($tx + 8) != 0
+    echo Missing timer fallback status\n
+    quit 1
+end
+ack
+check_frame
 setup 0x425051c0 0x200000 32
 if *(unsigned int*)$tx != 0x444f5042 || *(unsigned int*)($tx + 24) != 1
     echo Missing diagnostic signature or synthetic touch count\n

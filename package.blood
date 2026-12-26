@@ -4,5 +4,6 @@ Package {
     src: "kernel"
     caps: []
     ffi: Ffi { symbols: ["paint", "marker_phase", "poll_controls", "traced_touch", "spi_timeout", "paint_touch", "usb_setup",
+        "timer_init", "timer_probe", "timer_irq", "timer_missed",
         "spi_action", "usb_init", "n72_read32", "n72_write32", "delay_us"] }
 }

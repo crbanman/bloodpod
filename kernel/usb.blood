@@ -86,10 +86,15 @@ pub fn usb_setup(mut log: [u32], mut tx: [u32], request: u32, params: u32, now: 
         for i in 1..6 { tx[2 + i] = log[i] }
         return 32
     }
+    if request == 0x425054c0 && params == 0x140000 {
+        tx[0] = now
+        for i in 0..4 { tx[1 + i] = log[16 + i] }
+        return 20
+    }
     if op == 0x52c0 && size == 48 {
         let id = value | (index << 16)
         if log[1] - id >= log[2] { return stall }
-        let base = 16 + (id & 63) * 12
+        let base = LOG_HEADER + (id & 63) * 12
         for i in 0u32..12u32 { tx[i] = log[base + i] }
         return 48
     }

@@ -47,6 +47,7 @@ check_sctlr:
     require_window 0x2c, 0           @ origin
     require_window 0x30, 0x014001e0  @ width << 16 | height
 
+    bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
     mov r8, r5
@@ -94,9 +95,14 @@ poll_timer:
     bl marker_phase
     cmp r0, r6
     cmpeq r10, r7
-    beq poll_timer
+    beq idle
     mov r6, r0
     b draw
+
+idle:
+    cmp r9, #2                 @ Finish active touch exchanges without a wait
+    blne irq_idle
+    b poll_timer
 
 restart:
     ldr r1, =0x3c800000  @ WDTCON, same reset request as N72 U-Boot
@@ -121,6 +127,7 @@ __blood_trap_bounds_check:
 __blood_trap_assertion_failed:
     mov r0, #2
 
+.global finish
 finish:
     ldr r1, =boot_status
     str r0, [r1]

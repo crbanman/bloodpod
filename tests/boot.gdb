@@ -212,5 +212,6 @@ reject_display 0x30
 if !$uboot
     source ../tests/touch.gdb
     source ../tests/usb.gdb
+    source ../tests/irq.gdb
 end
 disconnect

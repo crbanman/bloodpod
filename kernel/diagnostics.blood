@@ -1,11 +1,12 @@
 // Shared with USB. Header words 0..5 are configuration, newest sequence,
 // retained count, bad replies, good reports and last fault. Words 6..15 are
-// touch timing and reply scratch. Each of the 64 records occupies 12 words.
+// touch timing and reply scratch, 16..19 are timer statistics.
+priv const LOG_HEADER: u32 = 20
 @overflow(wrap)
 priv fn record(mut log: [u32], now: u32, kind: u32, detail: u32, retries: u32) {
     log[1] += 1
     if log[2] < 64 { log[2] += 1 }
-    let i = 16 + (log[1] & 63) * 12
+    let i = LOG_HEADER + (log[1] & 63) * 12
     log[i] = log[1]
     log[i + 1] = now
     log[i + 2] = kind | log[13]

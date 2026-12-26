@@ -3,7 +3,7 @@
 
 .equ OTG, 0x38400000
 .global DIAG_WORDS
-.equ DIAG_WORDS, 16 + 64 * 12
+.equ DIAG_WORDS, 20 + 64 * 12
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -15,7 +15,11 @@ usb_state:
     .space 4             @ 0 cold, 1 listening, 2 restart status IN, -1 unavailable
 .global diagnostics
 diagnostics:
-    .space DIAG_WORDS * 4
+    .space 16 * 4
+.global timer_stats
+timer_stats:
+    .space 4 * 4
+    .space 64 * 12 * 4
 
 .section .text.usb, "ax"
 .global usb_poll

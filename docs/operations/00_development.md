@@ -24,7 +24,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | Check compiler target tables and export frame requirements | `make toolchain-test` |
 | Run kernel checks, boot test, lint and whitespace checks | `make verify` |
 
-The [boot test](../../tests/boot.gdb) uses a local Unix socket. It requires no
+The [boot test](../../tests/boot.gdb) uses local Unix sockets for GDB and QTest. It requires no
 firmware, device connection or network listener. Override `QEMU` and `GDB` on the
 make command line for custom executables.
 
@@ -87,12 +87,18 @@ one matching product named BloodPod and checks its protocol signature.
 | --- | --- |
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
+| `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py restart` | Request a watchdog restart into the picker |
 
 If the USB node is root-only, run the command as `sudo python3 -I tools/bloodpod.py log`
 or substitute the desired operation. Restart needs a responsive kernel and
 drops the in-memory log. Capture it first. Once U-Boot returns, use the
 usual deployment command. No host command changes the picker's default.
+
+In `mode=idle`, expect about 1,000 waits per second on an untouched iPod.
+The two initial probe interrupts count toward `irqs` only. Both counters wrap
+at 32 bits. Modes `timeout`, `missed`, `unexpected` and `stuck` mean the kernel
+fell back to polling. Capture the latch and counters before restarting.
 
 `timer` and event times are 32-bit Timer F microseconds. `frames` counts valid
 data reports and `errors` counts rejected replies, including retries. A burst

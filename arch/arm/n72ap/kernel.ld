@@ -22,6 +22,8 @@ SECTIONS {
         bss_end = .;
     } > kernel
     .stack (NOLOAD) : ALIGN(8) {
+        . += 4K;
+        irq_stack_top = .;
         . += 16K;
         stack_top = .;
     } > kernel

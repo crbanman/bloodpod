@@ -103,10 +103,16 @@ def stream(fd, follow):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=("log", "follow", "restart"))
+    args.add_argument("command", choices=("log", "follow", "timer", "restart"))
     command = args.parse_args().command
     with device().open("r+b", buffering=0) as handle:
-        if command == "restart":
+        if command == "timer":
+            status(handle)
+            now, mode, ticks, waits, latch = struct.unpack("<5I", control(handle, 0x54, 0x4250, 0, 20))
+            names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")
+            label = names[mode] if mode < len(names) else f"unknown({mode})"
+            print(f"timer={now}us mode={label} irqs={ticks} waits={waits} latch={latch:08X}")
+        elif command == "restart":
             status(handle)
             control(handle, 0x53, 0x4250, 0x7253, 0)
             print("BloodPod acknowledged restart")

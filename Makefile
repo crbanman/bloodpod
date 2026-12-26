@@ -61,6 +61,7 @@ kernel: build/arm/casts/sysroot.k2
 	grep -Fxq 'target: armv6kz-unknown-none-eabi' build/ir/MANIFEST.txt
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
+	clang $(ARM) -c $(BOARD)/irq.S -o build/obj/irq.o
 	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
 	clang $(ARM) -c $(BOARD)/usb.S -o build/obj/usb.o
 	ld.lld -m armelf --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
@@ -91,16 +92,17 @@ fit: kernel
 
 # Run one isolated ARM1176 guest. Flat RAM covers the registers simulated by GDB.
 define run_qemu
-	rm -f build/$@.sock
+	rm -f build/$@.sock build/$@.irq
 	$(QEMU) -machine none -cpu arm1176 -m 1G -nodefaults -display none -S \
 	    -chardev socket,path=build/$@.sock,server=on,wait=off,id=debug -gdb chardev:debug \
 	    $(1) & pid=$$!; \
-	trap 'kill "$$pid" 2>/dev/null || true; wait "$$pid" || true; rm -f build/$@.sock' EXIT; \
+	trap 'kill "$$pid" 2>/dev/null || true; wait "$$pid" || true; rm -f build/$@.sock build/$@.irq' EXIT; \
 	for n in {1..100}; do [[ ! -S build/$@.sock ]] || break; sleep 0.02; done; \
 	timeout -k 1s 20s $(GDB) -nx -batch $(2) -ex 'set confirm off' \
 	    -ex 'target remote build/$@.sock' $(3)
 endef
 
+IRQ_INPUT = -qtest unix:build/smoke.irq,server=on,wait=off -qtest-log /dev/null
 RAW_BOOT = -device loader,file=build/kernel.raw,addr=0x08010000,force-raw=on,cpu-num=0
 N72_BOOT = -device loader,file=$(UBOOT_OUT)/u-boot.bin,addr=0x0b000000,force-raw=on,cpu-num=0
 N72_FIT = -device loader,file=build/bloodpod.itb,addr=0x09000000,force-raw=on
@@ -112,7 +114,7 @@ define check_frames
 endef
 
 smoke: fit
-	$(call check_frames,build,$(RAW_BOOT),build/bloodpod.elf,-ex 'set $$uboot = 0')
+	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256
 
 HANDOFF = -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw)

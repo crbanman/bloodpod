@@ -1,0 +1,79 @@
+// U-Boot's free-running counter at +0xa0 stays untouched. Channel 5 at
+// +0xc0 shares VIC0 line 7 with the other 32-bit timers.
+priv const VIC0: u32 = 0x38e00000
+priv const VIC1: u32 = 0x38e01000
+priv const TIMER_IRQ: u32 = 1 << 7
+priv const TICK: u32 = 0x3c7000c0
+priv const TIMER_STATUS: u32 = 0x3c700118
+priv const COMPARE: u32 = 1 << 16
+
+// Four diagnostics words: mode, interrupts, completed idle waits, last latch.
+priv fn stop_tick(mut stats: [u32], reason: u32) needs { Board } {
+    Board.write(VIC0 + 0x14, TIMER_IRQ)
+    Board.write(TICK + 4, 0)
+    Board.write(TICK, 0x440)
+    Board.write(TIMER_STATUS, COMPARE)
+    stats[0] = reason
+}
+
+@export("timer_init")
+pub fn timer_init() {
+    provide { Board } {
+        // Take exclusive ownership. All non-timer devices still use polling.
+        Board.write(VIC0 + 0x14, 0xffffffff)
+        Board.write(VIC1 + 0x14, 0xffffffff)
+        Board.write(VIC0 + 0x1c, TIMER_IRQ)
+        Board.write(VIC0 + 0x0c, Board.read(VIC0 + 0x0c) & 0xffffff7f)
+        Board.write(CLOCK + 0x4c, Board.read(CLOCK + 0x4c) & 0xfdffffff)
+        Board.write(CLOCK + 0x6c, Board.read(CLOCK + 0x6c) & 0xfffffff7)
+        Board.write(TICK + 4, 0)
+        Board.write(TICK, 0x440)
+        Board.write(TICK + 0x10, 23)
+        Board.write(TICK + 8, 1000)
+        Board.write(TICK + 4, 2)
+        Board.write(TIMER_STATUS, COMPARE)
+        Board.write(TICK, 0x1440)
+        Board.write(VIC0 + 0x10, TIMER_IRQ)
+        Board.write(TICK + 4, 1)
+    }
+}
+
+// Bound both the elapsed time and the work if the reference clock stops.
+@overflow(wrap)
+priv fn await_tick(mut stats: [u32]) -> u32 needs { Board } {
+    let start = Board.read(TIMER_F)
+    for _ in 0..100_000 {
+        if Board.read(VIC0) == TIMER_IRQ { return 1 }
+        if Board.read(TIMER_F) - start >= 10_000 { break }
+    }
+    stats[3] = Board.read(TIMER_STATUS)
+    stop_tick(mut stats, 2)
+    0
+}
+
+@export("timer_probe")
+pub fn timer_probe(mut stats: [u32]) -> u32 {
+    provide { Board } { await_tick(mut stats) }
+}
+
+@export("timer_irq")
+@overflow(wrap)
+pub fn timer_irq(mut stats: [u32]) {
+    provide { Board } {
+        let pending = Board.read(VIC0)
+        let latch = Board.read(TIMER_STATUS)
+        stats[3] = latch
+        if pending != TIMER_IRQ || latch & COMPARE == 0 {
+            stop_tick(mut stats, 4)
+        } else {
+            Board.write(TIMER_STATUS, COMPARE)
+            stats[1] += 1
+            if Board.read(VIC0) != 0 { stop_tick(mut stats, 5) }
+        }
+    }
+}
+
+@export("timer_missed")
+pub fn timer_missed(mut stats: [u32]) {
+    provide { Board } { stop_tick(mut stats, 3) }
+}
