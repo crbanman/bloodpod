@@ -3,10 +3,10 @@
 An experimental bare-metal operating system in [Blood](https://github.com/anomalyco/blood)
 for the second-generation iPod touch (N72AP).
 
-BloodPod boots from RAM on a physical N72AP. Its [320 × 480 console](docs/operations/00_development.md#expected-display)
-shows the timer, button states and restart progress.
-The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
-uses the iPod’s own firmware and calibration to show the first contact’s coordinates.
+BloodPod boots from RAM on a physical N72AP. From the 320 × 480 home screen,
+press Volume Down to open the [diagnostics console](docs/operations/00_development.md#expected-display)
+and briefly press Home to return. The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
+uses the iPod’s own firmware and calibration for navigation and live coordinates.
 On the configured test iPod, Power + Volume Up restarts into the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 

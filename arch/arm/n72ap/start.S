@@ -61,13 +61,16 @@ check_sctlr:
     mov r7, #0
     mvn r10, #0          @ No previous frame
 draw:
-    ldr r0, =framebuffer
-    ldr r1, =frame_pixels
     mov r2, r6
     mov r3, r7
-    push {r8, r10}       @ Timer F sample and previous controls
+    ldr r0, =touch_state
+    mov r1, #10
+    push {r0, r1}
+    ldr r0, =framebuffer
+    ldr r1, =frame_pixels
+    push {r8, r10}       @ Timer F sample and previous display word
     bl paint
-    add sp, sp, #8
+    add sp, sp, #16
     cmp r0, #0
     bne finish
     mcr p15, 0, r0, c7, c10, 4
@@ -79,7 +82,7 @@ poll_timer:
     beq restart
     ldr r8, [r4]
     ldr r0, =event_state
-    mov r1, #6
+    mov r1, #8
     ldr r2, =event_queue
     mov r3, #EVENT_WORDS
     ldr r10, =framebuffer
@@ -147,7 +150,8 @@ boot_status:
 event_state:
     .space 16              @ Button debounce
 console_state:
-    .space 8               @ Phase and keys
+    .space 8               @ Phase and display word
+    .space 8               @ Home press time and armed flag
 .global event_queue, EVENT_WORDS
 event_queue:
     .space EVENT_WORDS * 4

@@ -4,3 +4,4 @@ priv const QUIET: u32 = 0xa2a2a2
 priv const RULE: u32 = 0x383838
 priv const BRAND: u32 = 0xdc1f3a
 priv const ACCENT: u32 = 0xff4258
+priv const SURFACE: u32 = 0x1b1b1b

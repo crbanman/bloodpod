@@ -16,16 +16,20 @@ priv fn rect(mut frame: [u32], x: u64, y: u64, width: u64, height: u64, fill: u3
 priv fn layout(mut frame: [u32]) {
     rect(mut frame, 0, 0, 320, 480, BACKGROUND)
     wordmark(mut frame)
-    let board = b"N72AP"
-    for i in 0..5 {
-        letter(mut frame, 244 + 12 * i, 27, board[i], FOREGROUND, BACKGROUND)
-    }
     rect(mut frame, 16, 65, 288, 1, RULE)
+    rect(mut frame, 16, 338, 288, 1, RULE)
+    line(mut frame, 19, b"power + volume up       ", FOREGROUND)
+}
 
+priv fn console_layout(mut frame: [u32], touch: [u32]) {
     line(mut frame, 3, b"cpu                     ", QUIET)
     line(mut frame, 3, b"            ARM1176JZF-S", FOREGROUND)
-    line(mut frame, 5, b"display                 ", QUIET)
-    line(mut frame, 5, b"        320x480 XRGB8888", FOREGROUND)
+    if touch[0] == 0 {
+        line(mut frame, 5, b"display                 ", QUIET)
+        line(mut frame, 5, b"        320x480 XRGB8888", FOREGROUND)
+    } else {
+        paint_touch(mut frame, 0, touch[8])
+    }
     line(mut frame, 7, b"timer f       0x        ", QUIET)
 
     stamp(mut frame, 9, b"BUTTONS                 ", 7)
@@ -34,8 +38,6 @@ priv fn layout(mut frame: [u32]) {
     line(mut frame, 12, b"home                    ", FOREGROUND)
     line(mut frame, 13, b"volume +                ", FOREGROUND)
     line(mut frame, 14, b"volume -                ", FOREGROUND)
-    rect(mut frame, 16, 338, 288, 1, RULE)
-    line(mut frame, 19, b"power + volume up       ", FOREGROUND)
 }
 
 priv fn key_state(mut frame: [u32], row: u64, pressed: bool) {
@@ -50,9 +52,10 @@ priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
     if changed & HOME != 0 { key_state(mut frame, 12, controls & HOME != 0) }
     if changed & VOLUME_UP != 0 { key_state(mut frame, 13, controls & VOLUME_UP != 0) }
     if changed & VOLUME_DOWN != 0 { key_state(mut frame, 14, controls & VOLUME_DOWN != 0) }
+}
 
-    if changed & 0xf0 == 0 { return }
-    let steps = controls >> 4
+priv fn restart_panel(mut frame: [u32], controls: u32, changed: u32) {
+    let steps = (controls & 0xf0) >> 4
     if changed & 0x80 != 0 {
         rect(mut frame, 12, 358, 296, 22, BACKGROUND)
         if steps == 8 {
@@ -71,16 +74,33 @@ priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
 /// The panel scans this buffer continuously. Only the first call clears it.
 /// Subsequent calls replace live cells in place, without a blank intermediate frame.
 @export("paint")
-pub fn paint(mut frame: [u32], phase: u32, controls: u32, timer: u32, previous: u32) -> u32 {
+pub fn paint(
+    mut frame: [u32], phase: u32, controls: u32, timer: u32, previous: u32, touch: [u32],
+) -> u32 {
     if frame.len != 320 * 480 { return 1 }
     let changed = controls ^ previous
     if previous == 0xffffffff {
         layout(mut frame)
-        changed = 0xff
+        changed = 0xffffffff
+    } else if changed & CONSOLE != 0 {
+        rect(mut frame, 242, 13, 66, 42, BACKGROUND)
+        rect(mut frame, 12, 66, 296, 272, BACKGROUND)
     }
+    if changed & CONSOLE != 0 {
+        if controls & CONSOLE != 0 {
+            console_layout(mut frame, touch)
+        } else {
+            home_layout(mut frame)
+        }
+        changed |= 15
+    }
+    if changed & (CONSOLE | HIGHLIGHT) != 0 { target(mut frame, controls) }
+    if controls & CONSOLE != 0 {
+        hex_word(mut frame, 7, timer, ACCENT)
+        if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
+    }
+    if changed & 0xf0 != 0 { restart_panel(mut frame, controls, changed) }
     rect(mut frame, 222, 27, 14, 14, if phase == 0 { RULE } else { ACCENT })
-    hex_word(mut frame, 7, timer, ACCENT)
-    if changed != 0 { button_panel(mut frame, controls, changed) }
     0
 }
 

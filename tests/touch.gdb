@@ -51,6 +51,7 @@ if $r9 != 0 || *(unsigned int*)$spi != 0 || *(unsigned int*)$gpio != 0xa070f
     echo SPI timeout failed to release the bus\n
     quit 1
 end
+open_console
 dump binary memory timeout.xrgb $fb $end
 
 # Start at the first length query. One byte per poll exercises FIFO refill.
@@ -108,3 +109,23 @@ if $index != 103 || *(unsigned int*)($s + 4) != 0x80a000ef || $r9 != 1
     quit 1
 end
 dump binary memory contact.xrgb $fb $end
+
+# Keep data-ready high and inject subsequent reports at the driver boundary.
+set {unsigned int}0x3cf00144 = 32
+define lift
+    set {unsigned int}($s + 4) = 0
+    set {unsigned int}$timer = *(unsigned int*)$timer + 60000
+end
+lift
+check_frame
+set {unsigned int}($s + 4) = 0x81100020
+expect_view 0x300
+lift
+expect_view 0
+dump binary memory home.xrgb $fb $end
+set {unsigned int}($s + 4) = 0x80a0011c
+expect_view 0x200
+dump binary memory pressed.xrgb $fb $end
+lift
+expect_view 0x100
+dump binary memory ready.xrgb $fb $end

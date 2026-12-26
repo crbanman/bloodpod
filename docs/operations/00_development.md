@@ -73,7 +73,7 @@ on that USB port. To check for the target without sending anything, run
 On the test iPod, `dfu-util` 0.11 can exit with status 251 after a successful transfer.
 The [deployment script](../../tools/deploy.sh) warns on 251 only if it sees
 `100%`, `Done!` and `Resetting USB` in order. Other errors stop deployment.
-Confirm the console appears on the device before assuming a boot succeeded.
+Confirm the BloodPod home screen appears before assuming a boot succeeded.
 
 ### Live USB diagnostics
 
@@ -117,10 +117,10 @@ calibration from that same unit. With Python 3.9+ and U-Boot waiting, run
 controller and loads its volatile memory. The private FIT is built under
 `/tmp` and removed after the transfer. Plain `make deploy` omits both files.
 
-The display row changes to `touch`. Look for `ready`, then move one finger
-across the panel. X should increase to the right and Y toward the bottom.
+Tap the **Console** row. The display row changes to `touch`. Look for `ready`,
+then move one finger across the panel. X should increase to the right and Y toward the bottom.
 Lift to return to `ready`. Hold Home to inspect the last bad touch reply
-even after recovery. Release Home to resume the live readout.
+even after recovery. Hold for at least 0.6 seconds to stay in the console on release.
 A prefix of `41` indicates an SPI timeout and `40` a protocol failure.
 For `4014` the length reply was rejected. The last four digits show the first
 two response bytes. The driver retries and keeps the last error until reboot
@@ -128,7 +128,13 @@ or another bad reply.
 
 ## Expected display
 
-The square beside BLOODPOD toggles every 0.52 seconds. TIMER F shows the raw
+The square beside BLOODPOD toggles every 0.52 seconds on both screens.
+Tap **Console** to open diagnostics and **Home** at the top right to return.
+Lift inside the target to activate it. Dragging out cancels the tap.
+With or without touch, Volume Down opens diagnostics and a short press of
+the physical Home button returns home.
+
+In the console, TIMER F shows the raw
 hexadecimal microsecond counter sampled at redraw. BUTTONS shows the debounced
 key mask in hex. Volume Up, Volume Down, Power and Home set bits 0 through 3
 respectively. Release all keys after the picker, then press each key separately

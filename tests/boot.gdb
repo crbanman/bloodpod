@@ -46,12 +46,16 @@ if $pc != (unsigned int)&paint || ($cpsr & 0xe0) != 0xc0
     echo Expected ARM state with IRQ and FIQ masked\n
     quit 1
 end
-if $sp + 8 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
+if $sp + 16 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
     echo Stack or BSS initialization failed\n
     quit 1
 end
 if *(unsigned int*)($sp + 4) != 0xffffffff || *(unsigned int*)$sp != 0xfff80000
     echo Invalid initial controls or timer sample\n
+    quit 1
+end
+if *(unsigned int*)($sp + 8) != (unsigned int)&touch_state || *(unsigned int*)($sp + 12) != 10
+    echo Missing touch state for screen changes\n
     quit 1
 end
 if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0 || $r3 != 0
@@ -93,13 +97,35 @@ check_phase 0x80000 0
 check_phase 0xfff00000 1
 check_phase 0xfff80000 0
 dump binary memory restored.xrgb $fb $end
+# Volume Down opens diagnostics without a functioning touchscreen.
+define expect_view
+    continue
+    if $pc != (unsigned int)&paint || $r3 != $arg0
+        echo Unexpected shell navigation or touch highlight\n
+        quit 1
+    end
+    check_frame
+end
+define open_console
+    set {unsigned int}$timer = *(unsigned int*)$timer + 50000
+    check_frame
+    set {unsigned int}$bank12 = 0
+    check_frame
+    set {unsigned int}$timer = *(unsigned int*)$timer + 50000
+    expect_view 0x102
+    set {unsigned int}$bank12 = 1
+    check_frame
+    set {unsigned int}$timer = *(unsigned int*)$timer + 50000
+    expect_view 0x100
+end
+open_console
 set {unsigned int}$timer = 0x80000
 
 # Hold Power and Volume Up. Only settled keys or new progress should repaint.
 define check_controls
     set {unsigned int}$timer = 0x80000 + $arg0
     continue
-    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp + 8 != (unsigned int)&stack_top
+    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp + 16 != (unsigned int)&stack_top
         echo Unexpected button indicators or stack pointer\n
         quit 1
     end
@@ -112,10 +138,10 @@ end
 set {unsigned int}$bank9 = 0
 set {unsigned int}$bank12 = 5
 check_frame
-check_controls 50000 0x05 0
-check_controls 1000000 0x45 0x05
+check_controls 50000 0x105 0x100
+check_controls 1000000 0x145 0x105
 dump binary memory controls.xrgb $fb $end
-check_controls 2000000 0x85 0x45
+check_controls 2000000 0x185 0x145
 dump binary memory release.xrgb $fb $end
 
 # The full bar must wait for a stable release before requesting a reset.

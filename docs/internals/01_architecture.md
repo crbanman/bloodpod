@@ -43,8 +43,12 @@ length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot
 at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
 indicators change. The kernel leaves that counter and the display registers alone.
 
-The two stack arguments to `paint` are the Timer F sample and previous controls.
-The first draw uses 0xffffffff for the previous controls and paints the layout.
+The stack arguments to `paint` are the Timer F sample, previous display word
+and touch state slice. The [shell](../../kernel/shell.blood) keeps keys and
+restart progress in the low byte, with bits 8 and 9 for the console and a
+highlighted target. The first draw uses 0xffffffff for the previous word.
+Screen changes preserve the wordmark and restart panel and use the last
+dispatched touch value so the console can open without a new touch report.
 The panel reads from the same buffer throughout, so subsequent draws replace
 the marker, counter and changed controls in place. Clearing the display on each
 tick briefly exposes a blank screen. Startup supplies the ARM EABI byte fill

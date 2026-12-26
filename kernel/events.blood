@@ -49,7 +49,7 @@ priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
     value
 }
 
-// State holds the four debounce words, then the console phase and keys.
+// State holds the four debounce words, phase, display word and Home press time/armed flag.
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
@@ -63,28 +63,36 @@ priv fn dispatch(
     if queue[1] == 0 && marker_phase(start, now) != state[4] {
         let _ = post(mut queue, TICK_EVENT, 0)
     }
-    if keys != state[5] { let _ = post(mut queue, BUTTON_EVENT, keys) }
+    if keys != state[5] & 0xff { let _ = post(mut queue, BUTTON_EVENT, keys) }
     let contact = touch_value(mut touch, keys, now)
     if contact != touch[8] { let _ = post(mut queue, TOUCH_EVENT, contact) }
 
     let old_phase = state[4]
-    let old_keys = state[5]
+    let previous = state[5]
+    let before = touch[8]
+    let buttons_now = previous & 0xff
     let pending = queue[1]
     for _ in 0u32..pending {
         let event = take_event(mut queue)
         if event.kind == TICK_EVENT {
             state[4] = marker_phase(start, now)
         } else if event.kind == BUTTON_EVENT {
-            state[5] = event.value
+            buttons_now = event.value
         } else if event.kind == TOUCH_EVENT {
-            paint_touch(mut frame, touch[8], event.value)
             touch[8] = event.value
         }
     }
-    if state[4] != old_phase || state[5] != old_keys { 1 } else { 0 }
+    if before != touch[8] || buttons_now != previous & 0xff {
+        let view = navigate(mut state, previous, buttons_now, before, touch[8], now)
+        state[5] = buttons_now | view
+        if before != touch[8] && previous & view & CONSOLE != 0 {
+            paint_touch(mut frame, before, touch[8])
+        }
+    }
+    if state[4] != old_phase || state[5] != previous { 1 } else { 0 }
 }
 
-// Return 0 to idle, 1 for a single incremental console paint, 2 to reboot.
+// Return 0 to idle, 1 for a single incremental paint, 2 to reboot.
 @export("event_turn")
 pub fn event_turn(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],

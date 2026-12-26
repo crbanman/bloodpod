@@ -114,8 +114,9 @@ define check_frames
 endef
 
 smoke: fit
+	rm -f build/{contact,timeout,home,pressed,ready}.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
-	cd build && sha256sum -c ../tests/touch.sha256
+	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb
 
 HANDOFF = -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw)
 

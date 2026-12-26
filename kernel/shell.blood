@@ -1,0 +1,92 @@
+// The low byte of the display word holds the buttons and restart progress.
+// The two high flags select the screen and its highlighted touch target.
+priv const CONSOLE: u32 = 0x100
+priv const HIGHLIGHT: u32 = 0x200
+
+// Keep the hit area identical to the painted row. The drop is artwork.
+priv const TILE_X: u64 = 16
+priv const TILE_Y: u64 = 252
+priv const TILE_WIDTH: u64 = 288
+priv const TILE_HEIGHT: u64 = 68
+
+priv fn inside_target(screen: u32, contact: u32) -> bool {
+    let x = ((contact >> 16) & 511).to_u64()
+    let y = (contact & 511).to_u64()
+    if screen == CONSOLE { return x >= 238 && y < 66 }
+    x >= TILE_X && x < TILE_X + TILE_WIDTH && y >= TILE_Y && y < TILE_Y + TILE_HEIGHT
+}
+
+// Activate on lift. Leaving the target, a fault, or a simultaneous key
+// cancels the gesture until the panel reports a clean release.
+@overflow(wrap)
+priv fn navigate(
+    mut state: [u32], previous: u32, keys: u32, before: u32, contact: u32, now: u32,
+) -> u32 {
+    let screen = previous & CONSOLE
+    let old_keys = previous & 0xff
+    let pressed = previous & HIGHLIGHT != 0
+    if old_keys != keys {
+        if old_keys == 0 && keys == HOME && screen == CONSOLE {
+            state[6] = now
+            state[7] = 1
+        } else {
+            let short_home = state[7] == 1 && keys == 0 && now - state[6] < 600000
+            state[7] = 0
+            if short_home { return 0 }
+            if old_keys == 0 && keys == VOLUME_DOWN && controls_ready(state) { return CONSOLE }
+        }
+        return screen
+    }
+    if keys != 0 { return screen }
+    if contact == 0 && pressed { return screen ^ CONSOLE }
+    if contact & 0x80000000 != 0 && (before <= 1 || pressed) && inside_target(screen, contact) {
+        return screen | HIGHLIGHT
+    }
+    screen
+}
+
+priv fn home_layout(mut frame: [u32]) {
+    let board = b"N72AP"
+    for i in 0..5 {
+        letter(mut frame, 244 + 12 * i, 27, board[i], FOREGROUND, BACKGROUND)
+    }
+    stamp(mut frame, 3, b"HOME                    ", 4)
+    line(mut frame, 3, b"         tap or volume -", QUIET)
+
+    // The terminal prompt is cut out of a larger version of the wordmark drop.
+    for row in 0..11 {
+        for col in 0..24 {
+            rect(mut frame, 21 + 12 * col, 111 + 12 * row, 2, 2, RULE)
+        }
+    }
+    drop_mark(mut frame, 160, 110, 8)
+    for i in 0..5 {
+        rect(mut frame, 136 + 4 * i, 170 + 4 * i, 8, 4, BACKGROUND)
+        rect(mut frame, 136 + 4 * i, 202 - 4 * i, 8, 4, BACKGROUND)
+    }
+    rect(mut frame, 164, 198, 22, 8, BACKGROUND)
+}
+
+priv fn target(mut frame: [u32], controls: u32) {
+    let pressed = controls & HIGHLIGHT != 0
+    let paper = if pressed { ACCENT } else { SURFACE }
+    let highlight = if pressed { BACKGROUND } else { ACCENT }
+    if controls & CONSOLE != 0 {
+        rect(mut frame, 242, 13, 66, 42, paper)
+        let name = b"HOME"
+        for i in 0..4 { letter(mut frame, 252 + i * 12, 27, name[i], highlight, paper) }
+        return
+    }
+    let ink = if pressed { BACKGROUND } else { FOREGROUND }
+    let sub = if pressed { BACKGROUND } else { QUIET }
+    rect(mut frame, TILE_X, TILE_Y, TILE_WIDTH, TILE_HEIGHT, paper)
+    rect(mut frame, TILE_X, TILE_Y, 4, TILE_HEIGHT, ACCENT)
+    let name = b"CONSOLE"
+    let detail = b"System diagnostics"
+    for i in 0..7 { letter(mut frame, 34 + i * 12, 266, name[i], ink, paper) }
+    for i in 0..18 { letter(mut frame, 34 + i * 12, 292, detail[i], sub, paper) }
+    for i in 0..4 {
+        rect(mut frame, 276 + 3 * i, 275 + 3 * i, 6, 3, highlight)
+        rect(mut frame, 276 + 3 * i, 293 - 3 * i, 6, 3, highlight)
+    }
+}

@@ -3,11 +3,8 @@
 Keep only unfinished work. Remove each line when it lands. Put the reasons for lasting
 constraints in the architecture notes.
 
-## Next
+## Remaining hardware checks
 
-1. **System shell.** Build a touch-driven home screen that opens the diagnostics console and lets the user return home.
-
-### Remaining hardware checks
 - Trace why a completed DFU transfer occasionally returns to U-Boot until the same image is sent again.
 - After a hardware reset from a hung kernel, load a replacement FIT over USB and confirm it boots.
 

@@ -19,12 +19,17 @@ priv fn title_letter(mut frame: [u32], x: u64, ch: u8) {
     }
 }
 
-priv fn wordmark(mut frame: [u32]) {
+priv fn drop_mark(mut frame: [u32], center: u64, top: u64, scale: u64) {
     // Half-widths of the drop, from its tip to its rounded base.
     let widths: [u64; 16] = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 11, 11, 10, 9, 7, 4]
     for i in 0..16 {
-        rect(mut frame, 27 - widths[i], 18 + 2 * i, widths[i] * 2, 2, BRAND)
+        let radius = widths[i] * scale / 2
+        rect(mut frame, center - radius, top + scale * i, radius * 2, scale, BRAND)
     }
+}
+
+priv fn wordmark(mut frame: [u32]) {
+    drop_mark(mut frame, 27, 18, 2)
     let name = b"BLOODPOD"
     for i in 0..8 { title_letter(mut frame, 46 + i * 19, name[i]) }
 }
