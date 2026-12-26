@@ -1,38 +1,41 @@
 test "EP0 honors descriptor lengths and rejects unknown descriptors" {
     let log: [u32; 788] = [0; 788]
+    let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
-    assert(usb_setup(mut log[..], mut tx[..], 0x01000680, 8 << 16, 0) == 8)
-    assert(usb_setup(mut log[..], mut tx[..], 0x02000680, 255 << 16, 0) == 18)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x01000680, 8 << 16, 0) == 8)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x02000680, 255 << 16, 0) == 18)
     assert(tx[0] == 0x00120209 && tx[3] == 0x42ff0000)
-    assert(usb_setup(mut log[..], mut tx[..], 0x03010680, 0xff0409, 0) == 18)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x03010680, 0xff0409, 0) == 18)
     assert(tx[0] == 0x00420312)
-    assert(usb_setup(mut log[..], mut tx[..], 0x03ee0680, 0xff0000, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x03ee0680, 0xff0000, 0) == 0xffffffff)
 }
 
 test "restart requires configured USB and the exact no-data request" {
     let log: [u32; 788] = [0; 788]
+    let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
-    assert(usb_setup(mut log[..], mut tx[..], 0x42505340, 0x7253, 0) == 0xffffffff)
-    assert(usb_setup(mut log[..], mut tx[..], 0x10900, 0, 0) == 0)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505340, 0x7253, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x10900, 0, 0) == 0)
     for i in 0u32..32u32 {
         let bit = 1u32 << i
-        assert(usb_setup(mut log[..], mut tx[..], 0x42505340 ^ bit, 0x7253, 0) != 0x20000)
-        assert(usb_setup(mut log[..], mut tx[..], 0x42505340, 0x7253 ^ bit, 0) != 0x20000)
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505340 ^ bit, 0x7253, 0) != 0x20000)
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505340, 0x7253 ^ bit, 0) != 0x20000)
     }
-    assert(usb_setup(mut log[..], mut tx[..], 0x42505340, 0x7253, 0) == 0x20000)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505340, 0x7253, 0) == 0x20000)
 }
 
 test "log reads reject overwritten and future sequences across wrap" {
     let log: [u32; 788] = [0; 788]
+    let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     log[0] = 1
     log[1] = 0xffffffc0
     for i in 0u32..65u32 { record(mut log[..], i, 2, 0x40140000, i) }
     assert(log[1] == 1 && log[2] == 64)
-    assert(usb_setup(mut log[..], mut tx[..], 0xffc152c0, 0x30ffff, 0) == 0xffffffff)
-    assert(usb_setup(mut log[..], mut tx[..], 0xffc252c0, 0x30ffff, 0) == 48)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0xffc152c0, 0x30ffff, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0xffc252c0, 0x30ffff, 0) == 48)
     assert(tx[1] == 1 && tx[3] == 0x40140000)
-    assert(usb_setup(mut log[..], mut tx[..], 0x252c0, 0x300000, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x252c0, 0x300000, 0) == 0xffffffff)
 }
 
 test "idle length failure retains raw bytes, data-ready samples and recovery" {
@@ -53,14 +56,45 @@ test "idle length failure retains raw bytes, data-ready samples and recovery" {
 
 test "timer snapshot requires configuration and the exact request size" {
     let log: [u32; 788] = [0; 788]
+    let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
-    assert(usb_setup(mut log[..], mut tx[..], 0x425054c0, 0x140000, 7) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425054c0, 0x140000, 7) == 0xffffffff)
     log[0] = 1
     log[16] = 1
     log[17] = 0xffffffff
     log[18] = 42
     log[19] = 0x10000
-    assert(usb_setup(mut log[..], mut tx[..], 0x425054c0, 0x100000, 7) == 0xffffffff)
-    assert(usb_setup(mut log[..], mut tx[..], 0x425054c0, 0x140000, 7) == 20)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425054c0, 0x100000, 7) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425054c0, 0x140000, 7) == 20)
     assert(tx[0] == 7 && tx[1] == 1 && tx[2] == 0xffffffff && tx[3] == 42 && tx[4] == 0x10000)
+}
+
+test "capture packs exact RGB runs and never reads stale or oversized packets" {
+    let log = [0u32; 788]
+    let tx = [0u32; 16]
+    let frame = Vec.filled(320 * 480, 0x00123456u32)
+    let shot = Vec.filled(320 * 480 + 2, 0u32)
+    let stall = 0xffffffffu32
+    let capture_request = 0x425055c0u32
+    let header = 16u32 << 16
+    let packet = 64u32 << 16
+    let n = shot.len()
+    frame[0] = 0xaa123456
+    assert(usb_setup(mut log[..], mut tx[..], frame[..], mut shot.items.slice_mut(0, n), capture_request, header, 0) == stall)
+    log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], frame[..], mut shot.items.slice_mut(0, n), capture_request, header + 1, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], frame[..], mut shot.items.slice_mut(0, n), capture_request, header, 0) == 16)
+    assert(tx[0] == 0x31535042 && tx[1] == 0x01e00140 && tx[2] == 1 && tx[3] == 600)
+    frame[0] = 0
+    assert(usb_setup(mut log[..], mut tx[..], frame[..], mut shot.items.slice_mut(0, n), 0x156c0, packet, 0) == 64)
+    assert(tx[0] == 0xff123456 && tx[15] == tx[0])
+    assert(read_capture(shot[..], mut tx[..], 1, 37, 64) == stall)
+    assert(read_capture(shot[..], mut tx[..], 1, 37, 32) == 32)
+    assert(read_capture(shot[..], mut tx[..], 1, 38, 64) == stall)
+    for i in 0..frame.len() { frame[i] = (i % 2).to_u32() }
+    assert(capture(frame[..], mut shot.items.slice_mut(0, n), mut tx[..]) == 16)
+    assert(tx[2] == 2 && tx[3] == 320 * 480)
+    assert(read_capture(shot[..], mut tx[..], 1, 0, 64) == stall)
+    assert(read_capture(shot[..], mut tx[..], 2, 9599, 64) == 64)
+    assert(tx[0] == 0 && tx[15] == 1)
 }

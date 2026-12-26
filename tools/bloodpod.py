@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import sys
 import time
+import zlib
 
 
 def device():
@@ -101,10 +102,59 @@ def stream(fd, follow):
         time.sleep(0.02 if events else 0.1)
 
 
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def screenshot(fd):
+    status(fd)
+    try:
+        header = control(fd, 0x55, 0x4250, 0, 16)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("Screenshot request rejected. Check that the running kernel supports screenshots.")
+        raise
+    magic, width, height, token, words = struct.unpack("<4sHHII", header)
+    if ((magic, width, height) != (b"BPS1", 320, 480) or
+            not 1 <= token <= 0xffff or not 1 <= words <= width * height):
+        sys.exit("Invalid BloodPod screenshot header")
+
+    # Bounds-check each run before expanding it, including across row edges.
+    pixels = bytearray()
+    expected = width * height * 3
+    for offset in range(0, words, 16):
+        size = min(16, words - offset) * 4
+        try:
+            packet = control(fd, 0x56, token, offset // 16, size)
+        except OSError as exc:
+            if exc.errno == errno.EPIPE:
+                sys.exit("Screenshot expired or was replaced. Capture again.")
+            raise
+        for b, g, r, repeat in struct.iter_unpack("4B", packet):
+            count = repeat + 1
+            if len(pixels) + count * 3 > expected:
+                sys.exit("Screenshot exceeds the display bounds")
+            pixels.extend(bytes((r, g, b)) * count)
+    if len(pixels) != expected:
+        sys.exit("Incomplete screenshot")
+
+    stride = width * 3
+    rows = b"".join(b"\0" + pixels[i:i + stride] for i in range(0, expected, stride))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) +
+            png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b""))
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=("log", "follow", "timer", "restart"))
-    command = args.parse_args().command
+    args.add_argument("command", choices=("log", "follow", "timer", "screenshot", "restart"))
+    args.add_argument("output", nargs="?", help="screenshot PNG path, or - for stdout")
+    options = args.parse_args()
+    command = options.command
+    if command == "screenshot" and not options.output:
+        args.error("screenshot requires an output path or - for stdout")
+    if command != "screenshot" and options.output:
+        args.error("only screenshot takes an output path")
     with device().open("r+b", buffering=0) as handle:
         if command == "timer":
             status(handle)
@@ -112,6 +162,12 @@ def main():
             names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")
             label = names[mode] if mode < len(names) else f"unknown({mode})"
             print(f"timer={now}us mode={label} irqs={ticks} waits={waits} latch={latch:08X}")
+        elif command == "screenshot":
+            data = screenshot(handle)
+            if options.output == "-":
+                sys.stdout.buffer.write(data)
+            else:
+                Path(options.output).write_bytes(data)
         elif command == "restart":
             status(handle)
             control(handle, 0x53, 0x4250, 0x7253, 0)
@@ -124,6 +180,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        pass
+        sys.exit(130)
     except OSError as error:
         sys.exit(f"USB diagnostics failed: {error}")

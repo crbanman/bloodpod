@@ -73,15 +73,20 @@ setup_received:
     str r0, [r5]
     ldr r0, [r4, #0x908]
     str r0, [r4, #0x908]       @ do not reuse an earlier IN completion
+    ldr r6, =usb_rx
+    ldm r6, {r6, r7}
+    push {r6-r8, r12}          @ Request, params, timer, padding
+    ldr r0, =framebuffer
+    ldr r1, =frame_pixels
+    ldr r2, =snapshot
+    ldr r3, =snapshot_words
+    push {r0-r3}               @ Read-only display and private capture buffer
     ldr r0, =diagnostics
     ldr r1, =DIAG_WORDS
     ldr r2, =usb_tx
     mov r3, #16
-    ldr r6, =usb_rx
-    ldm r6, {r6, r7}
-    push {r6-r8, r12}
     bl usb_setup
-    add sp, sp, #16
+    add sp, sp, #32
     cmn r0, #1
     beq reject_request
     cmp r0, #0x20000
@@ -117,6 +122,8 @@ bus_reset:
     ldr r1, =diagnostics
     mov r0, #0
     str r0, [r1]               @ forget configuration, preserve log
+    ldr r1, =snapshot
+    str r0, [r1, #4]           @ invalidate runs, preserve capture ID
     mov r0, #0x40000
     str r0, [r4, #0x800]
     mvn r0, #0

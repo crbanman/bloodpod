@@ -88,12 +88,18 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
+| `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py restart` | Request a watchdog restart into the picker |
 
 If the USB node is root-only, run the command as `sudo python3 -I tools/bloodpod.py log`
 or substitute the desired operation. Restart needs a responsive kernel and
 drops the in-memory log. Capture it first. Once U-Boot returns, use the
 usual deployment command. No host command changes the picker's default.
+
+For a root-only USB node, use `sudo python3 -I tools/bloodpod.py screenshot - > build/screen.png`
+to write the PNG as your user. The screen keeps updating during transfer.
+A new capture replaces the previous one, so run one at a time. Screenshots
+require a responsive kernel. Photograph a halted panic screen instead.
 
 In `mode=idle`, expect about 1,000 waits per second on an untouched iPod.
 The two initial probe interrupts count toward `irqs` only. Both counters wrap
@@ -106,7 +112,8 @@ logs its first failure, powers of two, the sustained fault and recovery.
 `irq` samples the physical line at query start and reply. Low means ready.
 `gap` measures time since the previous transaction group ended. `elapsed`
 runs from the start of the query to the event. `len_reply` is the full
-16-byte length response. Coordinates and calibration data stay off USB.
+16-byte length response. The log omits coordinates and calibration data.
+A screenshot includes anything visible, including live touch coordinates.
 
 ### Touchscreen RAM test
 

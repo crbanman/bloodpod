@@ -112,8 +112,35 @@ if *(unsigned int*)$tx != 3 || (*(unsigned int*)($tx + 8) & 255) != 4 || *(unsig
 end
 ack
 check_frame
+# Snapshot the actual console, change a live pixel and re-read its packet.
+set $shot = (unsigned int)&snapshot
+dump binary memory screen.xrgb $fb $end
+setup 0x425055c0 0x100000 16
+set $runs = *(unsigned int*)($tx + 12)
+if *(unsigned int*)$tx != 0x31535042 || *(unsigned int*)($tx + 8) != 1 || $runs < 16 || $runs > 320 * 480
+    echo Invalid screenshot header\n
+    quit 1
+end
+dump binary memory screen.bin $tx ($tx + 16)
+append binary memory screen.bin ($shot+8) ($shot + 8 + 4 * $runs)
+ack
+check_frame
+set $pixel = *(unsigned int*)$fb
+set {unsigned int}$fb = 0xff00ff
+setup 0x000156c0 0x400000 64
+if *(unsigned int*)$tx != (0xff000000 | $pixel) || *(unsigned int*)($tx + 60) != *(unsigned int*)($shot + 68)
+    echo Screenshot packet changed after capture\n
+    quit 1
+end
+set {unsigned int}$fb = $pixel
+ack
+check_frame
 setup 0x42505340 0x7253 0
 usb_reset
+if *(unsigned int*)($shot + 4) != 0
+    echo USB reset retained an active snapshot\n
+    quit 1
+end
 ack
 check_frame
 setup 0x00010900 0 0

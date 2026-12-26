@@ -158,8 +158,8 @@ setup waits are bounded so the button loop can still run without a host.
 
 [Blood](../../kernel/usb.blood) handles one-packet control requests. The
 private test ID is shared. The host checks the product and the `BPOD` v1
-signature before requesting a restart. Any connected host can issue that
-request on a configured device. Use a trusted USB host. The board waits for
+signature before requesting a restart or screenshot. Any connected host can
+issue either request on a configured device. Use a trusted USB host. The board waits for
 the IN status completion before writing the watchdog. A bus reset cancels
 the request and clears configuration while preserving recent events.
 
@@ -167,6 +167,14 @@ the request and clears configuration while preserving recent events.
 The host reads by sequence number. Reads never consume an entry. The device
 stalls requests outside the retained window so an overwritten slot cannot
 silently masquerade as the requested event.
+
+The [screenshot encoder](../../kernel/screenshot.blood) runs between draws.
+Request 0x55 returns a 16-byte `BPS1` header with dimensions, capture ID and
+run count. Each XRGB word uses the high byte for the number of additional
+identical pixels. The linker reserves one word per pixel for the worst case.
+Request 0x56 takes the capture ID in wValue and a packet number in wIndex.
+Only the current capture is readable, up to 16 words at a time through the
+existing transmit buffer. A reset or configuration change invalidates it.
 
 ## What the boot tests cover
 

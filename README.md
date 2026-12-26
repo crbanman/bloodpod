@@ -11,7 +11,8 @@ On the configured test iPod, Power + Volume Up restarts into the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 
 [USB diagnostics](docs/operations/00_development.md#live-usb-diagnostics)
-let a Linux host follow the kernel log, check timer wakeups and restart a responsive iPod.
+let a Linux host capture PNG screenshots, follow the kernel log, check timer
+wakeups and restart a responsive iPod.
 The USB ID is for private testing only.
 
 ## Run locally

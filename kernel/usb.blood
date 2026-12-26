@@ -45,7 +45,10 @@ priv fn descriptor(mut tx: [u32], value: u32, language: u32) -> u32 {
 // Return a single packet length, STALL, SET_ADDRESS or deferred restart.
 @export("usb_setup")
 @overflow(wrap)
-pub fn usb_setup(mut log: [u32], mut tx: [u32], request: u32, params: u32, now: u32) -> u32 {
+pub fn usb_setup(
+    mut log: [u32], mut tx: [u32], frame: [u32], mut shot: [u32],
+    request: u32, params: u32, now: u32,
+) -> u32 {
     let stall = 0xffffffffu32
     let op = request & 0xffff
     let value = request >> 16
@@ -58,6 +61,7 @@ pub fn usb_setup(mut log: [u32], mut tx: [u32], request: u32, params: u32, now: 
     }
     if op == 0x0500 && value < 128 && params == 0 && log[0] == 0 { return 0x10000 | value }
     if op == 0x0900 && value <= 1 && params == 0 {
+        shot[1] = 0
         log[0] = value
         return 0
     }
@@ -90,6 +94,12 @@ pub fn usb_setup(mut log: [u32], mut tx: [u32], request: u32, params: u32, now: 
         tx[0] = now
         for i in 0..4 { tx[1 + i] = log[16 + i] }
         return 20
+    }
+    if request == 0x425055c0 && params == 0x100000 {
+        return capture(frame, mut shot, mut tx)
+    }
+    if op == 0x56c0 {
+        return read_capture(shot, mut tx, value, index, size)
     }
     if op == 0x52c0 && size == 48 {
         let id = value | (index << 16)

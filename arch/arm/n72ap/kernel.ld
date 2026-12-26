@@ -22,7 +22,12 @@ SECTIONS {
         bss_start = .;
         *(.bss .bss.* COMMON)
         . = ALIGN(4);
+        /* Only the capture ID and run count need initialization. */
+        snapshot = .;
+        . += 8;
         bss_end = .;
+        . += LENGTH(display);
+        snapshot_words = ABSOLUTE((. - snapshot) / 4);
     } > kernel
     .stack (NOLOAD) : ALIGN(8) {
         . += 4K;
