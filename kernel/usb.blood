@@ -86,7 +86,16 @@ pub fn usb_setup(
         tx[0] = 0
         return 2
     }
-    if op == 0x60c0 || op == 0x6340 || op == 0x64c0 { return TRANSFER }
+    if op == 0x60c0 || op == 0x6340 || op == 0x64c0 {
+        log[15] = now
+        return TRANSFER
+    }
+    if request == 0x425067c0 && params == 0x3c0000 {
+        tx[0] = now
+        for i in 0u32..3 { tx[1 + i] = log[16 + i] }
+        for i in 0u32..11 { tx[4 + i] = log[IDLE + i] }
+        return 60
+    }
     if request == 0x425066c0 && params == 0x100000 {
         for i in 0u32..4 { tx[i] = log[LIGHT + i] }
         // Only advertise sleep once control readback confirms it.
@@ -115,9 +124,11 @@ pub fn usb_setup(
         return 20
     }
     if request == 0x425055c0 && params == 0x100000 {
+        log[15] = now
         return capture(frame, mut shot, mut tx)
     }
     if op == 0x56c0 {
+        log[15] = now
         return read_capture(shot, mut tx, value, index, size)
     }
     if request == 0x42505840 && params == 0x7573 {

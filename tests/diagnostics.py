@@ -184,3 +184,29 @@ with patch.dict(battery.__globals__, control=battery_packet), contextlib.redirec
             assert message in str(exc)
         else:
             raise AssertionError("Printed invalid battery data")
+
+
+def idle_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    assert (request, value, index, size) == (0x67, 0x4250, 0, 60)
+    return struct.pack("<15I", *next(idle_samples))
+
+
+# Time, wait time and counts can all wrap independently between samples.
+sample = reader["IdleSample"](0xfffffff0, 1, 0xffffffff, 0xffffffff, 0xfffffff0,
+                              0x1000, 0, 0, 0, 0, 0, 8000, 5, 0xffffffff, 0)
+idle_samples = iter((sample, sample._replace(time_us=999984, wait_us=989984,
+                                           interrupts=124, waits=124, divided=124),
+                     sample._replace(fault=2)))
+output = io.StringIO()
+idle = reader["idle"]
+with patch.dict(idle.__globals__, control=idle_packet), patch("time.sleep"), contextlib.redirect_stdout(output):
+    idle(None, 1)
+    assert "125.0 IRQ/s  125 waits  125 divided  wait + settle 99.00%" in output.getvalue()
+    try:
+        idle(None, 1)
+    except SystemExit as exc:
+        assert "Clock readback failed" in str(exc)
+    else:
+        raise AssertionError("Ignored an idle clock fault")

@@ -9,7 +9,8 @@
 .equ BATTERY_WORDS, 16
 .global LIGHT_WORDS
 .equ LIGHT_WORDS, 10
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS
+.equ IDLE_WORDS, 12
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -40,6 +41,9 @@ battery_state:
 .global backlight_state
 backlight_state:
     .space LIGHT_WORDS * 4
+.global idle_stats
+idle_stats:
+    .space IDLE_WORDS * 4
 
 .section .text.usb, "ax"
 .global usb_poll
@@ -157,6 +161,7 @@ bulk_complete:
     ldr r2, [r1]
     cmp r2, #1
     bne bulk_done
+    str r8, [r1, #60]          @ Timer F of last bulk activity
     tst r0, #4                 @ Discard a DMA error
     bne bulk_again
     ldr r0, [r1, #56]

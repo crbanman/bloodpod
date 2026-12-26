@@ -1,0 +1,34 @@
+test "N72 gate limits keep busy consumers and unfamiliar clock settings at full speed" {
+    let closed = 0xffffffffu32
+    assert(idle_divider(0x1000, 0x31efb, 0xe023edc7, 0x1ff, 0x2df700) == 5)
+    assert(idle_divider(0x1001, closed, closed, closed, closed) == 1)
+    for bit in [3u32, 4, 5, 9] {
+        assert(idle_divider(0, closed ^ (1 << bit), closed, closed, closed) == 1)
+    }
+    for bit in [2u32, 3, 5, 6, 7] {
+        assert(idle_divider(0, closed, closed, closed ^ (1 << bit), closed) == 1)
+    }
+    assert(idle_divider(0, closed, closed ^ 0x20000, closed, closed) == 1)
+    assert(idle_divider(0, closed, closed, closed, closed ^ 0x40000) == 1)
+    assert(idle_divider(0, closed ^ 0x400, closed, closed, closed) == 2)
+    assert(idle_divider(0, closed, closed, closed ^ 3, closed) == 2)
+}
+
+test "only verified sleep with no short deadline or recent transfer permits slow polling" {
+    let log = empty_log()
+    let now = 49999u32
+    log[15] = 0xffffffff
+    log[LIGHT + 2] = ASLEEP
+    assert(idle_period(log[..], now, 0) == FAST_TICK)
+    log[LIGHT + 8] = LIGHT_OFF
+    assert(idle_period(log[..], now, 0) == SLOW_TICK)
+    assert(idle_period(log[..], now - 1, 0) == FAST_TICK)
+    assert(idle_period(log[..], now, TOUCH_WAIT) == FAST_TICK)
+    for slot in [BATTERY + 5, LIGHT + 6, USER_REPORT] {
+        log[slot] = 1
+        assert(idle_period(log[..], now, 0) == FAST_TICK)
+        log[slot] = 0
+    }
+    log[LIGHT + 2] = 0
+    assert(idle_period(log[..], now, 0) == FAST_TICK)
+}

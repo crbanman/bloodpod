@@ -5,7 +5,6 @@ constraints in the architecture notes.
 
 ## Handheld hardware
 
-- **Power.** Investigate deeper CPU sleep, peripheral power management and wake sources. Measure power savings on the iPod.
 - **Display.** Support efficient full-frame and partial updates.
 - **Storage.** Identify the storage hardware and layout using read-only probes.
 - **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.
@@ -17,6 +16,7 @@ constraints in the architecture notes.
 
 ## Deferred
 
+- **Deeper sleep.** Investigate peripheral suspend and wake sources beyond the timer. Measure screen-off current when a meter is available.
 - **RAM-only loader entry.** The test iPod has an OS picker. A path for unmodified early boards remains open.
 - **Flash writes.** Early units can use a different storage layout. Revisit after read-only identification and a tested recovery path.
 - **Heap and general-purpose multitasking.** Revisit when fixed buffers or a single foreground program become limiting.

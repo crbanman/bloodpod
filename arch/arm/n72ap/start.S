@@ -186,6 +186,17 @@ idle:
     tst r5, #4
     cmpeq r9, #2               @ Back-to-back transfers skip idle
     beq poll_timer
+    ldr r0, =diagnostics
+    ldr r1, =DIAG_WORDS
+    mov r2, r8
+    mov r3, r5
+    bl idle_prepare
+    cmp r0, #0
+    beq check_user
+    ldr r0, =timer_stats
+    mov r1, #4
+    bl timer_probe
+check_user:
     ldr r0, =user_report
     ldr r0, [r0]
     cmp r0, #1

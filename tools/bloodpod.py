@@ -152,6 +152,62 @@ def write_output(path, data):
         Path(path).write_bytes(data)
 
 
+class IdleSample(NamedTuple):
+    time_us: int
+    mode: int
+    interrupts: int
+    waits: int
+    wait_us: int
+    clock: int
+    gates0: int
+    gates1: int
+    gates2: int
+    gates3: int
+    gates4: int
+    period: int
+    divider: int
+    divided: int
+    fault: int
+
+
+def idle_sample(fd):
+    try:
+        packet = control(fd, 0x67, 0x4250, 0, 60)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support idle diagnostics.")
+        raise
+    sample = IdleSample(*struct.unpack("<15I", packet))
+    if sample.mode != 1:
+        sys.exit(f"IRQ idle unavailable (timer mode {sample.mode})")
+    if sample.fault:
+        sys.exit(f"Clock readback failed (fault {sample.fault}), slowdown disabled")
+    if sample.period not in (1000, 8000) or sample.divider not in (1, 2, 5):
+        sys.exit("Invalid BloodPod idle report")
+    return sample
+
+
+def idle(fd, seconds):
+    status(fd)
+    start = idle_sample(fd)
+    time.sleep(seconds)
+    end = idle_sample(fd)
+
+    def delta(field):
+        return (getattr(end, field) - getattr(start, field)) & 0xffffffff
+
+    elapsed = delta("time_us")
+    waited = delta("wait_us")
+    waits = delta("waits")
+    divided = delta("divided")
+    if not elapsed or waited > elapsed or divided > waits:
+        sys.exit("Inconsistent idle counters")
+    print(f"{elapsed / 1e6:.2f} s  {delta('interrupts') * 1e6 / elapsed:.1f} IRQ/s  "
+          f"{waits} waits  {divided} divided  wait + settle {waited * 100 / elapsed:.2f}%")
+    print(f"Last interval {end.period} us  idle divider /{end.divider}  CLKCON0 {end.clock:08X}  "
+          f"gates {end.gates0:08X} {end.gates1:08X} {end.gates2:08X} {end.gates3:08X} {end.gates4:08X}")
+
+
 def brightness(fd):
     status(fd)
     try:
@@ -428,6 +484,8 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
+    measure = commands.add_parser("idle", help="sample interrupt rate and time in the wait loop")
+    measure.add_argument("--seconds", type=bounded(1, 60), default=5)
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
@@ -458,6 +516,8 @@ def main():
             print(drive(handle, options))
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
+        elif command == "idle":
+            idle(handle, options.seconds)
         elif command == "brightness":
             brightness(handle)
         elif command == "battery":

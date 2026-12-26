@@ -87,6 +87,7 @@ one matching product named BloodPod and checks its protocol signature.
 | --- | --- |
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
+| `python3 tools/bloodpod.py idle --seconds 5` | Measure interrupt rate, time around WFI and use of the system clock divider |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |
 | `python3 tools/bloodpod.py battery` | Read voltage, estimated capacity, USB power, charger state and sample number |
@@ -118,10 +119,18 @@ frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
 includes 32 KiB for page tables and 512 KiB for USB transfer buffers.
 
-In `mode=idle`, expect about 1,000 waits per second on an untouched iPod.
+In `mode=idle`, expect about 1,000 waits per second with the backlight on.
+After screen sleep the base rate drops to 125 per second. Brief periods
+of fast polling during battery sampling and USB transfers raise that average.
 The two initial probe interrupts count toward `irqs` only. Both counters wrap
 at 32 bits. Modes `timeout`, `missed`, `unexpected` and `stuck` mean the kernel
 fell back to polling. Capture the latch and counters before restarting.
+
+Run `idle` for 1–60 seconds while awake and again after `brightness` reports
+`asleep`. Neither request wakes the screen. The wait percentage includes
+the hardware settling loop after each interrupt. It measures time outside
+normal foreground work. Measuring electrical power requires a current
+meter because the battery monitor reads voltage only.
 
 `timer` and event times are 32-bit Timer F microseconds. `frames` counts valid
 data reports and `errors` counts rejected replies, including retries. A burst

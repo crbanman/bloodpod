@@ -6,6 +6,18 @@ priv const TIMER_IRQ: u32 = 1 << 7
 priv const TICK: u32 = 0x3c7000c0
 priv const TIMER_STATUS: u32 = 0x3c700118
 priv const COMPARE: u32 = 1 << 16
+priv const FAST_TICK: u32 = 1000
+
+priv fn arm_tick(period: u32) needs { Board } {
+    Board.write(TICK + 4, 0)
+    Board.write(TICK, 0x440)
+    Board.write(TICK + 0x10, 23)
+    Board.write(TICK + 8, period)
+    Board.write(TICK + 4, 2)
+    Board.write(TIMER_STATUS, COMPARE)
+    Board.write(TICK, 0x1440)
+    Board.write(TICK + 4, 1)
+}
 
 // Four diagnostics words: mode, interrupts, completed idle waits, last latch.
 priv fn stop_tick(mut stats: [u32], reason: u32) needs { Board } {
@@ -26,15 +38,8 @@ pub fn timer_init() {
         Board.write(VIC0 + 0x0c, Board.read(VIC0 + 0x0c) & 0xffffff7f)
         Board.write(CLOCK + 0x4c, Board.read(CLOCK + 0x4c) & 0xfdffffff)
         Board.write(CLOCK + 0x6c, Board.read(CLOCK + 0x6c) & 0xfffffff7)
-        Board.write(TICK + 4, 0)
-        Board.write(TICK, 0x440)
-        Board.write(TICK + 0x10, 23)
-        Board.write(TICK + 8, 1000)
-        Board.write(TICK + 4, 2)
-        Board.write(TIMER_STATUS, COMPARE)
-        Board.write(TICK, 0x1440)
+        arm_tick(FAST_TICK)
         Board.write(VIC0 + 0x10, TIMER_IRQ)
-        Board.write(TICK + 4, 1)
     }
 }
 

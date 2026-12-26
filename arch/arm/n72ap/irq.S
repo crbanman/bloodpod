@@ -85,13 +85,56 @@ irq_idle:
     push {r4-r6, lr}
     mov r4, r0
     ldr r5, [r4, #4]
+    @ Only CLKCON0[3:0] changes. Keep the saved word and address in
+    @ registers through the settling loop. Caches are off at entry.
+    ldr r0, =idle_stats
+    ldr r1, [r0, #32]
+    mov r3, #0
+    subs r1, r1, #1
+    beq wait_ready
+    ldr r3, =0x3c500000
+    ldr r12, [r3]
+    tst r12, #15
+    bne clock_fault
+    orr r1, r12, r1
+    str r1, [r3]
+    ldr r2, [r3]
+    cmp r2, r1
+    beq wait_ready
+    str r12, [r3]
+    ldr r2, [r3]
+clock_fault:
+    mov r1, #1
+    str r1, [r0, #40]          @ Disable further slowdown attempts
+    str r1, [r0, #32]
+    mov r3, #0
+wait_ready:
+    ldr r2, =0x3c7000b4
     mov r1, #1200
     .balign 32
+    ldr r6, [r2]             @ Timer F before the wait window
     mcr p15, 0, r0, c7, c10, 4
 wait_tick:
     mcr p15, 0, r0, c7, c0, 4
     1: subs r1, r1, #1
     bne 1b
+    ldr r1, [r2]             @ First read after the settling interval
+    sub r1, r1, r6
+    ldr r2, =idle_stats
+    cmp r3, #0
+    beq wait_count
+    str r12, [r3]
+    ldr r0, [r3]              @ Restore and verify before opening the IRQ window
+    cmp r0, r12
+    movne r0, #2
+    strne r0, [r2, #40]
+    ldr r0, [r2, #36]
+    add r0, r0, #1
+    str r0, [r2, #36]
+wait_count:
+    ldr r0, [r2]
+    add r0, r0, r1
+    str r0, [r2]
     bl irq_window
     ldr r0, [r4]
     cmp r0, #1

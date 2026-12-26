@@ -89,11 +89,59 @@ if $pc != (unsigned int)&paint || $r2 != 1 || *(unsigned int*)$sp != *(unsigned 
 end
 check_frame
 source ../tests/user.gdb
+# A confirmed dark panel can use the idle period. Supply the gates from
+# the test board and verify the full CLKCON0 word across masked waits.
+set $clk = (unsigned int*)0x3c500000
+set $idle = (unsigned int*)&idle_stats
+set $light = (unsigned int*)&backlight_state
+set $bat = (unsigned int*)&battery_state
+set $clk[0] = 0x1000
+set $clk[18] = 0x31efb
+set $clk[19] = 0xe023edc7
+set $clk[26] = 0x1ff
+set $clk[27] = 0x2df700
+set $light[0] = 96
+set $light[1] = 24
+set $light[2] = 2
+set $light[3] = 0
+set $light[8] = 0x200
+set $light[4] = *(unsigned int*)$timer - 60000000
+set $light[5] = *(unsigned int*)$timer
+set $bat[6] = *(unsigned int*)$timer
+continue
+if $pc != (unsigned int)&timer_probe || *(unsigned int*)($tick + 8) != 8000
+    echo Expected bounded timer probe on first sleep\n
+    quit 1
+end
+set {unsigned int}$vic = 128
+continue
+if $pc != (unsigned int)&wait_tick || $clk[0] != 0x1000
+    echo First slow tick must keep the normal divider\n
+    quit 1
+end
+fire_tick 0
+check_frame
+continue
+if $pc != (unsigned int)&wait_tick || $clk[0] != 0x1004 || ($cpsr & 0x80) == 0
+    echo Failed to slow the idle clock with IRQs masked\n
+    quit 1
+end
+set $prior = $idle[0]
+set {unsigned int}$timer = *(unsigned int*)$timer + 8000
+fire_tick 0
+if $clk[0] != 0x1000 || $idle[9] != 1 || $idle[0] - $prior != 8000 || $idle[10] != 0
+    echo Failed to restore the clock before timer acknowledgement\n
+    quit 1
+end
+check_frame
+set $light[2] = 0
+set $light[4] = *(unsigned int*)$timer
+set $light[5] = *(unsigned int*)$timer
 # Hold the level through acknowledgement. Return masked and keep polling
 # instead of reentering the vector or going back to sleep.
 continue
-if $pc != (unsigned int)&wait_tick
-    echo Missing second idle wait\n
+if $pc != (unsigned int)&wait_tick || *(unsigned int*)($tick + 8) != 1000 || $clk[0] != 0x1000
+    echo Missing full-speed idle wait on wake\n
     quit 1
 end
 fire_tick 1

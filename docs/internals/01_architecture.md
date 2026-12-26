@@ -110,6 +110,29 @@ wake source if the timer stops. USB, buttons and touch still use polling.
 Back-to-back SPI transfers skip idle. Ticks can coalesce, so elapsed time
 always comes from Timer F.
 
+[Idle policy](../../kernel/idle.blood) switches channel 5 from 1 ms to
+8 ms only after confirmed backlight shutdown. Probe the first long interval
+with a 10 ms timeout before depending on it. Keep the fast tick for PMU
+sequences, touch delays, user slices and 50 ms after transfer activity.
+The timer stays the wake source, so a sleeping screen can add up to one
+long interval before the foreground sees input. USB and display scanout
+stay clocked.
+
+For a long wait, sample the [peripheral gates](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/cpuidle/cpuidle-s5l8720.c#L28-L46)
+with IRQs masked. Keep full speed when storage, graphics, video decoding
+or the audio coprocessor is clocked. TV output caps the divider at two,
+display and USB at five. [The wait loop](../../arch/arm/n72ap/irq.S)
+changes only CLKCON0 bits 0–3, starting from a divider of one. Restore
+the saved word after settling and before IRQ dispatch. A failed readback
+disables further divider changes. Leave peripheral gates and voltages alone.
+
+USB request 0x67 returns 15 little-endian words. The first five are Timer F,
+timer mode, interrupt count, completed waits and cumulative microseconds
+around WFI including the settling loop. Next are CLKCON0 before slowdown
+and gate registers at offsets 0x48, 0x4c, 0x58, 0x68 and 0x6c. The last
+four are tick period in microseconds, last selected divider, divided waits
+and clock fault (0 for none, 1 on entry, 2 on restore).
+
 The [foreground scheduler](../../kernel/schedule.blood) accumulates Timer F
 deltas into monotonic microseconds. Each job has one fixed deadline slot.
 The marker follows 524,288 µs boundaries from startup and skips missed
