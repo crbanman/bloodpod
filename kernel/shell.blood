@@ -15,7 +15,6 @@ priv const FILES: u32 = 0x400000
 priv const PRESS_FILES: u32 = 0x800000
 priv const FILE_KEY: u32 = 0x0f000000
 priv const FILE_ACT: u32 = 0x10000000
-priv const HAS_FILES: u32 = 0x20000000
 priv const TARGETS: u32 = PRESS_FILES | FILE_KEY | PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME | PRESS_PLAY | PRESS_LESS | PRESS_MORE
 // One-shot actions consumed by event_turn before painting.
 priv const LESS: u32 = 0x10000
@@ -62,7 +61,7 @@ priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
         if view & (SOUND_READY | SOUND_RETRY) != 0 && inside(position, 16, CHOICE_Y, 288, BUTTON_HEIGHT, pad) {
             return PRESS_PLAY
         }
-        if view & HAS_FILES != 0 && inside(position, 16, FILES_Y, 288, TILE_HEIGHT, pad) { return PRESS_FILES }
+        if inside(position, 16, FILES_Y, 288, TILE_HEIGHT, pad) { return PRESS_FILES }
         if inside(position, 16, SYSTEM_Y, 288, TILE_HEIGHT, pad) { return PRESS_SYSTEM }
         if inside(position, 16, CONSOLE_Y, 288, TILE_HEIGHT, pad) { return PRESS_CONSOLE }
     }
@@ -96,33 +95,23 @@ priv fn foreground(view: u32, input: Input) -> u32 {
     screen
 }
 
-priv fn home_layout(mut frame: [u32], files: bool) {
+priv fn home_layout(mut frame: [u32]) {
     let board = b"N72AP"
     for i in 0..5 {
         letter(mut frame, 244 + 12 * i, 27, board[i], FOREGROUND, BACKGROUND)
     }
     // The terminal prompt is cut out of a larger version of the wordmark drop.
-    let rows = if files { 4u64 } else { 9u64 }
-    for row in 0..rows {
+    for row in 0..4 {
         for col in 0..24 {
             rect(mut frame, 21 + 12 * col, 84 + 12 * row, 2, 2, RULE)
         }
     }
-    if files {
-        drop_mark(mut frame, 160, 76, 3)
-        for i in 0..4 {
-            rect(mut frame, 151 + 2*i, 98 + 2*i, 3, 2, BACKGROUND)
-            rect(mut frame, 151 + 2*i, 110 - 2*i, 3, 2, BACKGROUND)
-        }
-        rect(mut frame, 163, 108, 8, 4, BACKGROUND)
-        return
+    drop_mark(mut frame, 160, 76, 3)
+    for i in 0..4 {
+        rect(mut frame, 151 + 2*i, 98 + 2*i, 3, 2, BACKGROUND)
+        rect(mut frame, 151 + 2*i, 110 - 2*i, 3, 2, BACKGROUND)
     }
-    drop_mark(mut frame, 160, 84, 6)
-    for i in 0..5 {
-        rect(mut frame, 142 + 3 * i, 129 + 3 * i, 6, 3, BACKGROUND)
-        rect(mut frame, 142 + 3 * i, 153 - 3 * i, 6, 3, BACKGROUND)
-    }
-    rect(mut frame, 163, 150, 17, 6, BACKGROUND)
+    rect(mut frame, 163, 108, 8, 4, BACKGROUND)
 }
 
 priv fn launcher_row(mut frame: [u32], screen: u32, pressed: bool) {
@@ -134,7 +123,7 @@ priv fn launcher_row(mut frame: [u32], screen: u32, pressed: bool) {
     rect(mut frame, 16, top, 288, TILE_HEIGHT, paper)
     rect(mut frame, 16, top, 4, TILE_HEIGHT, highlight)
     let name = if screen == FILES { b"FILES  " } else if screen == SYSTEM { b"SYSTEM " } else { b"CONSOLE" }
-    let shortcut = if screen == FILES { b"read-only" } else if screen == SYSTEM { b" volume +" } else { b" volume -" }
+    let shortcut = if screen == FILES { b"   browse" } else if screen == SYSTEM { b" volume +" } else { b" volume -" }
     for i in 0..7 { letter(mut frame, 34 + i * 12, top + 21, name[i], ink, paper) }
     for i in 0..9 { letter(mut frame, 150 + i * 12, top + 21, shortcut[i], sub, paper) }
     for i in 0..4 {
@@ -153,7 +142,7 @@ priv fn navigation(mut frame: [u32], view: u32, changed: u32) {
         let name = b"HOME"
         for i in 0..4 { letter(mut frame, 252 + i * 12, 27, name[i], ink, paper) }
     } else {
-        if view & HAS_FILES != 0 && changed & (SCREEN | PRESS_FILES | HAS_FILES) != 0 {
+        if changed & (SCREEN | PRESS_FILES) != 0 {
             launcher_row(mut frame, FILES, view & PRESS_FILES != 0)
         }
         if changed & (SCREEN | PRESS_SYSTEM) != 0 {

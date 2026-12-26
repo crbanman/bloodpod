@@ -87,7 +87,7 @@ check_frame
 source ../tests/transfer.gdb
 setup 0x425057c0 0x380000 56
 set $mem = (unsigned int*)$tx
-if $mem[0] != 128 * 1024 * 1024 || $mem[1] != 2 * 1024 * 1024 || $mem[2] != $end - $fb || $mem[3] != 4096
+if $mem[0] != 128 * 1024 * 1024 || $mem[1] != 3 * 1024 * 1024 || $mem[2] != $end - $fb || $mem[3] != 4096
     echo Wrong RAM, kernel or scanout size\n
     quit 1
 end

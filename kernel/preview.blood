@@ -47,23 +47,18 @@ priv fn catalog_fork(mut f: [u32], slot: u32, d: [u32], value: u32) {
     if left == 0 { f[fork] = size }
 }
 
-priv fn preview_read(mut f: [u32], mut s: [u32], base: u32, backwards: bool) -> u32 {
-    let fork = FORKS + (f[OPEN_ROW]-1)*FORK_WORDS
-    let block = base/4096
-    if base >= f[FILE_SIZE] { return 48 }
-    for i in 0u32..8 {
-        let count = f[fork + 2 + 2*i]
-        if block < count {
-            let page = f[fork + 1 + 2*i] + block
-            if page >= s[PARTS+1] { return 48 }
-            f[FILE_BASE] = base
-            f[FILE_FIRST] = if backwards { REJECT } else { 0 }
-            f[FS_STAGE] = FILE_READING
-            return logical_page(mut s, s[PARTS] + page)
-        }
-        block -= count
+priv fn preview_read(mut f: [u32], mut s: [u32], base: u32, backwards: bool, mut h: [u32], disk: [u32]) -> u32 {
+    if base >= h[FD_SIZE] || !fs_seek(mut h, base) { return 48 }
+    f[FILE_BASE] = base
+    f[FILE_FIRST] = if backwards { REJECT } else { 0 }
+    if h[FD_VOLUME] == FS_RAM {
+        f[REVISION] = (f[REVISION]+1) & 0xffff
+        return preview_loaded(mut f, mut h, disk)
     }
-    48
+    let page = system_block(h, f)
+    if page >= s[PARTS+1] { return 48 }
+    f[FS_STAGE] = FILE_READING
+    logical_page(mut s, s[PARTS]+page)
 }
 
 priv fn preview_byte(f: [u32], offset: u32) -> u32 {
@@ -125,11 +120,15 @@ priv fn previous_screen(f: [u32], before: u32) -> u32 {
     start
 }
 
-priv fn preview_loaded(mut f: [u32], d: [u32]) {
-    let remaining = f[FILE_SIZE] - f[FILE_BASE]
-    let n = if remaining < 4096 { remaining } else { 4096u32 }
+priv fn preview_loaded(mut f: [u32], mut h: [u32], d: [u32]) -> u32 {
+    let n = fs_read(mut h, d, mut f, FILE_CACHE*4, PAGE)
+    if n == REJECT || n == 0 { return 48 }
+    classify_preview(mut f, n)
+    0
+}
+
+priv fn classify_preview(mut f: [u32], n: u32) {
     f[FILE_LIMIT] = n
-    for i in 0u32..((n+3)/4) { f[FILE_CACHE + i] = d[i] }
     f[FILE_HEX] = 0
     for i in 0u32..n {
         let ch = preview_byte(f, i)
@@ -143,22 +142,23 @@ priv fn preview_loaded(mut f: [u32], d: [u32]) {
     f[FS_STAGE] = 0
 }
 
-priv fn preview_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
+priv fn preview_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
     if button == FILE_UP {
+        fs_close(mut h)
         f[OPEN_ROW] = 0
         f[FS_ERROR] = 0
     } else if f[FS_ERROR] != 0 { return 0 }
     else if button == FILE_PREV {
         if f[FILE_FIRST] == 0 {
             if f[FILE_BASE] == 0 { return 0 }
-            return preview_read(mut f, mut s, f[FILE_BASE]-4096, true)
+            return preview_read(mut f, mut s, f[FILE_BASE]-4096, true, mut h, disk)
         }
         f[FILE_AFTER] = f[FILE_FIRST]
         f[FILE_FIRST] = previous_screen(f, f[FILE_FIRST])
     } else if button == FILE_NEXT {
         if f[FILE_BASE] + f[FILE_AFTER] == f[FILE_SIZE] { return 0 }
         if f[FILE_AFTER] == f[FILE_LIMIT] {
-            return preview_read(mut f, mut s, f[FILE_BASE]+4096, false)
+            return preview_read(mut f, mut s, f[FILE_BASE]+4096, false, mut h, disk)
         }
         f[FILE_FIRST] = f[FILE_AFTER]
         f[FILE_AFTER] = screen_end(f, f[FILE_FIRST])

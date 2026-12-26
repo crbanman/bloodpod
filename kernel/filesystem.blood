@@ -1,0 +1,123 @@
+// A handle identifies an entry in a directory snapshot. Offset is in
+// bytes. A RAM mutation invalidates older handles, including reused slots.
+priv const FS_SYSTEM: u32 = 1
+priv const FS_RAM: u32 = 2
+priv const FD_VOLUME: u32 = 0
+priv const FD_ENTRY: u32 = 1
+priv const FD_SIZE: u32 = 2
+priv const FD_POS: u32 = 3
+priv const FD_WRITE: u32 = 4
+priv const FD_VERSION: u32 = 5
+
+priv fn fs_close(mut h: [u32]) { h[FD_VOLUME] = 0 }
+
+priv fn fs_open(mut h: [u32], volume: u32, source: [u32], slot: u32, writable: bool) -> bool {
+    fs_close(mut h)
+    if volume == FS_SYSTEM {
+        if writable || slot >= source[ROWS] || source[LIST + slot*ROW_WORDS] != 0 { return false }
+        h[FD_ENTRY] = FORKS + slot*FORK_WORDS
+        h[FD_SIZE] = source[h[FD_ENTRY]]
+        if h[FD_SIZE] == REJECT { return false }
+        h[FD_VERSION] = 0
+    } else if volume == FS_RAM {
+        if slot >= DISK_FILES || source[disk_entry(slot)] == 0 { return false }
+        h[FD_ENTRY] = disk_entry(slot)
+        h[FD_SIZE] = source[h[FD_ENTRY]+ENTRY_SIZE]
+        h[FD_VERSION] = source[DISK_VERSION]
+    } else { return false }
+    h[FD_VOLUME] = volume
+    h[FD_POS] = 0
+    h[FD_WRITE] = if writable { 1 } else { 0 }
+    true
+}
+
+priv fn fs_seek(mut h: [u32], offset: u32) -> bool {
+    if h[FD_VOLUME] == 0 || offset > h[FD_SIZE] { return false }
+    h[FD_POS] = offset
+    true
+}
+
+// Resolve a System read without doing I/O in the caller's turn. Only the
+// checked logical-page completion may supply the block to fs_read.
+priv fn system_block(h: [u32], f: [u32]) -> u32 {
+    if h[FD_VOLUME] != FS_SYSTEM || h[FD_POS] >= h[FD_SIZE] { return REJECT }
+    let block = h[FD_POS]/PAGE
+    for i in 0u32..8 {
+        let count = f[h[FD_ENTRY]+2+2*i]
+        if block < count { return f[h[FD_ENTRY]+1+2*i] + block }
+        block -= count
+    }
+    REJECT
+}
+
+priv fn disk_offset(d: [u32], entry: u32, pos: u32) -> u32 {
+    DISK_DATA*4 + PAGE*d[entry+ENTRY_BLOCKS+pos/PAGE] + pos%PAGE
+}
+
+// Word path for aligned USB packets and whole blocks. Partial words
+// preserve adjacent bytes, including when a write crosses a block.
+priv fn file_copy(mut dst: [u32], to: u32, src: [u32], from: u32, count: u32) {
+    let i = 0u32
+    if (to | from) & 3 == 0 {
+        while i+4 <= count {
+            dst[(to+i)/4] = src[(from+i)/4]
+            i += 4
+        }
+    }
+    while i < count {
+        let shift = ((to+i)%4)*8
+        let index = (to+i)/4
+        dst[index] = (dst[index] & (0xffffffff ^ (255u32 << shift))) | (packed_byte(src, from+i) << shift)
+        i += 1
+    }
+}
+
+// System supplies one verified block per turn. RAM can span several.
+priv fn fs_read(mut h: [u32], source: [u32], mut dst: [u32], offset: u32, count: u32) -> u32 {
+    if h[FD_VOLUME] == 0 || offset > dst.len.to_u32()*4 || count > dst.len.to_u32()*4-offset { return REJECT }
+    let start = h[FD_POS]
+    let size = packet_size(start, h[FD_SIZE], count)
+    if h[FD_VOLUME] == FS_SYSTEM {
+        if source.len != PAGE/4 { return REJECT }
+        if size > PAGE-start%PAGE { size = PAGE-start%PAGE }
+        file_copy(mut dst, offset, source, start%PAGE, size)
+    } else {
+        if h[FD_VERSION] != source[DISK_VERSION] { return REJECT }
+        let done = 0u32
+        while done < size {
+            let n = packet_size(done, size, PAGE-(start+done)%PAGE)
+            file_copy(mut dst, offset+done, source, disk_offset(source, h[FD_ENTRY], start+done), n)
+            done += n
+        }
+    }
+    h[FD_POS] += size
+    size
+}
+
+priv fn fs_write(mut h: [u32], mut d: [u32], data: [u32], start: u32, count: u32, truncate: bool) -> u32 {
+    if h[FD_VOLUME] != FS_RAM || h[FD_WRITE] == 0 || h[FD_VERSION] != d[DISK_VERSION] ||
+        start > data.len.to_u32()*4 || count > data.len.to_u32()*4-start || count > FILE_MAX-h[FD_POS] { return REJECT }
+    let end = h[FD_POS]+count
+    let size = if truncate || end > h[FD_SIZE] { end } else { h[FD_SIZE] }
+    let entry = h[FD_ENTRY]
+    if !disk_resize(mut d, entry, size) { return REJECT }
+    let done = 0u32
+    while done < count {
+        let pos = h[FD_POS]+done
+        let n = packet_size(done, count, PAGE-pos%PAGE)
+        let offset = disk_offset(d, entry, pos)
+        file_copy(mut d, offset, data, start+done, n)
+        done += n
+    }
+    let crc = 0u32
+    for i in 0u32..((size+PAGE-1)/PAGE) {
+        let base = disk_offset(d, entry, i*PAGE)/4
+        crc = packet_crc(crc, d[base..], packet_size(i*PAGE, size, PAGE))
+    }
+    d[entry+ENTRY_CRC] = crc
+    disk_changed(mut d)
+    h[FD_VERSION] = d[DISK_VERSION]
+    h[FD_SIZE] = size
+    h[FD_POS] = end
+    count
+}

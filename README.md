@@ -21,9 +21,10 @@ captured over USB from the iPod. Open any image to see it at full size.
 
 - **[Home](docs/screenshots/home.png)** is the launcher. Press the Home
   button briefly to return from any screen.
-- **[Files](docs/screenshots/files.png)** browses the System volume read-only
-  with the private NAND read program. Tap a red document to preview text or
-  hex, then **Up** to return to the folder. The Data volume stays closed.
+- **[Files](docs/screenshots/files.png)** previews text and hex on a
+  [writable RAM disk](docs/operations/00_development.md#named-ram-files).
+  With the private NAND read program, switch between RAM and the read-only
+  System volume. The Data volume stays closed.
 - **[System](docs/screenshots/system.png)** shows battery voltage, kernel
   activity and brightness controls. Press Volume Up to open it.
 - **[Console](docs/screenshots/console.png)** shows live touch coordinates,

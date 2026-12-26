@@ -1,4 +1,5 @@
 """Exercise USB reports without opening hardware."""
+import argparse
 import contextlib
 import ctypes
 import errno
@@ -371,3 +372,41 @@ with patch.dict(partitions.__globals__, control=partition_packet), contextlib.re
             pass
         else:
             raise AssertionError("Accepted a skipped scan step or overlapping partitions")
+
+
+# A file can be replaced in the same slot while a host is reading it.
+def ram_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if request == 0x70:
+        assert (value, index, size) == (0, 0x4452, 64)
+        return struct.pack("<4s6I20s4I", b"BPD1", next(versions), 1, 4096, 4096, 65,
+                           zlib.crc32(sample), b"demo", 0, 0, 4096, 0)
+    assert request == 0x71 and value == 0 and (index, size) in ((0, 64), (1, 1))
+    return sample[index*64:index*64+size]
+
+
+ram_files = reader["ram_files"]
+sample = bytes(range(65))
+download = argparse.Namespace(operation="get", name="demo", path="out")
+saved = []
+with patch.dict(ram_files.__globals__, control=ram_packet, write_output=lambda path, data: saved.append(data)):
+    versions = iter([2, 3])
+    try:
+        ram_files(None, download)
+    except SystemExit as exc:
+        assert "RAM file changed" in str(exc)
+    else:
+        raise AssertionError("Accepted a replaced RAM file")
+    assert not saved
+    versions = iter([3, 3])
+    ram_files(None, download)
+    assert saved == [sample]
+
+for invalid in ("", ".hidden", "../x", "a/b", "x"*21):
+    try:
+        reader["ram_name"](invalid)
+    except argparse.ArgumentTypeError:
+        pass
+    else:
+        raise AssertionError(f"Accepted an invalid RAM name {invalid!r}")

@@ -34,6 +34,8 @@ map_state:
 .equ MAP_WORDS, (. - map_state) / 4
 file_map:
     .space MAP_WORDS * 4
+browser_file:
+    .space 6 * 4
 file_result:
     .space 64
 usb_state:
@@ -68,12 +70,22 @@ audio_state:
     .space AUDIO_WORDS * 4
 file_state:
     .space FILE_WORDS * 4
+.balign 64
+ram_disk:
+    .space 1072 * 4 + 768 * 1024   @ Directory, page owners and 192 data blocks
+.equ DISK_WORDS, (. - ram_disk) / 4
 
 .section .text.usb, "ax"
 .global files_turn
 .type files_turn, %function
 files_turn:
     push {r4, lr}
+    ldr r2, =browser_file
+    mov r3, #6
+    push {r2, r3}
+    ldr r2, =ram_disk
+    ldr r3, =DISK_WORDS
+    push {r2, r3}
     ldr r2, =file_state
     ldr r3, =FILE_WORDS
     push {r2, r3}
@@ -95,7 +107,7 @@ files_turn:
     ldr r1, =STATE_WORDS
     ldr r3, =(DIAG_WORDS - FILE_WORDS)
     bl files_poll
-    add sp, sp, #48
+    add sp, sp, #64
     pop {r4, pc}
 
 .global usb_poll
@@ -272,14 +284,22 @@ bulk_done:
 
 transfer_call:
     mov r1, #16                @ Only the first 64 bytes are protocol data
-    push {r0-r3, r12, lr}      @ Packet slice, request, params and saved return
+    push {r4, lr}
+    sub sp, sp, #24            @ Private six-word file handle
+    mov r4, sp
+    mov r12, #6
+    push {r4, r12}
+    ldr r4, =ram_disk
+    ldr r12, =DISK_WORDS
+    push {r4, r12}
+    push {r0-r3}               @ Packet slice, request and params
     ldr r2, =transfer_banks
     ldr r3, =transfer_words
     ldr r0, =transfer_state
     mov r1, #9
-    bl usb_transfer
-    add sp, sp, #16
-    pop {r12, pc}
+    bl usb_files
+    add sp, sp, #56
+    pop {r4, pc}
 
 bulk_config:
     mov r6, r0

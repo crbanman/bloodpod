@@ -1,0 +1,84 @@
+// EP2 command header uses a packet index beyond any 256 KiB upload.
+// A mutation names a directory generation and, for put, a verified
+// publication. Neither the packet nor the slot can select System.
+priv const DISK_COMMAND: u32 = 0x3144fff0
+priv const DISK_TAG: u32 = 2
+priv const DISK_RESULT: u32 = 3
+priv const CREATE_FILE: u32 = 1
+priv const STORE_FILE: u32 = 2
+priv const RENAME_FILE: u32 = 3
+priv const REMOVE_FILE: u32 = 4
+
+priv fn disk_command(mut d: [u32], p: [u32], state: [u32], banks: [u32], mut h: [u32]) -> u32 {
+    if p[1] == 0 || !disk_name(p[6..11]) { return 1 }
+    if p[2] != d[DISK_VERSION] { return 2 }
+    let action = p[3]
+    let slot = disk_find(d, p[6..11])
+    if action == STORE_FILE {
+        if p[4] == 0 || p[4] != state[1] || p[5] != state[3] { return 3 }
+        let old = if slot == REJECT { 0u32 } else { d[disk_entry(slot)+ENTRY_SIZE] }
+        if state[2] > FILE_MAX || (state[2]+PAGE-1)/PAGE > DISK_BLOCKS-d[DISK_USED]+(old+PAGE-1)/PAGE { return 4 }
+        if slot == REJECT { slot = disk_create(mut d, p[6..11]) }
+        if slot == REJECT { return 5 }
+        if !fs_open(mut h, FS_RAM, d, slot, true) { return 6 }
+        let written = fs_write(mut h, mut d, banks, state[0]*4, state[2], true)
+        fs_close(mut h)
+        if written != state[2] { return 4 }
+        return 0
+    }
+    if action == CREATE_FILE {
+        if slot != REJECT { return 7 }
+        if disk_create(mut d, p[6..11]) == REJECT { return 5 }
+        return 0
+    }
+    if slot == REJECT { return 6 }
+    if action == REMOVE_FILE && disk_delete(mut d, slot) { return 0 }
+    if action == RENAME_FILE && disk_name(p[11..16]) {
+        if !disk_rename(mut d, slot, p[11..16]) { return 7 }
+        return 0
+    }
+    1
+}
+
+priv fn disk_report(d: [u32], mut p: [u32], slot: u32) -> u32 {
+    if slot >= DISK_FILES { return REJECT }
+    let entry = disk_entry(slot)
+    p[0] = 0x31445042 // BPD1, disk report on request 0x70
+    p[1] = d[DISK_VERSION]
+    p[2] = DISK_FILES
+    p[3] = DISK_BLOCKS*PAGE
+    p[4] = d[DISK_USED]*PAGE
+    p[5] = d[entry+ENTRY_SIZE]
+    p[6] = if d[entry] == 0 { 0 } else { d[entry+ENTRY_CRC] }
+    for i in 0u32..NAME_WORDS { p[7+i] = d[entry+i] }
+    p[12] = d[DISK_TAG]
+    p[13] = d[DISK_RESULT]
+    p[14] = FILE_MAX
+    p[15] = slot
+    64
+}
+
+@export("usb_files")
+pub fn usb_files(
+    mut state: [u32], mut banks: [u32], mut packet: [u32], request: u32, params: u32, mut d: [u32], mut h: [u32],
+) -> u32 {
+    if packet.len != 16 || d.len != DISK_DATA+DISK_BLOCKS*(PAGE/4) { return REJECT }
+    if request == 0 && params == 64 && packet[0] == DISK_COMMAND {
+        let result = disk_command(mut d, packet, state, banks, mut h)
+        d[DISK_TAG] = packet[1]
+        d[DISK_RESULT] = result
+        return 0
+    }
+    let slot = request >> 16
+    if request & 0xffff == 0x70c0 && params == 0x404452 { return disk_report(d, mut packet, slot) }
+    if request & 0xffff == 0x71c0 {
+        let size = params >> 16
+        let start = (params & 65535)*64
+        if !fs_open(mut h, FS_RAM, d, slot, false) || !fs_seek(mut h, start) ||
+            size == 0 || size != packet_size(start, h[FD_SIZE], 64) { return REJECT }
+        let n = fs_read(mut h, d, mut packet, 0, size)
+        fs_close(mut h)
+        return n
+    }
+    usb_transfer(mut state, mut banks, mut packet, request, params)
+}

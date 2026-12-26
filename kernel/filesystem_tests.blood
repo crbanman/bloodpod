@@ -1,0 +1,108 @@
+test "seek and overwrite preserve both sides of a fragmented block boundary" {
+    let d = [0u32; 4144]
+    let h = [0u32; 6]
+    let name = [65u32, 0, 0, 0, 0]
+    let src = [0x61616161u32; 1024]
+    assert(disk_create(mut d[..], name[..]) == 0)
+    assert(fs_open(mut h[..], FS_RAM, d[..], 0, true))
+    assert(fs_write(mut h[..], mut d[..], src[..], 0, PAGE, false) == PAGE)
+    name[0] = 66
+    assert(disk_create(mut d[..], name[..]) == 1)
+    assert(fs_open(mut h[..], FS_RAM, d[..], 1, true))
+    assert(fs_write(mut h[..], mut d[..], src[..], 0, 1, false) == 1)
+    assert(fs_open(mut h[..], FS_RAM, d[..], 0, true))
+    assert(!fs_seek(mut h[..], PAGE+1))
+    assert(fs_seek(mut h[..], PAGE))
+    assert(fs_write(mut h[..], mut d[..], src[..], 0, 3, false) == 3)
+    assert(d[disk_entry(0)+ENTRY_BLOCKS+1] == 2)
+    src[0] = 0x44434241
+    assert(fs_seek(mut h[..], PAGE-2))
+    assert(fs_write(mut h[..], mut d[..], src[..], 0, 4, false) == 4)
+    assert(fs_seek(mut h[..], PAGE-3))
+    let dst = [0xffffffffu32; 2]
+    assert(fs_read(mut h[..], d[..], mut dst[..], 0, 8) == 6)
+    assert(dst[0] == 0x43424161 && dst[1] == 0xffff6144)
+    assert(fs_read(mut h[..], d[..], mut dst[..], 0, 1) == 0)
+    fs_close(mut h[..])
+    assert(!fs_seek(mut h[..], 0) && fs_read(mut h[..], d[..], mut dst[..], 0, 1) == REJECT)
+}
+
+test "System forbids mutation and short reads stop at the file length" {
+    let f = [0u32; 2688]
+    let h = [0u32; 6]
+    let data = [0x42424242u32; 1024]
+    let dst = [0u32; 1]
+    f[ROWS] = 1
+    f[FORKS] = 3
+    assert(!fs_open(mut h[..], FS_SYSTEM, f[..], 0, true))
+    assert(fs_open(mut h[..], FS_SYSTEM, f[..], 0, false))
+    assert(fs_write(mut h[..], mut f[..], data[..], 0, 1, true) == REJECT)
+    assert(fs_read(mut h[..], data[..], mut dst[..], 0, 4) == 3 && dst[0] == 0x424242)
+}
+
+test "directory conflicts, stale handles and a failed replacement leave data intact" {
+    let d = [0u32; 3120]
+    let h = [0u32; 6]
+    let a = [65u32, 0, 0, 0, 0]
+    let b = [66u32, 0, 0, 0, 0]
+    let bad = [0x2f2e2eu32, 0, 0, 0, 0]
+    let data = [0x12345678u32; 1025]
+    assert(disk_create(mut d[..], bad[..]) == REJECT)
+    assert(disk_create(mut d[..], a[..]) == 0)
+    assert(disk_create(mut d[..], a[..]) == REJECT)
+    assert(disk_create(mut d[..], b[..]) == 1)
+    assert(!disk_rename(mut d[..], 0, b[..]))
+    assert(fs_open(mut h[..], FS_RAM, d[..], 0, true))
+    assert(fs_write(mut h[..], mut d[..], data[..], 0, 3, true) == 3)
+    d[DISK_USED] = DISK_BLOCKS
+    assert(fs_seek(mut h[..], 0))
+    assert(fs_write(mut h[..], mut d[..], data[..], 0, PAGE+1, true) == REJECT)
+    assert(h[FD_SIZE] == 3 && d[DISK_DATA] == 0x345678)
+    assert(disk_delete(mut d[..], 1))
+    assert(disk_rename(mut d[..], 0, b[..]))
+    assert(disk_find(d[..], a[..]) == REJECT && disk_find(d[..], b[..]) == 0)
+    assert(fs_write(mut h[..], mut d[..], data[..], 0, 0, true) == REJECT)
+    assert(disk_delete(mut d[..], 0) && d[DISK_USED] == DISK_BLOCKS-1)
+    assert(disk_create(mut d[..], a[..]) == 0 && d[disk_entry(0)+ENTRY_SIZE] == 0)
+}
+
+test "RAM listing paginates holes and uses the same viewer without a NAND request" {
+    let f = [0u32; 2688]
+    let s = [0u32; 832]
+    let d = [0u32; 2096]
+    let h = [0u32; 6]
+    let name = [0u32; 5]
+    for i in 0u32..8 {
+        name[0] = 65+i
+        assert(disk_create(mut d[..], name[..]) == i)
+    }
+    assert(disk_delete(mut d[..], 2))
+    assert(fs_open(mut h[..], FS_RAM, d[..], 7, true))
+    assert(fs_write(mut h[..], mut d[..], name[..], 0, 1, true) == 1)
+    assert(file_action(mut f[..], mut s[..], 0, mut h[..], d[..]) == 0)
+    assert(f[ROWS] == 6 && f[MOUNT] == FS_RAM && f[NEXT_NODE] == 1)
+    assert(file_action(mut f[..], mut s[..], FILE_NEXT, mut h[..], d[..]) == 0)
+    assert(f[ROWS] == 1 && f[LIST+1] == 72)
+    assert(file_action(mut f[..], mut s[..], 1, mut h[..], d[..]) == 0)
+    assert(f[OPEN_ROW] == 1 && f[FILE_LIMIT] == 1 && preview_byte(f[..], 0) == 72)
+    assert(s[PHASE] == 0 && f[FS_STAGE] == 0)
+    assert(file_action(mut f[..], mut s[..], FILE_UP, mut h[..], d[..]) == 0)
+    assert(h[FD_VOLUME] == 0 && f[BOOK] == 1)
+}
+
+test "store rejects stale directory or upload before allocating a file" {
+    let d = [0u32; 2096]
+    let h = [0u32; 6]
+    let state = [0u32; 9]
+    let packet = [0u32; 16]
+    packet[1] = 1
+    packet[3] = STORE_FILE
+    packet[4] = 42
+    packet[6] = 65
+    state[1] = 43
+    assert(disk_command(mut d[..], packet[..], state[..], [], mut h[..]) == 3)
+    state[1] = 42
+    disk_changed(mut d[..])
+    assert(disk_command(mut d[..], packet[..], state[..], [], mut h[..]) == 2)
+    assert(disk_count(d[..]) == 0)
+}

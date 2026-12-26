@@ -1,0 +1,115 @@
+// Flat, case-sensitive directory. A slot owns up to 64 noncontiguous
+// 4 KiB blocks. The owner table and the directory start empty at boot.
+priv const DISK_FILES: u32 = 12
+priv const DISK_BLOCKS: u32 = 192
+priv const FILE_MAX: u32 = 64*PAGE
+priv const DISK_VERSION: u32 = 0
+priv const DISK_USED: u32 = 1
+priv const DISK_OWNERS: u32 = 16
+priv const DISK_NAMES: u32 = DISK_OWNERS + DISK_BLOCKS
+priv const DISK_DATA: u32 = DISK_NAMES + DISK_FILES*72
+priv const NAME_WORDS: u32 = 5
+priv const ENTRY_SIZE: u32 = 5
+priv const ENTRY_CRC: u32 = 6
+priv const ENTRY_BLOCKS: u32 = 8
+
+priv fn disk_entry(slot: u32) -> u32 { DISK_NAMES + slot*72 }
+
+priv fn packed_byte(data: [u32], i: u32) -> u32 {
+    (data[i/4] >> (8*(i%4))) & 255
+}
+
+priv fn disk_name(name: [u32]) -> bool {
+    if name.len < NAME_WORDS || packed_byte(name, 0) == 0 || packed_byte(name, 0) == 46 { return false }
+    let ended = false
+    for i in 0u32..20 {
+        let c = packed_byte(name, i)
+        if c == 0 { ended = true; continue }
+        if ended || !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46) { return false }
+    }
+    true
+}
+
+priv fn disk_find(d: [u32], name: [u32]) -> u32 {
+    if !disk_name(name) { return REJECT }
+    for slot in 0u32..DISK_FILES {
+        let entry = disk_entry(slot)
+        let same = for j in 0u32..NAME_WORDS {
+            if d[entry+j] != name[j] { break false }
+        } else { true }
+        if same { return slot }
+    }
+    REJECT
+}
+
+@overflow(wrap)
+priv fn disk_changed(mut d: [u32]) {
+    d[DISK_VERSION] += 1
+    if d[DISK_VERSION] == 0 { d[DISK_VERSION] = 1 }
+}
+
+priv fn disk_rename(mut d: [u32], slot: u32, name: [u32]) -> bool {
+    if slot >= DISK_FILES || d[disk_entry(slot)] == 0 || !disk_name(name) || disk_find(d, name) != REJECT { return false }
+    for j in 0u32..NAME_WORDS { d[disk_entry(slot)+j] = name[j] }
+    disk_changed(mut d)
+    true
+}
+
+priv fn disk_create(mut d: [u32], name: [u32]) -> u32 {
+    if !disk_name(name) || disk_find(d, name) != REJECT { return REJECT }
+    for slot in 0u32..DISK_FILES {
+        let entry = disk_entry(slot)
+        if d[entry] != 0 { continue }
+        for j in 0u32..NAME_WORDS { d[entry+j] = name[j] }
+        d[entry+ENTRY_SIZE] = 0
+        d[entry+ENTRY_CRC] = 0
+        disk_changed(mut d)
+        return slot
+    }
+    REJECT
+}
+
+// Check capacity before releasing the previous file. Growth is private
+// to the writing turn and every new byte is supplied by the caller.
+priv fn disk_resize(mut d: [u32], entry: u32, size: u32) -> bool {
+    if size > FILE_MAX { return false }
+    let old = (d[entry+ENTRY_SIZE] + PAGE-1)/PAGE
+    let count = (size + PAGE-1)/PAGE
+    if count > DISK_BLOCKS - d[DISK_USED] + old { return false }
+    let n = old
+    while n > count {
+        n -= 1
+        d[DISK_OWNERS + d[entry+ENTRY_BLOCKS+n]] = 0
+    }
+    if n < count {
+        for block in 0u32..DISK_BLOCKS {
+            if d[DISK_OWNERS+block] != 0 { continue }
+            d[DISK_OWNERS+block] = entry
+            d[entry+ENTRY_BLOCKS+n] = block
+            n += 1
+            if n == count { break }
+        }
+    }
+    d[DISK_USED] = d[DISK_USED] - old + count
+    d[entry+ENTRY_SIZE] = size
+    true
+}
+
+priv fn disk_delete(mut d: [u32], slot: u32) -> bool {
+    if slot >= DISK_FILES { return false }
+    let entry = disk_entry(slot)
+    if d[entry] == 0 || !disk_resize(mut d, entry, 0) { return false }
+    for i in 0u32..NAME_WORDS { d[entry+i] = 0 }
+    disk_changed(mut d)
+    true
+}
+
+priv fn disk_count(d: [u32]) -> u32 {
+    if d.len < DISK_DATA { return 0 }
+    let count = 0u32
+    for i in 0u32..DISK_FILES {
+        if d[disk_entry(i)] != 0 { count += 1 }
+    }
+    count
+}

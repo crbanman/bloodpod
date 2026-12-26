@@ -27,8 +27,7 @@ priv fn packet_size(offset: u32, length: u32, limit: u32) -> u32 {
 
 // Only the bulk completion path passes request zero and the actual byte count.
 // Keep the four-byte header and payload in one packet at either USB speed.
-@export("usb_transfer")
-pub fn usb_transfer(
+priv fn usb_transfer(
     mut state: [u32], mut banks: [u32], mut packet: [u32], request: u32, params: u32,
 ) -> u32 {
     if state.len != 9 || banks.len == 0 || banks.len % 32 != 0 || packet.len != 16 { return REJECT }

@@ -2,7 +2,7 @@ ENTRY(_start)
 
 /* Leave the low page and the loader's stack at 0x08400000 alone. */
 MEMORY {
-    kernel (rwx) : ORIGIN = 0x08010000, LENGTH = 2M
+    kernel (rwx) : ORIGIN = 0x08010000, LENGTH = 3M
     display (rw) : ORIGIN = 0x0fc00000, LENGTH = 600K
 }
 

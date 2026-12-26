@@ -5,6 +5,7 @@ import ctypes
 import errno
 import fcntl
 import math
+import re
 from pathlib import Path
 import struct
 import sys
@@ -114,6 +115,7 @@ def put(fd, info, data):
         sys.exit("RAM upload did not commit")
     resumed = f" (resumed at {info.received:,})" if info.received else ""
     print(f"Uploaded {len(data):,} bytes  CRC32 {crc:08X}{resumed}")
+    return result
 
 
 def get(fd, info):
@@ -136,14 +138,114 @@ def transfer(fd, options):
         if info.pending:
             print(f"Pending {info.received:,}/{info.target:,} bytes  CRC32 {info.expected:08X}")
     elif options.command == "put":
-        if options.path == "-":
-            data = sys.stdin.buffer.read(info.capacity + 1)
-        else:
-            with Path(options.path).open("rb") as source:
-                data = source.read(info.capacity + 1)
-        put(fd, info, data)
+        put(fd, info, read_input(options.path, info.capacity))
     else:
         write_output(options.path, get(fd, info))
+
+
+class DiskEntry(NamedTuple):
+    version: int
+    slots: int
+    capacity: int
+    used: int
+    length: int
+    crc: int
+    name: bytes
+    tag: int
+    result: int
+    maximum: int
+    slot: int
+
+
+def ram_name(text):
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,19}", text):
+        raise argparse.ArgumentTypeError("use 1–20 letters, digits, dots, underscores or hyphens, no leading dot")
+    return text
+
+
+def disk_entry(fd, slot):
+    try:
+        data = control(fd, 0x70, slot, 0x4452, 64)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support named RAM files.")
+        raise
+    magic, *fields = struct.unpack("<4s6I20s4I", data)
+    entry = DiskEntry(*fields)
+    name = entry.name.rstrip(b"\0")
+    if (magic != b"BPD1" or not slot < entry.slots <= 64 or entry.slot != slot
+            or not entry.length <= entry.used <= entry.capacity or entry.used % 4096
+            or not entry.length <= entry.maximum <= min(entry.capacity, 65536*64)
+            or (not name and (entry.length or entry.crc))
+            or (name and not re.fullmatch(rb"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,19}", name))):
+        sys.exit("Invalid RAM directory report")
+    return entry._replace(name=name)
+
+
+def ram_files(fd, options):
+    status(fd)
+    first = disk_entry(fd, 0)
+    entries = [first] + [disk_entry(fd, i) for i in range(1, first.slots)]
+    if any(e.version != first.version for e in entries):
+        sys.exit("RAM directory changed during listing")
+    files = {e.name.decode("ascii"): e for e in entries if e.name}
+    op = options.operation
+    if op == "ls":
+        for name, e in files.items():
+            print(f"{e.length:>8,}  {e.crc:08X}  {name}")
+        print(f"{len(files)}/{first.slots} files  {first.capacity-first.used:,} of {first.capacity:,} bytes free")
+        return
+    entry = files.get(options.name)
+    if not entry and op in ("rename", "rm", "get"):
+        sys.exit("RAM file not found")
+    if op == "get":
+        data = bytearray()
+        for offset in range(0, entry.length, 64):
+            data.extend(control(fd, 0x71, entry.slot, offset//64, min(64, entry.length-offset)))
+        if disk_entry(fd, entry.slot).version != first.version or zlib.crc32(data) != entry.crc:
+            sys.exit("RAM file changed or failed CRC32 verification")
+        write_output(options.path, data)
+        return
+
+    upload = crc = 0
+    if op == "put":
+        info = transfer_info(fd)
+        data = read_input(options.path, min(info.capacity, first.maximum))
+        old = entry.length if entry else 0
+        if not entry and len(files) == first.slots:
+            sys.exit("RAM directory is full")
+        if (len(data)+4095)//4096 > (first.capacity-first.used)//4096 + (old+4095)//4096:
+            sys.exit("RAM disk is full")
+        published = put(fd, info, data)
+        upload, crc = published.published, published.crc
+    else:
+        fcntl.ioctl(fd, 0x8004550f, bytearray(4))
+    tag = (time.monotonic_ns() & 0xffffffff) or 1
+    action = {"create": 1, "put": 2, "rename": 3, "rm": 4}[op]
+    bulk_out(fd, struct.pack("<6I20s20s", 0x3144fff0, tag, first.version, action, upload, crc,
+                             options.name.encode(), getattr(options, "new_name", "").encode()))
+    reply = disk_entry(fd, 0)
+    if reply.tag != tag:
+        sys.exit("Missing RAM file acknowledgement. Check ram ls before retrying.")
+    errors = {1: "Invalid RAM command", 2: "RAM directory changed", 3: "RAM upload changed",
+              4: "RAM disk is full", 5: "RAM directory is full", 6: "RAM file not found",
+              7: "RAM file already exists"}
+    if reply.result:
+        sys.exit(errors.get(reply.result, "RAM file operation failed"))
+    verb = {"create": "Created", "put": "Saved", "rename": "Renamed", "rm": "Removed"}[op]
+    suffix = f" to {options.new_name}" if op == "rename" else ""
+    print(f"{verb} {options.name}{suffix} in RAM")
+
+
+def read_input(path, limit):
+    if path == "-":
+        data = sys.stdin.buffer.read(limit + 1)
+    else:
+        with Path(path).open("rb") as source:
+            data = source.read(limit + 1)
+    if len(data) > limit:
+        sys.exit(f"Input exceeds the {limit:,}-byte RAM buffer")
+    return data
 
 
 def write_output(path, data):
@@ -762,6 +864,18 @@ def arguments(argv=None):
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
+    ram = commands.add_parser("ram", help="manage named files on the volatile RAM disk")
+    operations = ram.add_subparsers(dest="operation", required=True)
+    operations.add_parser("ls", help="list files, checksums and free space")
+    for name in ("create", "rm", "rename", "put", "get"):
+        sub = operations.add_parser(name)
+        if name == "put":
+            sub.add_argument("path", help="local source or - for stdin, replaces the RAM transfer buffer")
+        sub.add_argument("name", type=ram_name, help="RAM file name")
+        if name == "get":
+            sub.add_argument("path", help="local destination or - for stdout")
+        if name == "rename":
+            sub.add_argument("new_name", type=ram_name)
     commands.add_parser("transfer", help="show RAM buffer and upload progress")
     commands.add_parser("put", help="upload or resume into RAM").add_argument("path", help="file or - for stdin")
     commands.add_parser("get", help="download verified RAM data").add_argument("path", help="file or - for stdout")
@@ -787,6 +901,8 @@ def main():
     with device().open("r+b", buffering=0) as handle:
         if command in ("tap", "drag", "press", "screen"):
             print(drive(handle, options))
+        elif command == "ram":
+            ram_files(handle, options)
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
         elif command in ("play", "audio"):

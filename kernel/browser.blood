@@ -1,6 +1,7 @@
 priv const ROW_Y: u64 = 120
 priv const ROW_PITCH: u64 = 46
 priv fn file_target(position: u32, pad: u64) -> u32 {
+    if inside(position, 200, 72, 104, 40, pad) { return FILE_SWITCH }
     for i in 0u32..PAGE_ROWS {
         if inside(position, 16, ROW_Y + i.to_u64()*ROW_PITCH, 288, ROW_PITCH - 8, pad) { return 1+i }
     }
@@ -19,7 +20,7 @@ priv fn file_label(mut frame: [u32], f: [u32], row: u32, y: u64, ink: u32, paper
 }
 
 priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
-    rect(mut frame, 16, 66, 288, 414, BACKGROUND)
+    rect(mut frame, 12, 66, 292, 414, BACKGROUND)
     if f[OPEN_ROW] != 0 {
         preview_layout(mut frame, f, pressed)
         return
@@ -27,7 +28,20 @@ priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
     let level = PATH + f[DEPTH]*LEVEL
     if f[DEPTH] == 0 {
         stamp(mut frame, 3, b"FILES                   ", 5)
-        line(mut frame, 3, b"          System volume ", FOREGROUND)
+        let ram = f[MOUNT] == FS_RAM
+        let volume = if ram { b"RAM   " } else { b"System" }
+        for i in 0..6 { letter(mut frame, 96 + 12*i, 82, volume[i], FOREGROUND, BACKGROUND) }
+        if f[HAS_SYSTEM] != 0 {
+            let active = pressed == FILE_SWITCH
+            let paper = if active { ACCENT } else { SURFACE }
+            let ink = if active { BACKGROUND } else { ACCENT }
+            rect(mut frame, 200, 72, 104, 40, paper)
+            let label = if ram { b"SYSTEM" } else { b"RAM   " }
+            let left = if ram { 217u64 } else { 235u64 }
+            for i in 0..(if ram { 6u64 } else { 3u64 }) {
+                letter(mut frame, left+12*i, 85, label[i], ink, paper)
+            }
+        }
     } else {
         letter(mut frame, 26, 82, '/', ACCENT, BACKGROUND)
         file_label(mut frame, f, level, 82, FOREGROUND, BACKGROUND)
@@ -42,7 +56,13 @@ priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
         line(mut frame, 6, b"reading catalog...      ", QUIET)
         return
     }
-    if f[ROWS] == 0 { line(mut frame, 6, b"empty folder            ", QUIET) }
+    if f[ROWS] == 0 {
+        if f[MOUNT] == FS_RAM {
+            line(mut frame, 6, b"RAM disk is empty       ", FOREGROUND)
+            line(mut frame, 8, b"send files over USB     ", QUIET)
+            line(mut frame, 9, b"cleared on restart      ", QUIET)
+        } else { line(mut frame, 6, b"empty folder            ", QUIET) }
+    }
     for i in 0u32..f[ROWS] {
         let top = ROW_Y + i.to_u64()*ROW_PITCH
         let row = LIST + i*ROW_WORDS

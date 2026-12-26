@@ -61,3 +61,30 @@ if *(unsigned char*)$tx != 0
 end
 ack
 check_frame
+
+# A separate bulk command stores the verified publication as "test".
+# Force the directory acknowledgement to arrive alongside EP2 completion.
+set $cmd = (unsigned int*)$bulk
+set $cmd[0] = 0x3144fff0
+set $cmd[1] = 42
+set $cmd[2] = 0
+set $cmd[3] = 2
+set $cmd[4] = 1
+set $cmd[5] = 0x1dcdf777
+set $cmd[6] = 0x74736574
+bulk_ready 64
+setup 0x70c0 0x404452 64
+set {unsigned int}($usbbase + 0x818) = 0
+if $report[0] != 0x31445042 || !$report[1] || $report[4] != 4096 || $report[5] != 65 || $report[6] != 0x1dcdf777 || $report[7] != 0x74736574 || $report[12] != 42 || $report[13] != 0
+    echo RAM disk did not store the published bank\n
+    quit 1
+end
+ack
+check_frame
+setup 0x71c0 0x10001 1
+if *(unsigned char*)$tx != 0
+    echo Wrong RAM file tail byte\n
+    quit 1
+end
+ack
+check_frame

@@ -12,6 +12,56 @@ priv const FILE_UP: u32 = 7
 priv const FILE_PREV: u32 = 8
 priv const FILE_NEXT: u32 = 9
 
+priv const FILE_SWITCH: u32 = 10
+priv const MOUNT: u32 = OPEN_ROW + 8
+priv const HAS_SYSTEM: u32 = OPEN_ROW + 9
+priv const LIST_VERSION: u32 = OPEN_ROW + 10
+priv const RAM_SLOTS: u32 = OPEN_ROW + 11
+
+priv fn ram_listing(mut f: [u32], disk: [u32], page: u32) {
+    f[MOUNT] = FS_RAM
+    f[LIST_VERSION] = disk[DISK_VERSION]
+    f[FS_ERROR] = 0
+    f[FS_STAGE] = 0
+    f[OPEN_ROW] = 0
+    f[DEPTH] = 0
+    f[BOOK] = if page != 0 && disk_count(disk) > PAGE_ROWS { 1 } else { 0 }
+    f[PATH+ROW_WORDS] = 0
+    file_reset(mut f)
+    let skip = f[BOOK]*PAGE_ROWS
+    for slot in 0u32..DISK_FILES {
+        let entry = disk_entry(slot)
+        if disk[entry] == 0 { continue }
+        if skip != 0 { skip -= 1; continue }
+        if f[ROWS] == PAGE_ROWS { f[NEXT_NODE] = 1; break }
+        let i = f[ROWS]
+        let row = LIST+i*ROW_WORDS
+        f[row] = 0
+        f[RAM_SLOTS+i] = slot
+        f[FORKS+i*FORK_WORDS] = disk[entry+ENTRY_SIZE]
+        for j in 0u32..NAME_WORDS {
+            let word = disk[entry+j]
+            for k in 0u32..4 { f[row+1+4*j+k] = (word >> (8*k)) & 255 }
+        }
+        f[ROWS] += 1
+    }
+}
+
+priv fn open_preview(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
+    let i = button-1
+    if f[MOUNT] == FS_RAM {
+        if !fs_open(mut h, FS_RAM, disk, f[RAM_SLOTS+i], false) { return 0 }
+    } else if !fs_open(mut h, FS_SYSTEM, f, i, false) { return 0 }
+    f[OPEN_ROW] = button
+    f[FILE_SIZE] = h[FD_SIZE]
+    f[FILE_BASE] = 0
+    f[FILE_FIRST] = 0
+    f[FILE_AFTER] = 0
+    f[REVISION] = (f[REVISION] + 1) & 0xffff
+    if h[FD_SIZE] == 0 { return 0 }
+    preview_read(mut f, mut s, 0, false, mut h, disk)
+}
+
 priv fn file_reset(mut f: [u32]) {
     f[REVISION] = (f[REVISION] + 1) & 0xffff
     f[ROWS] = 0
@@ -22,8 +72,15 @@ priv fn file_reset(mut f: [u32]) {
 
 // A bookmark holds the first leaf and record of a page. Zero means
 // search from the tree root. Retain each parent's page on descent.
-priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
-    if button == 0 {
+priv fn file_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
+    let switch = button == FILE_SWITCH && f[DEPTH] == 0 && f[OPEN_ROW] == 0 && f[HAS_SYSTEM] != 0
+    if button == 0 || switch {
+        fs_close(mut h)
+        if (switch && f[MOUNT] != FS_RAM) || (button == 0 && f[HAS_SYSTEM] == 0) {
+            ram_listing(mut f, disk, 0)
+            return 0
+        }
+        f[MOUNT] = FS_SYSTEM
         f[OPEN_ROW] = 0
         f[FS_STAGE] = MAPPING
         f[FS_ERROR] = 0
@@ -38,8 +95,16 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
         return 0
     }
     if f[FS_STAGE] != 0 { return 0 }
-    if f[OPEN_ROW] != 0 { return preview_action(mut f, mut s, button) }
+    if f[OPEN_ROW] != 0 { return preview_action(mut f, mut s, button, mut h, disk) }
     if f[FS_ERROR] != 0 { return 0 }
+    if button <= f[ROWS] && f[LIST + (button-1)*ROW_WORDS] == 0 {
+        return open_preview(mut f, mut s, button, mut h, disk)
+    }
+    if f[MOUNT] == FS_RAM {
+        if button == FILE_PREV && f[BOOK] != 0 { ram_listing(mut f, disk, 0) }
+        if button == FILE_NEXT && f[NEXT_NODE] != 0 { ram_listing(mut f, disk, 1) }
+        return 0
+    }
     let level = PATH + f[DEPTH]*LEVEL
     let mark = f[BOOK]
     if button == FILE_UP {
@@ -53,18 +118,6 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
         if button == FILE_NEXT {
             if f[NEXT_NODE] == 0 { return 0 }
         } else if button > f[ROWS] { return 0 }
-        else if f[LIST + (button - 1)*ROW_WORDS] == 0 {
-            let size = f[FORKS + (button - 1)*FORK_WORDS]
-            if size == REJECT { return 0 }
-            f[OPEN_ROW] = button
-            f[FILE_SIZE] = size
-            f[FILE_BASE] = 0
-            f[FILE_FIRST] = 0
-            f[FILE_AFTER] = 0
-            f[REVISION] = (f[REVISION] + 1) & 0xffff
-            if size == 0 { return 0 }
-            return preview_read(mut f, mut s, 0, false)
-        }
         if mark + 1 == MAX_MARKS || (button != FILE_NEXT && f[DEPTH] == 15) { return 46 }
         mark += 1
         if button == FILE_NEXT {
@@ -94,7 +147,7 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
     logical_page(mut s, s[PARTS] + f[CATALOG] + f[NODE])
 }
 
-priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32]) -> u32 {
+priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32], mut h: [u32]) -> u32 {
     if f[FS_STAGE] == MAPPING || s[PHASE] != LOGICAL {
         let result = map_step(mut s, tx, work)
         if result != 0 || s[PHASE] != 0 { return result }
@@ -105,8 +158,7 @@ priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32]) -> u32 {
     if !logical_match(s, work) { return 31 }
     let data = work[16..NAND_STRIDE]
     if f[FS_STAGE] == FILE_READING {
-        preview_loaded(mut f, data)
-        return 0
+        return preview_loaded(mut f, mut h, data)
     }
     let result = match f[FS_STAGE] {
         VOLUME => volume_header(mut f, data, s[PARTS+1]),
@@ -122,21 +174,28 @@ priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32]) -> u32 {
 @export("files_poll")
 pub fn files_poll(
     mut state: [u32], log: [u32], mut work: [u32], seq: [u32],
-    base: u32, code: u32, mut s: [u32], mut tx: [u32], mut f: [u32],
+    base: u32, code: u32, mut s: [u32], mut tx: [u32], mut f: [u32], disk: [u32], mut h: [u32],
 ) -> u32 {
     let view = state[5]
     if view & FILES == 0 {
-        if view & HAS_FILES == 0 && read_program(seq) {
-            state[5] |= HAS_FILES
-            return 1
-        }
+        if h[FD_VOLUME] != 0 { fs_close(mut h) }
         return 0
     }
     let busy = log[AUDIO] != 0 || log[USER_REPORT] == RUNNING
     let result = 0u32
+    if f[MOUNT] == FS_RAM && f[LIST_VERSION] != disk[DISK_VERSION] &&
+        !(view & FILE_ACT != 0 && view & FILE_KEY == 0) {
+        // Never deliver the release of an old tap to a replacement row.
+        state[5] &= 0xffffffff ^ (FILE_ACT | FILE_KEY)
+        fs_close(mut h)
+        ram_listing(mut f, disk, f[BOOK])
+        return 1
+    }
     if view & FILE_ACT != 0 {
         state[5] &= 0xffffffff ^ (FILE_ACT | FILE_KEY)
-        result = file_action(mut f, mut s, (view & FILE_KEY) >> 24)
+        let button = (view & FILE_KEY) >> 24
+        if button == 0 { f[HAS_SYSTEM] = if read_program(seq) { 1 } else { 0 } }
+        result = file_action(mut f, mut s, button, mut h, disk)
     }
     if result == 0 {
         if f[FS_STAGE] == 0 { return 0 }
@@ -146,7 +205,7 @@ pub fn files_poll(
         else if !read_program(seq) { result = 14 }
         else {
             provide { Board } { flash_access(mut tx, mut work, base, code, true, s[PHYSICAL]) }
-            result = file_step(mut f, mut s, tx, work)
+            result = file_step(mut f, mut s, tx, work, mut h)
         }
     }
     if result != 0 {

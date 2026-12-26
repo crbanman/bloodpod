@@ -128,7 +128,8 @@ On the test iPod, expect 713,031,680 bytes for System and 7,334,961,152
 for Data. An interrupted scan can be started again. A dirty YAFTL record
 or invalid checksum stops the scan without attempting a repair.
 
-The same image adds **Files** to Home. Open **Applications**, tap **Next**
+With this image, **Files** opens on System. Tap **RAM** or **System** at
+the volume root to switch. To check System, open **Applications**, tap **Next**
 then **Prev**, and tap **Up** to return to the same page of System.
 Red folders open. Gray entries are unavailable. The
 [directory browser](../internals/01_architecture.md#system-directory-listings)
@@ -160,13 +161,13 @@ screen should average about two flips per second. Drag on Console to
 measure sustained updates. The benchmark reports medians of five runs
 and reuses screenshot memory. Finish any screenshot download first.
 
-`memory` reports bytes. Available space is inside the 2 MiB kernel window.
+`memory` reports bytes. Available space is inside the 3 MiB kernel window.
 SVC is the foreground stack. Peaks estimate the deepest word written since
 boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
-includes 32 KiB for page tables, 512 KiB for USB transfers and separate
-600 KiB buffers for drawing and screenshots.
+includes 36 KiB for page tables, 512 KiB for USB transfers, 768 KiB of
+RAM disk data and separate 600 KiB buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.
 After screen sleep the base rate drops to 125 per second. Brief periods
@@ -189,6 +190,30 @@ logs its first failure, powers of two, the sustained fault and recovery.
 runs from the start of the query to the event. `len_reply` is the full
 16-byte length response. The log omits coordinates and calibration data.
 A screenshot includes anything visible, including live touch coordinates.
+
+### Named RAM files
+
+Every build has **Files** on Home. Use a trusted USB host to manage up to
+12 files in one directory. The disk holds 768 KiB in 4 KiB blocks, up to
+256 KiB per file. Names are case-sensitive and accept 1–20 ASCII letters,
+digits, underscores, hyphens or dots, with no leading dot.
+**Restarting clears the disk.** A USB disconnect preserves it.
+
+```sh
+python3 tools/bloodpod.py ram create draft.txt
+python3 tools/bloodpod.py ram put README.md draft.txt
+python3 tools/bloodpod.py ram rename draft.txt readme.txt
+python3 tools/bloodpod.py ram ls
+python3 tools/bloodpod.py ram get readme.txt build/copy.txt
+cmp README.md build/copy.txt
+python3 tools/bloodpod.py ram rm readme.txt
+```
+
+Tap a document to preview it. Changing the RAM directory closes an open
+RAM preview and refreshes the listing. `ram put` creates or replaces one
+file using the upload below, so it also replaces the published buffer
+and dismisses any pending **Play Sound** offer. Other named files stay
+intact. Use `-` for standard input or output in place of the local path.
 
 ### Transfer data in RAM
 

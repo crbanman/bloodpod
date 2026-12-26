@@ -50,7 +50,7 @@ priv fn dispatch(
     let previous = state[5]
     let before = touch[8]
     let controls = previous & 15
-    let view = previous & (VIEW_MASK | SOUND_MASK | HAS_FILES)
+    let view = previous & (VIEW_MASK | SOUND_MASK)
     let key_change = false
     let held = remote[1]
     let sample = remote_sample(mut remote, state, touch, now)
@@ -115,7 +115,7 @@ priv fn dispatch(
     // down on the visible button and a release on that same control.
     if sample != 0 || held != 0 { view &= 0xffffffff ^ PRESS_PLAY }
     let sound = sound_control(mut audio, view & PLAY != 0 && held == 0)
-    state[5] = controls | (view & (VIEW_MASK | FILE_ACT)) | (previous & HAS_FILES)
+    state[5] = controls | (view & (VIEW_MASK | FILE_ACT))
     if view & (SCREEN | PROMPT) == 0 { state[5] |= sound }
     let touch_changed = before != touch[8] && view & CONSOLE != 0 && touch[0] != 0
     if touch_changed || state[4] != old_phase || state[5] != previous { action | 1 } else { action }

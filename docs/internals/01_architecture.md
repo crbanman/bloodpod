@@ -30,7 +30,7 @@ pairs the raw kernel with a minimal [device tree](../../arch/arm/n72ap/n72ap.dts
 The Linux OS tag selects the ARM calling convention. BloodPod ignores the incoming
 register arguments and uses a fixed board layout.
 
-The [linker](../../arch/arm/n72ap/kernel.ld) places the kernel and stack in a 2 MiB
+The [linker](../../arch/arm/n72ap/kernel.ld) places the kernel and stack in a 3 MiB
 window at 0x08010000, clear of the low page, initial loader stack and staged FIT.
 The loader must leave that window free and enter in little-endian ARM supervisor
 mode with MMU and caches off. [Startup](../../arch/arm/n72ap/start.S) parks on a
@@ -83,10 +83,10 @@ including a reserved low page and framebuffer. Only unused space above
 unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
 reserve the full touch buffer. BSS includes a 600 KiB back buffer, a
-separate 600 KiB screenshot, two 256 KiB RAM transfer buffers and 36 KiB
-of translation tables. The kernel window can span three 1 MiB regions.
-Together with the display and peripherals this requires 17 coarse
-tables. Reserve 20 so the table area ends on a page boundary.
+separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
+RAM disk plus metadata and 36 KiB of translation tables. The kernel window
+can span four 1 MiB regions. The kernel, display and peripherals together
+need up to 18 coarse tables. Reserve 20 for page alignment.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build an identity
@@ -414,6 +414,20 @@ and the full entry array from LBA 2. Require both CRCs, usable bounds
 and ordered, non-overlapping System and Data partitions. A logical block
 is one 4 KiB page. USB reports only the translation summary and extents.
 
+### Files and volumes
+
+The [file interface](../../kernel/filesystem.blood) opens a regular file by
+directory slot. A handle tracks the volume, entry, length, byte position,
+write access and directory version. Seeking stops at EOF. System rejects
+writable opens and writes. Reads consume at most one verified System block
+per turn. RAM reads and writes can cross noncontiguous blocks.
+
+The [RAM disk](../../kernel/ramdisk.blood) owns 192 blocks of 4 KiB and
+12 directory slots with up to 64 blocks each. Check space before resizing,
+including the blocks already owned by the file. Every mutation changes
+the directory version, invalidating other RAM handles and refreshing the
+browser before a stale tap can select a reused slot. Boot clears the disk.
+
 ### System directory listings
 
 [Files](../../kernel/files.blood) has its own partition cursor and advances
@@ -477,6 +491,15 @@ completion before a simultaneous control request. Only valid sequential
 packets advance the prefix. A USB reset drops the pending DMA transaction
 and preserves completed packets. A kernel restart clears both IDs. CRC32
 detects transmission errors and provides no authentication.
+
+[Named file commands](../../kernel/disk_usb.blood) use a 64-byte EP2 packet
+starting with 0x3144fff0, outside the upload packet range. Each command
+includes a tag, directory version, operation, publication ID and CRC32,
+then two 20-byte names. Only store consumes a verified publication.
+Request 0x70 returns a `BPD1` directory slot and the last command result.
+Request 0x71 reads one 64-byte chunk or a shorter tail. The host checks
+the directory version and file CRC32 before writing the local copy.
+These commands can only address RAM.
 
 Request 0x6a selects a published ID in wValue. A wIndex of 0x534c starts a
 muted check. A wIndex of 0x5441 offers the clip on Home until the next

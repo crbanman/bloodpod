@@ -82,11 +82,11 @@ pub fn paint(
     page[0] = controls + 1
     if changed == 0xffffffff {
         layout(mut frame)
-    } else if changed & (SCREEN | HAS_FILES) != 0 {
+    } else if changed & SCREEN != 0 {
         rect(mut frame, 242, 13, 66, 42, BACKGROUND)
         rect(mut frame, 12, 66, 296, 272, BACKGROUND)
     }
-    if changed & (SCREEN | HAS_FILES) != 0 {
+    if changed & SCREEN != 0 {
         if changed & FILES != 0 {
             rect(mut frame, 16, 338, 288, 142, BACKGROUND)
             rect(mut frame, 16, 338, 288, 1, RULE)
@@ -96,7 +96,7 @@ pub fn paint(
         } else if controls & CONSOLE != 0 {
             console_layout(mut frame, touch)
         } else if controls & FILES == 0 {
-            home_layout(mut frame, controls & HAS_FILES != 0)
+            home_layout(mut frame)
         }
         // A reused page can have the same prompt over a different screen.
         changed = 0xffffffff
