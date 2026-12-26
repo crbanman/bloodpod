@@ -54,6 +54,26 @@ the marker, counter and changed controls in place. Clearing the display on each
 tick briefly exposes a blank screen. Startup supplies the ARM EABI byte fill
 that Clang uses for padded console rows.
 
+## RAM and stacks
+
+The [board description](../../arch/arm/n72ap/n72ap.dts) declares 128 MiB,
+including a reserved low page and framebuffer. Only unused space above
+`stack_top` in the kernel window is available for growth. Leave the rest
+unmanaged, including the loader stack and FIT staging area. The linker
+counts alignment padding with the preceding reservation. Both FIT variants
+reserve the full touch buffer. BSS includes the screenshot buffer.
+
+Startup fills the descending panic, IRQ and supervisor stacks and their
+eight-byte guards before the first call. Each foreground turn checks the
+guards without using a stack. IRQ or supervisor damage enters the fatal
+path with status 5. PC identifies the check. A damaged panic guard parks
+the CPU with status 6, including if detected during panic rendering.
+An overwrite that skips a guard can escape detection.
+
+USB request 0x57 returns 56 bytes. [Blood](../../kernel/memory.blood)
+copies the linker's byte counts and scans each stack from its low end
+while interrupts are masked. Only sizes and peaks leave the device.
+
 ## Timer interrupts and the event loop
 
 [ARM1176 startup](../../arch/arm/n72ap/irq.S) points VBAR at a 32-byte aligned

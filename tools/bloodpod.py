@@ -48,6 +48,27 @@ def status(fd):
     return fields
 
 
+def memory(fd):
+    status(fd)
+    packet = control(fd, 0x57, 0x4250, 0, 56)
+    ram, window, display, low, image, touch, bss, guard, *pairs = struct.unpack("<14I", packet)
+    stacks = list(zip(("Panic", "IRQ", "SVC"), pairs[::2], pairs[1::2]))
+    guards = guard * len(stacks)
+    capacity = sum(size for _, size, _ in stacks)
+    reserved = image + touch + bss + guards + capacity
+    if (reserved > window or window + display + low > ram or bss < display
+            or any(peak > size or size == 0 for _, size, peak in stacks)):
+        sys.exit("Invalid BloodPod memory report")
+    print(f"RAM {ram:,} bytes   kernel window {window:,}   unmanaged {ram - window - display - low:,}")
+    print(f"  framebuffer {display:,}   low page {low:,}")
+    print(f"Kernel {reserved:,} reserved   {window - reserved:,} available")
+    print(f"  image {image:,}   touch reserve {touch:,}   BSS {bss:,} "
+          f"(includes {display:,} bytes for screenshots)")
+    print(f"  stacks {capacity:,}   guards {guards:,}")
+    for name, size, peak in reversed(stacks):
+        print(f"  {name:5} peak {peak:>6,} / {size:>6,} bytes")
+
+
 def event(data, expected):
     seq, now, flags, detail, cmd, retries, gap, duration, raw = struct.unpack("<8I16s", data)
     if seq != expected:
@@ -147,7 +168,7 @@ def screenshot(fd):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=("log", "follow", "timer", "screenshot", "restart"))
+    args.add_argument("command", choices=("log", "follow", "timer", "memory", "screenshot", "restart"))
     args.add_argument("output", nargs="?", help="screenshot PNG path, or - for stdout")
     options = args.parse_args()
     command = options.command
@@ -162,6 +183,8 @@ def main():
             names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")
             label = names[mode] if mode < len(names) else f"unknown({mode})"
             print(f"timer={now}us mode={label} irqs={ticks} waits={waits} latch={latch:08X}")
+        elif command == "memory":
+            memory(handle)
         elif command == "screenshot":
             data = screenshot(handle)
             if options.output == "-":

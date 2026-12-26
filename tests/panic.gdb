@@ -74,6 +74,28 @@ if $pc != (unsigned int)&halt || *(unsigned int*)$fault != 7 || *(unsigned int*)
 end
 dump binary memory abort.xrgb $fb $end
 
+# A damaged guard must be fatal on the next turn, even with no USB host.
+define break_guard
+    set $pc = (unsigned int)&_start
+    continue
+    check_frame
+    set {unsigned int}($arg0) = 0
+    continue
+    if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != $arg1 || *(unsigned int*)$fault != $arg2
+        echo Wrong response to damaged stack guard\n
+        quit 1
+    end
+end
+break_guard ((unsigned)&svc_guard+4) 5 10
+dump binary memory svc-overrun.xrgb $fb $end
+break_guard &irq_guard 5 11
+dump binary memory irq-overrun.xrgb $fb $end
+break_guard &panic_guard 6 0
+if *(unsigned int*)((unsigned int)&panic_stack_top - 4) != (unsigned int)&stack_fill
+    echo Used the damaged panic stack\n
+    quit 1
+end
+
 # Inject an overflow trap from IRQ mode. A second fault in the renderer
 # must park immediately without overwriting the first record.
 set $pc = (unsigned int)&_start

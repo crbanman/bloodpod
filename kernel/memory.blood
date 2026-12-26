@@ -1,0 +1,24 @@
+// Only the linker supplies addresses. Read live stack words through Board
+// so the compiler cannot assume a slice disjoint from the current frame.
+@export("memory_report")
+pub fn memory_report(mut tx: [u32], layout: [u32]) -> u32 {
+    // RAM, kernel window, scanout, low page, image, touch, BSS, guard.
+    for i in 0..8 { tx[i] = layout[i] }
+    let guard = layout[7]
+    let fill = layout[12]
+    provide { Board } {
+        // Panic, IRQ and SVC. Scan only on request, with IRQs masked.
+        for i in 0u32..3u32 {
+            let base = layout[8 + i] + guard
+            let top = layout[9 + i]
+            let cursor = base
+            while cursor < top {
+                if Board.read(cursor) != fill { break }
+                cursor += 4
+            }
+            tx[8 + i * 2] = top - base
+            tx[9 + i * 2] = top - cursor
+        }
+    }
+    56
+}

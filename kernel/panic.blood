@@ -11,6 +11,8 @@ priv fn panic_reason(reason: u32) -> [u8; 24] {
         6 => b"PREFETCH ABORT          ",
         7 => b"DATA ABORT              ",
         8 => b"UNEXPECTED FIQ          ",
+        10 => b"SVC STACK OVERRUN       ",
+        11 => b"IRQ STACK OVERRUN       ",
         _ => b"UNEXPECTED EXCEPTION    ",
     }
 }

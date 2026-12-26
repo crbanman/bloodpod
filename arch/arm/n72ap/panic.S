@@ -2,6 +2,34 @@
 .arm
 .section .text.panic, "ax"
 
+@ Test both guard words without using a potentially damaged stack.
+.macro guard base, failed
+    ldr r1, =\base
+    ldm r1, {r2, r3}
+    ldr r1, =stack_fill
+    cmp r2, r1
+    cmpeq r3, r1
+    bne \failed
+.endm
+
+.global check_stacks
+check_stacks:
+    guard panic_guard, bad_panic_stack
+    mov r0, #10
+    guard svc_guard, stack_fault
+    mov r0, #11
+    guard irq_guard, stack_fault
+    bx lr
+
+stack_fault:
+    mov r5, #0
+    b blood_fault
+
+bad_panic_stack:
+    cpsid if
+    mov r0, #6
+    b finish
+
 @ Blood calls the trap with the site descriptor in r0. BL overwrote LR,
 @ so the preceding ARM instruction is the trap call, not a caller frame.
 .macro trap name, reason
@@ -76,11 +104,13 @@ capture:
     rev r2, r2
     str r1, [r6, #28]
     str r2, [r6, #32]
+    guard panic_guard, bad_panic_stack
     ldr r0, =framebuffer
     ldr r1, =frame_pixels
     mov r2, r6
     mov r3, #9
     bl paint_panic
+    guard panic_guard, bad_panic_stack
     mov r0, r7
     b finish
 

@@ -11,7 +11,27 @@ SECTIONS {
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
     .note.gnu.build-id : ALIGN(4) { build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
-    .rodata : { *(.rodata*) } > kernel
+    .rodata : {
+        *(.rodata*)
+        . = ALIGN(4);
+        /* memory_report copies the byte counts, then scans between the
+           private stack boundaries. RAM and low page follow n72ap.dts. */
+        memory_layout = .;
+        LONG(128M)
+        LONG(LENGTH(kernel))
+        LONG(LENGTH(display))
+        LONG(4K)
+        LONG(touch_image + 4 - _start)
+        LONG(bss_start - (touch_image + 4))
+        LONG(panic_guard - bss_start)
+        LONG(guard_bytes)
+        LONG(panic_guard)
+        LONG(panic_stack_top)
+        LONG(irq_stack_top)
+        LONG(stack_top)
+        LONG(stack_fill)
+        memory_words = ABSOLUTE((. - memory_layout) / 4);
+    } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
     .data : { *(.data*) } > kernel
     /* The private FIT replaces this final word with a length, then appends
@@ -29,11 +49,19 @@ SECTIONS {
         . += LENGTH(display);
         snapshot_words = ABSOLUTE((. - snapshot) / 4);
     } > kernel
+    stack_fill = 0xa5a5a5a5;
+    guard_bytes = 8;
     .stack (NOLOAD) : ALIGN(8) {
+        panic_guard = .;
+        . += guard_bytes;
         . += 4K;
         panic_stack_top = .;
+        irq_guard = .;
+        . += guard_bytes;
         . += 4K;
         irq_stack_top = .;
+        svc_guard = .;
+        . += guard_bytes;
         . += 16K;
         stack_top = .;
     } > kernel

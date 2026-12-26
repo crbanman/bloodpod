@@ -54,12 +54,16 @@ test "idle length failure retains raw bytes, data-ready samples and recovery" {
     assert(log[1] == 2 && log[46] == 3 && log[52] == 0xeb)
 }
 
-test "timer snapshot requires configuration and the exact request size" {
+test "timer and memory snapshots require configuration and the exact request size" {
     let log: [u32; 788] = [0; 788]
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425054c0, 0x140000, 7) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x380000, 7) == 0xffffffff)
     log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x380001, 7) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x300000, 7) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x380000, 7) == 0x30000)
     log[16] = 1
     log[17] = 0xffffffff
     log[18] = 42

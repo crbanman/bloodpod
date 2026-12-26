@@ -84,6 +84,32 @@ check_frame
 setup 0x00010900 0 0
 ack
 check_frame
+setup 0x425057c0 0x380000 56
+set $mem = (unsigned int*)$tx
+if $mem[0] != 128 * 1024 * 1024 || $mem[1] != 2 * 1024 * 1024 || $mem[2] != $end - $fb || $mem[3] != 4096
+    echo Wrong RAM, kernel or scanout size\n
+    quit 1
+end
+set $reserved = $mem[4] + $mem[5] + $mem[6] + 3 * $mem[7] + $mem[8] + $mem[10] + $mem[12]
+if $mem[4] != (unsigned int)&touch_image + 4 - (unsigned int)&_start || $reserved != (unsigned int)&stack_top - (unsigned int)&_start
+    echo Kernel accounting missed or double-counted a reservation\n
+    quit 1
+end
+if $mem[9] != 0 || $mem[11] != 0 || $mem[13] == 0 || $mem[13] >= $mem[12]
+    echo Wrong stack peaks after polling without interrupts\n
+    quit 1
+end
+ack
+check_frame
+# Touch the lowest usable IRQ word and leave the adjacent guard intact.
+set {unsigned int}((unsigned int)&irq_guard + $mem[7]) = 0
+setup 0x425057c0 0x380000 56
+if $mem[11] != 4096 || $mem[11] != $mem[10] || $mem[9] != 0
+    echo Exactly full IRQ stack misreported\n
+    quit 1
+end
+ack
+check_frame
 setup 0x425054c0 0x140000 20
 if *(unsigned int*)($tx + 4) != 2 || *(unsigned int*)($tx + 8) != 0
     echo Missing timer fallback status\n

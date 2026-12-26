@@ -89,6 +89,15 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0x30000
+    bne check_restart
+    ldr r0, =usb_tx
+    mov r1, #16
+    ldr r2, =memory_layout
+    ldr r3, =memory_words
+    bl memory_report
+    b transmit
+check_restart:
     cmp r0, #0x20000
     moveq r1, #2
     streq r1, [r5]

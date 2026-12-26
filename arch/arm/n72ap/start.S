@@ -48,6 +48,13 @@ check_sctlr:
     require_window 0x2c, 0           @ origin
     require_window 0x30, 0x014001e0  @ width << 16 | height
 
+    @ No calls or pushes before filling all three descending stacks.
+    ldr r0, =panic_guard
+    ldr r1, =stack_fill
+1:
+    str r1, [r0], #4
+    cmp r0, sp
+    blo 1b
     bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
@@ -77,6 +84,7 @@ draw:
     bne finish
     mcr p15, 0, r0, c7, c10, 4
 poll_timer:
+    bl check_stacks
     cmp r9, #0
     blne touch_poll
     bl usb_poll

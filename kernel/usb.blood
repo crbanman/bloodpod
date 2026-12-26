@@ -42,7 +42,7 @@ priv fn descriptor(mut tx: [u32], value: u32, language: u32) -> u32 {
 }
 
 // Two setup words: bmRequestType/bRequest/wValue and wIndex/wLength.
-// Return a single packet length, STALL, SET_ADDRESS or deferred restart.
+// Return a single packet length, STALL, SET_ADDRESS, restart or stack scan.
 @export("usb_setup")
 @overflow(wrap)
 pub fn usb_setup(
@@ -101,6 +101,7 @@ pub fn usb_setup(
     if op == 0x56c0 {
         return read_capture(shot, mut tx, value, index, size)
     }
+    if request == 0x425057c0 && params == 0x380000 { return 0x30000 }
     if op == 0x52c0 && size == 48 {
         let id = value | (index << 16)
         if log[1] - id >= log[2] { return stall }

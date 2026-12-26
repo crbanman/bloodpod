@@ -5,8 +5,7 @@ constraints in the architecture notes.
 
 ## Next
 
-1. **Memory diagnostics.** Account for reserved and available RAM, measure peak stack use and detect stack overruns.
-2. **Memory protection.** Build page tables, enable the MMU and verify kernel permissions and stack guard pages.
+1. **Memory protection.** Build page tables, enable the MMU and verify kernel permissions and stack guard pages.
 
 ## Handheld hardware
 

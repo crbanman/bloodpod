@@ -88,6 +88,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
+| `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py restart` | Request a watchdog restart into the picker |
 
@@ -100,6 +101,12 @@ For a root-only USB node, use `sudo python3 -I tools/bloodpod.py screenshot - > 
 to write the PNG as your user. The screen keeps updating during transfer.
 A new capture replaces the previous one, so run one at a time. Screenshots
 require a responsive kernel. Photograph a halted panic screen instead.
+
+`memory` reports bytes. Available space is inside the 2 MiB kernel window.
+SVC is the foreground stack. Peaks estimate the deepest word written since
+boot, including the diagnostic request itself. Untouched space in a stack
+frame can make the estimate low. The panic stack should read zero while
+USB is running.
 
 In `mode=idle`, expect about 1,000 waits per second on an untouched iPod.
 The two initial probe interrupts count toward `irqs` only. Both counters wrap

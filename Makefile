@@ -118,7 +118,7 @@ define check_frames
 endef
 
 smoke: fit
-	rm -f build/{contact,timeout,home,pressed,ready,assertion,bounds,undefined,abort}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
+	rm -f build/{contact,timeout,home,pressed,ready,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb
 	python3 tests/panic.py

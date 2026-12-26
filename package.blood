@@ -4,6 +4,6 @@ Package {
     src: "kernel"
     caps: []
     ffi: Ffi { symbols: ["paint", "paint_panic", "event_turn", "traced_touch", "spi_timeout", "usb_setup",
-        "timer_init", "timer_probe", "timer_irq", "timer_missed",
+        "timer_init", "timer_probe", "timer_irq", "timer_missed", "memory_report",
         "spi_action", "usb_init", "n72_read32", "n72_write32", "delay_us"] }
 }
