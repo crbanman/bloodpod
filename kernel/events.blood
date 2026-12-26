@@ -116,11 +116,17 @@ priv fn dispatch(
 @export("event_turn")
 pub fn event_turn(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
-    now: u32, mut remote: [u32],
+    now: u32, mut remote: [u32], mut light: [u32],
 ) -> u32 {
     provide { Board } {
         let bank9 = Board.read(GPIO + 0x124)
         let bank12 = Board.read(GPIO + 0x184)
-        dispatch(mut state, mut queue, mut touch, mut frame, mut remote, now, bank9, bank12)
+        let old = state[5]
+        let before = touch[8]
+        let action = dispatch(mut state, mut queue, mut touch, mut frame, mut remote, now, bank9, bank12)
+        let active = (old | state[5]) & 15 != 0 || (before | touch[8]) & CONTACT != 0
+        light_input(mut light, now, active, state[5] & LIGHT_ACTIONS)
+        state[5] &= ~LIGHT_ACTIONS
+        action
     }
 }

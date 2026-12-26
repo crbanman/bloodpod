@@ -187,7 +187,7 @@ and writes 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9
 at 0x3c800000. If execution continues, the CPU parks with status 4.
 This requires a running kernel and leaves the boot selection unchanged.
 
-## Battery monitoring
+## Battery and backlight
 
 [The PMU driver](../../kernel/pmu.blood) uses the D1759 on I²C0 at address
 0x73. [N72 U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/pmu.c)
@@ -198,8 +198,8 @@ samples. USB and System share the same completed sample.
 
 [Battery sampling](../../kernel/battery.blood) reads the
 [USB and charger flags](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/power/supply/apple-n72-pmu-power.c#L21-L39)
-separately. Only ADC control register 0x40 receives data, to start a channel
-4 conversion and stop it after success or failure. INT2 clears on read.
+separately. Write ADC control register 0x40 to start a channel 4 conversion
+and stop it after success or failure. INT2 clears on read.
 Keep unrelated bits in RAM and discard stale completion before starting.
 The 10-bit result gives millivolts. Interpolate the
 [N72 open-circuit curve](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L113-L131)
@@ -218,6 +218,16 @@ sampling, valid, bus failure, ADC timeout or invalid reading), power flags (USB 
 charging and charger timeout in bits 0–2), millivolts, estimated percent and
 attempt count. Failed samples clear voltage and percentage. For a bus failure
 the next two bytes of the result identify the I²C step and sampling phase.
+
+[Backlight control](../../kernel/backlight.blood) runs between ADC sequences.
+Read the level inherited from [U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/display.c#L574-L576)
+before changing it. Accept levels 1 through 245, following the [N72 driver](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/video/backlight/apple-n72-pmu-backlight.c).
+Write only the level (0x30), leaving the enable register (0x31) alone.
+Verify each write on the next available turn. A fault or mismatch delays
+the next read by two seconds. Request 0x66 returns four little-endian words
+for preferred level, last verified level, idle dim request and fault
+(0 for success, 1 for range, 2 for mismatch, 0x100 plus the I²C step for
+a bus error).
 
 ## Touch input
 
@@ -325,7 +335,7 @@ FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb
 The tests observe the watchdog write in RAM. The direct boot also injects
 a stalled SPI transfer and a synthetic touch through the FIFO registers.
 It checks the resulting error and contact frames. [Simulated PMU replies](../../tests/battery.gdb)
-check register selection, ADC control and the System reading. [Synthetic USB events](../../tests/usb.gdb)
+check ADC control, the System reading, idle dimming and touch wakeup. [Synthetic USB events](../../tests/usb.gdb)
 check the endpoint buffers, [interrupted transfers](../../tests/transfer.gdb),
 log access and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,

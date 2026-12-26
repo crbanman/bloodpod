@@ -80,7 +80,8 @@ pub fn paint(
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
-    if changed & (PROMPT | PANEL_KEYS) != 0 { restart_panel(mut frame, controls, changed) }
+    if changed & (PROMPT | PANEL_KEYS | SCREEN) != 0 { restart_panel(mut frame, controls, changed) }
+    if controls & (SYSTEM | PROMPT) == SYSTEM { brightness_panel(mut frame, controls, changed, log[LIGHT..]) }
     rect(mut frame, 222, 27, 14, 14, if phase == 0 { RULE } else { ACCENT })
     0
 }

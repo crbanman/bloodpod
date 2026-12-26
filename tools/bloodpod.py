@@ -152,6 +152,26 @@ def write_output(path, data):
         Path(path).write_bytes(data)
 
 
+def brightness(fd):
+    status(fd)
+    try:
+        packet = control(fd, 0x66, 0x4250, 0, 16)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support backlight diagnostics.")
+        raise
+    preferred, actual, dim, fault = struct.unpack("<4I", packet)
+    if preferred > 245 or actual > 245 or dim > 1:
+        sys.exit("Invalid BloodPod backlight report")
+    if fault:
+        sys.exit(f"Backlight unavailable (fault {fault:#x})")
+    if not preferred:
+        print("Backlight sampling")
+        return
+    mode = "idle" if dim else "active"
+    print(f"Backlight {mode}  preferred {preferred}  last verified {actual}")
+
+
 def battery(fd):
     status(fd)
     try:
@@ -408,6 +428,7 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
+    commands.add_parser("brightness", help="show preferred and verified backlight levels")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
     commands.add_parser("transfer", help="show RAM buffer and upload progress")
@@ -437,6 +458,8 @@ def main():
             print(drive(handle, options))
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
+        elif command == "brightness":
+            brightness(handle)
         elif command == "battery":
             battery(handle)
         elif command == "timer":

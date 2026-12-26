@@ -87,3 +87,24 @@ priv fn battery_status(mut frame: [u32], sample: [u32]) {
     }
     status_value(mut frame, 9, text, FOREGROUND)
 }
+
+priv fn brightness_panel(mut frame: [u32], view: u32, changed: u32, light: [u32]) {
+    let available = light[0] != 0 && light[3] == 0
+    let label = if available { b"BRIGHTNESS" } else { b"NO READING" }
+    for i in 0..10 {
+        let x = 82 + 16 * i
+        letter(mut frame, x + 3, CHOICE_Y + 6, label[i], QUIET, BACKGROUND)
+        let lit = available && light[0] > i.to_u32() * LIGHT_STEP
+        rect(mut frame, x, CHOICE_Y + 30, 12, 10, if lit { ACCENT } else { RULE })
+    }
+    if changed & (PROMPT | SCREEN | PRESS_LESS | PRESS_MORE) == 0 { return }
+    for key in [PRESS_LESS, PRESS_MORE] {
+        let x = if key == PRESS_LESS { 16u64 } else { 304 - BUTTON_HEIGHT }
+        let pressed = view & key != 0
+        let paper = if pressed { ACCENT } else { SURFACE }
+        let ink = if pressed { BACKGROUND } else { FOREGROUND }
+        rect(mut frame, x, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, paper)
+        rect(mut frame, x + 14, CHOICE_Y + 22, 20, 4, ink)
+        if key == PRESS_MORE { rect(mut frame, x + 22, CHOICE_Y + 14, 4, 20, ink) }
+    }
+}

@@ -88,6 +88,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
+| `python3 tools/bloodpod.py brightness` | Read preferred and last verified backlight levels and idle status |
 | `python3 tools/bloodpod.py battery` | Read voltage, estimated capacity, USB power, charger state and sample number |
 | `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
@@ -211,6 +212,12 @@ and touch status. `IRQ idle` means the kernel can wait for timer interrupts.
 `polling` indicates the fallback path. USB shows the host's last configuration
 since bus reset. It cannot tell whether the cable is still attached.
 Touch reports and bad replies correspond to `frames` and `errors` in the USB log.
+
+Tap **−** or **+** below Restart on System to change brightness. Each red
+segment represents 24 levels. The setting lasts until reboot. After 30 seconds
+without input, the backlight drops to the lowest step if it was brighter.
+A touch or button press restores the selected level and still performs its
+usual action. USB gestures count as input. Reading diagnostics does not.
 
 The battery row refreshes about every two seconds. Millivolts show the latest
 reading. The percentage averages up to four estimates with a correction for

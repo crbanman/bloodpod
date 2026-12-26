@@ -145,15 +145,22 @@ poll_usb:
     ldr r0, =battery_state
     ldr r1, =BATTERY_WORDS
     ldr r2, [r4]
-    bl battery_poll
+    push {r2, r3}              @ Timer F and alignment padding
+    ldr r2, =backlight_state
+    ldr r3, =LIGHT_WORDS
+    bl power_poll
+    add sp, sp, #8
     ldr r8, [r4]
     ldr r0, =event_state
     ldr r1, =STATE_WORDS
     ldr r2, =event_queue
     mov r3, #EVENT_WORDS
+    ldr r10, =backlight_state
+    ldr r11, =LIGHT_WORDS
+    push {r10-r12}             @ Backlight slice and alignment padding
     ldr r10, =remote_input
     ldr r11, =REMOTE_WORDS
-    push {r8, r10-r12}         @ Timer F, USB input slice, alignment padding
+    push {r8, r10, r11}        @ Timer F and USB input slice
     ldr r10, =framebuffer
     ldr r11, =frame_pixels
     push {r10, r11}
@@ -161,7 +168,7 @@ poll_usb:
     mov r11, #10
     push {r10, r11}
     bl event_turn
-    add sp, sp, #32
+    add sp, sp, #40
     mov r5, r0
     tst r5, #2
     bne restart

@@ -1,0 +1,54 @@
+test "only a completed System tap changes brightness within the lit range" {
+    let state = [0u32; 8]
+    let less = CONTACT | (40 << 16) | 440
+    let more = CONTACT | (280 << 16) | 440
+    let down = route_touch(mut state[..], SYSTEM, 0, less)
+    assert(down == SYSTEM | PRESS_LESS)
+    assert(route_touch(mut state[..], down, less, more) == SYSTEM)
+    assert(route_touch(mut state[..], SYSTEM, more, 0) == SYSTEM)
+    assert(route_touch(mut state[..], SYSTEM, 0, more) == SYSTEM | PRESS_MORE)
+    assert(route_touch(mut state[..], SYSTEM | PRESS_MORE, more, 0) == SYSTEM | MORE)
+    assert(navigation_target(CONSOLE, less & 0x01ff01ff) == 0)
+    assert(route_touch(mut state[..], SYSTEM | PROMPT, 0, less) == SYSTEM | PROMPT | DISMISS)
+    let s = [0u32; 8]
+    light_reply(mut s[..], 0, 96, 0)
+    for _ in 0..12 { light_input(mut s[..], 1, true, LESS) }
+    assert(s[0] == 24)
+    for _ in 0..12 { light_input(mut s[..], 2, true, MORE) }
+    assert(s[0] == 240)
+}
+
+test "a hold postpones dimming across wrap and wake during a write restores the preference" {
+    let s = [0u32; 8]
+    light_reply(mut s[..], 0, 96, 0xf0000000)
+    light_input(mut s[..], 0xffffffff, true, 0)
+    light_input(mut s[..], DIM_AFTER - 2, false, 0)
+    assert(light_request(s[..], DIM_AFTER - 2) == LIGHT_WAIT)
+    light_input(mut s[..], DIM_AFTER - 1, false, 0)
+    assert(light_request(s[..], DIM_AFTER) == 24)
+    light_reply(mut s[..], 24, 0, DIM_AFTER)
+    light_input(mut s[..], DIM_AFTER + 1, true, 0)
+    assert(light_request(s[..], DIM_AFTER + 1) == 0 && s[1] == 96)
+    light_reply(mut s[..], 0, 24, DIM_AFTER + 2)
+    assert(light_request(s[..], DIM_AFTER + 3) == 96)
+}
+
+test "bad boot levels and failed readback require a delayed fresh read" {
+    let s = [0u32; 8]
+    for bad in [0u32, 246, PMU_ERROR | 3] {
+        light_reply(mut s[..], 0, bad, 10)
+        light_input(mut s[..], 20, true, MORE)
+        assert(s[0] == 0 && s[3] != 0)
+        assert(light_request(s[..], 20) == LIGHT_WAIT)
+        assert(light_request(s[..], 2_000_010) == 0)
+    }
+    light_reply(mut s[..], 0, 96, 2_000_010)
+    light_input(mut s[..], 2_000_020, true, MORE)
+    light_reply(mut s[..], 120, 0, 2_000_030)
+    light_reply(mut s[..], 0, 96, 2_000_040)
+    assert(s[3] == 2 && s[1] == 96 && s[0] == 120)
+    assert(light_request(s[..], 2_000_050) == LIGHT_WAIT)
+    assert(light_request(s[..], 4_000_040) == 0)
+    light_reply(mut s[..], 0, 120, 4_000_040)
+    assert(s[3] == 0 && light_request(s[..], 4_000_050) == LIGHT_WAIT)
+}

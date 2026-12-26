@@ -7,7 +7,9 @@
 .equ REMOTE_WORDS, 5
 .global BATTERY_WORDS
 .equ BATTERY_WORDS, 16
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS
+.global LIGHT_WORDS
+.equ LIGHT_WORDS, 8
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -35,6 +37,9 @@ remote_input:
 .global battery_state
 battery_state:
     .space BATTERY_WORDS * 4
+.global backlight_state
+backlight_state:
+    .space LIGHT_WORDS * 4
 
 .section .text.usb, "ax"
 .global usb_poll

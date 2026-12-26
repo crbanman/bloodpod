@@ -78,7 +78,7 @@ priv fn panel_button(mut frame: [u32], button: u32, pressed: bool) {
 
 priv fn restart_panel(mut frame: [u32], view: u32, changed: u32) {
     let prompt = view & PROMPT != 0
-    if changed & PROMPT != 0 {
+    if changed & (PROMPT | SCREEN) != 0 {
         rect(mut frame, 16, 340, 288, 140, BACKGROUND)
         if prompt {
             line(mut frame, 17, b"        RESTART?        ", FOREGROUND)
@@ -86,7 +86,7 @@ priv fn restart_panel(mut frame: [u32], view: u32, changed: u32) {
             let up = b"volume +"
             for i in 0..4 { letter(mut frame, 61 + i * 12, 390, home[i], QUIET, BACKGROUND) }
             for i in 0..8 { letter(mut frame, 189 + i * 12, 390, up[i], QUIET, BACKGROUND) }
-        } else {
+        } else if view & SYSTEM == 0 {
             line(mut frame, 20, b"     or press power     ", QUIET)
         }
     }

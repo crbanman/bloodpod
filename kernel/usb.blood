@@ -87,6 +87,10 @@ pub fn usb_setup(
         return 2
     }
     if op == 0x60c0 || op == 0x6340 || op == 0x64c0 { return TRANSFER }
+    if request == 0x425066c0 && params == 0x100000 {
+        for i in 0u32..4 { tx[i] = log[LIGHT + i] }
+        return 16
+    }
     if request == 0x425065c0 && params == 0x140000 {
         for i in 0u32..5 { tx[i] = log[BATTERY + i] }
         return 20

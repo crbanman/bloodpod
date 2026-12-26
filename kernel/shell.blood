@@ -3,7 +3,13 @@
 priv const PRESS_CONSOLE: u32 = 0x10
 priv const PRESS_SYSTEM: u32 = 0x20
 priv const PRESS_HOME: u32 = 0x40
-priv const TARGETS: u32 = PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME
+priv const PRESS_LESS: u32 = 0x4000
+priv const PRESS_MORE: u32 = 0x8000
+priv const TARGETS: u32 = PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME | PRESS_LESS | PRESS_MORE
+// One-shot actions consumed by event_turn before painting.
+priv const LESS: u32 = 0x10000
+priv const MORE: u32 = 0x20000
+priv const LIGHT_ACTIONS: u32 = LESS | MORE
 priv const CONSOLE: u32 = 0x100
 priv const SYSTEM: u32 = 0x200
 priv const SCREEN: u32 = CONSOLE | SYSTEM
@@ -23,6 +29,10 @@ priv const TILE_HEIGHT: u64 = 56
 priv fn navigation_target(screen: u32, position: u32) -> u32 {
     let x = (position >> 16).to_u64()
     let y = (position & 511).to_u64()
+    if screen == SYSTEM && y >= CHOICE_Y && y < CHOICE_Y + BUTTON_HEIGHT {
+        if x >= 16 && x < 16 + BUTTON_HEIGHT { return PRESS_LESS }
+        if x >= 304 - BUTTON_HEIGHT && x < 304 { return PRESS_MORE }
+    }
     if screen != 0 {
         if x >= 242 && x < 308 && y >= 13 && y < 55 { return PRESS_HOME }
     } else if x >= 16 && x < 304 {
@@ -45,6 +55,8 @@ priv fn foreground(view: u32, input: Input) -> u32 {
         if input.value == VOLUME_UP { return SYSTEM }
     }
     if input.kind == LIFT {
+        if pressed == PRESS_LESS { return screen | LESS }
+        if pressed == PRESS_MORE { return screen | MORE }
         if pressed == PRESS_HOME { return 0 }
         if pressed == PRESS_CONSOLE { return CONSOLE }
         if pressed == PRESS_SYSTEM { return SYSTEM }
