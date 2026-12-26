@@ -112,6 +112,11 @@ write_control:
     mov r7, #0
     mvn r10, #0          @ No previous frame
 draw:
+    ldr r0, =diagnostics
+    ldr r1, =DIAG_WORDS
+    ldr r2, =uptime_seconds
+    ldr r2, [r2]
+    push {r0-r3}         @ Read-only diagnostics, uptime and alignment padding
     mov r2, r6
     mov r3, r7
     ldr r0, =touch_state
@@ -121,7 +126,7 @@ draw:
     ldr r1, =frame_pixels
     push {r8, r10}       @ Timer F sample and previous display word
     bl paint
-    add sp, sp, #16
+    add sp, sp, #32
     cmp r0, #0
     bne finish
     mcr p15, 0, r0, c7, c10, 4

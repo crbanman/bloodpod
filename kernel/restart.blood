@@ -22,7 +22,7 @@ priv fn panel_target(prompt: bool, position: u32) -> u32 {
 // System controls get first refusal. The foreground never receives a
 // confirmation gesture or the release of a captured key.
 priv fn route(view: u32, input: Input) -> u32 {
-    let base = view & (CONSOLE | PROMPT)
+    let base = view & (SCREEN | PROMPT)
     let prompt = base & PROMPT != 0
     let armed = view & PANEL_KEYS
     if input.kind == CANCEL { return base }
@@ -41,7 +41,7 @@ priv fn route(view: u32, input: Input) -> u32 {
         if input.kind == MOVE && panel_target(prompt, input.value) == armed { return view }
         if input.kind == LIFT || input.kind == KEY_UP {
             if armed == RESTART { return base | PROMPT }
-            if armed == DISMISS { return base & CONSOLE }
+            if armed == DISMISS { return base & SCREEN }
             if armed == CONFIRM { return REBOOT }
         }
         return base

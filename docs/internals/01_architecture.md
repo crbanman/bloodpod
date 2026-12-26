@@ -43,11 +43,13 @@ length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot
 at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
 indicators change. The kernel leaves that counter and the display registers alone.
 
-The stack arguments to `paint` are the Timer F sample, previous display word
-and touch state slice. The [shell](../../kernel/shell.blood) keeps debounced
-keys in bits 0–3, the screen and its highlight in bits 8–9 and the restart
-prompt and pressed controls in bits 10–13. The first draw uses 0xffffffff
-for the previous word.
+The stack arguments to `paint` are the Timer F sample, previous display word,
+read-only touch and diagnostics slices and uptime in seconds. The
+[shell](../../kernel/shell.blood) keeps debounced keys in bits 0–3, the pressed
+navigation target in bits 4–6, the foreground screen in bits 8–9 and the
+restart prompt and its controls in bits 10–13. The first draw uses 0xffffffff
+for the previous word. [System](../../kernel/system.blood) samples the same
+counters as USB diagnostics at paint time with IRQs masked.
 Screen changes preserve the wordmark and restart panel and use the last
 dispatched touch value so the console can open without a new touch report.
 The panel reads from the same buffer throughout, so subsequent draws replace
@@ -125,8 +127,8 @@ The [input router](../../kernel/input.blood) translates samples into button
 presses and releases, touch down, move, lift and cancellation. A button
 change takes priority over a simultaneous touch. The system reserves Home,
 Power and the [restart prompt](../../kernel/restart.blood). The foreground
-screen receives the remaining events. A press that switches screens consumes
-its release. Console can still show the physical state of reserved controls.
+screen receives the remaining events. Navigation takes effect on release
+so Console can show held buttons. Moving outside the original row cancels a tap.
 
 ## Fatal faults
 

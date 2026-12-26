@@ -143,11 +143,17 @@ or another bad reply.
 
 ## Expected display
 
-The square beside BLOODPOD toggles every 0.52 seconds on both screens.
-Tap **Console** to open diagnostics and **Home** at the top right to return.
-Lift inside the target to activate it. Dragging out cancels the tap.
-With or without touch, Volume Down opens diagnostics and a short press of
-the physical Home button returns home.
+The square beside BLOODPOD toggles every 0.52 seconds on every screen.
+Tap **System** or **Console** on Home. Lift inside the row to open it.
+Dragging out cancels the tap. Tap **Home** at the top right to return.
+Volume Up switches directly to System and Volume Down to Console on release.
+A short press of the physical Home button returns home.
+
+System shows uptime, timer mode, interrupt count, USB configuration and
+touch status. `IRQ idle` means the kernel can wait for timer interrupts.
+`polling` indicates the fallback path. USB shows the host's last configuration
+since bus reset. It cannot tell whether the cable is still attached.
+Touch reports and bad replies correspond to `frames` and `errors` in the USB log.
 
 In the console, TIMER F shows the raw
 hexadecimal microsecond counter sampled at redraw. BUTTONS shows the debounced
@@ -155,7 +161,7 @@ key mask in hex. Volume Up, Volume Down, Power and Home set bits 0 through 3
 respectively. Release all keys after the picker, then press each key separately
 and watch its label change from RELEASED to PRESSED.
 
-On either screen, tap **Restart**, then **Cancel** to stay on the current
+On any screen, tap **Restart**, then **Cancel** to stay on the current
 screen or the red **Restart** button to return to the picker. Without touch,
 press and release Power to open the prompt. Press and release Home to cancel
 or Volume Up to confirm. A hung kernel still requires a hardware restart.

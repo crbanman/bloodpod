@@ -52,7 +52,7 @@ if *(unsigned int*)$gpio != 0xa0500 || *(unsigned int*)0x3c500058 != 0xffffffef 
 end
 set {unsigned int}$timer = $reset_start + 50000
 check_frame
-open_console
+open_console 0x12
 if *(unsigned int*)$s != 1 || *(unsigned int*)$timer - $reset_start != 200000 || $r5 != 9
     echo Expected a paint and touch resume at the reset deadline\n
     quit 1
@@ -129,12 +129,12 @@ end
 lift
 check_frame
 set {unsigned int}($s + 4) = 0x81100020
-expect_view 0x300
+expect_view 0x140
 lift
 expect_view 0
 dump binary memory home.xrgb $fb $end
 set {unsigned int}($s + 4) = 0x80a0011c
-expect_view 0x200
+expect_view 0x10
 dump binary memory pressed.xrgb $fb $end
 lift
 expect_view 0x100
@@ -154,3 +154,18 @@ if *(unsigned int*)$wdt != 0
     echo Cancel wrote the watchdog\n
     quit 1
 end
+
+# Open System by touch and sample the live clock after a delayed turn.
+set {unsigned int}($s + 4) = 0x81100020
+expect_view 0x140
+lift
+expect_view 0
+set {unsigned int}($s + 4) = 0x80a000e4
+expect_view 0x20
+lift
+expect_view 0x200
+set {unsigned int}$timer = $reset_start + 1200000
+expect_view 0x200
+dump binary memory system.xrgb $fb $end
+# Volume Down switches directly back to Console.
+open_console 0x202

@@ -68,7 +68,7 @@ if $pc != (unsigned int)&paint || ($cpsr & 0xe0) != 0xc0
     echo Expected ARM state with IRQ and FIQ masked\n
     quit 1
 end
-if $sp + 16 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
+if $sp + 32 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
     echo Stack or BSS initialization failed\n
     quit 1
 end
@@ -78,6 +78,10 @@ if *(unsigned int*)($sp + 4) != 0xffffffff || *(unsigned int*)$sp != 0xfff80000
 end
 if *(unsigned int*)($sp + 8) != (unsigned int)&touch_state || *(unsigned int*)($sp + 12) != 10
     echo Missing touch state for screen changes\n
+    quit 1
+end
+if *(unsigned int*)($sp + 16) != (unsigned int)&diagnostics || *(unsigned int*)($sp + 20) != (unsigned int)&DIAG_WORDS || *(unsigned int*)($sp + 24) != 0
+    echo Missing diagnostics or nonzero initial uptime\n
     quit 1
 end
 if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0 || $r3 != 0
@@ -134,20 +138,20 @@ define open_console
     set {unsigned int}$bank12 = 0
     check_frame
     set {unsigned int}$timer = *(unsigned int*)$timer + 50000
-    expect_view 0x102
+    expect_view $arg0
     set {unsigned int}$bank12 = 1
     check_frame
     set {unsigned int}$timer = *(unsigned int*)$timer + 50000
     expect_view 0x100
 end
-open_console
+open_console 0x12
 set {unsigned int}$timer = 0x80000
 
 # Power + Volume Up must no longer start a reset, even after two seconds.
 define check_controls
     set {unsigned int}$timer = 0x80000 + $arg0
     continue
-    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp + 16 != (unsigned int)&stack_top
+    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp + 32 != (unsigned int)&stack_top
         echo Unexpected button indicators or stack pointer\n
         quit 1
     end

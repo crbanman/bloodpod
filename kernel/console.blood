@@ -120,3 +120,20 @@ priv fn stamp(mut frame: [u32], row: u64, cells: [u8; 24], count: u64) {
         letter(mut frame, 16 + 12 * i, top, cells[i], BACKGROUND, ACCENT)
     }
 }
+
+priv fn uptime(mut frame: [u32], row: u64, seconds: u32) {
+    let digits = b"0123456789"
+    let groups = [seconds % 60, seconds / 60 % 60, seconds / 3600]
+    for i in 0..3 {
+        let col = 23 - 3 * i
+        put_char(mut frame, col, row, digits[groups[i] % 10], FOREGROUND)
+        put_char(mut frame, col - 1, row, digits[groups[i] / 10 % 10], FOREGROUND)
+        if i < 2 { put_char(mut frame, col - 2, row, ':', QUIET) }
+    }
+    let extra = seconds / 360000
+    for i in 0..5 {
+        let ch = if extra == 0 { ' ' } else { digits[extra % 10] }
+        put_char(mut frame, 15 - i, row, ch, FOREGROUND)
+        extra /= 10
+    }
+}

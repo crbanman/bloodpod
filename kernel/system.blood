@@ -1,0 +1,50 @@
+// The foreground samples the same counters as USB diagnostics while IRQs
+// are masked. No extra polling or stack scans are needed for this screen.
+priv fn system_layout(mut frame: [u32]) {
+    stamp(mut frame, 3, b"SYSTEM                  ", 6)
+    line(mut frame, 3, b"                   N72AP", QUIET)
+    line(mut frame, 5, b"uptime                  ", QUIET)
+    line(mut frame, 7, b"timer                   ", QUIET)
+    line(mut frame, 8, b"interrupts              ", QUIET)
+    line(mut frame, 10, b"USB                     ", QUIET)
+    line(mut frame, 12, b"touch                   ", QUIET)
+    line(mut frame, 13, b"reports                 ", QUIET)
+    line(mut frame, 14, b"bad replies             ", QUIET)
+}
+
+priv fn status_value(mut frame: [u32], row: u64, text: [u8; 12], ink: u32) {
+    for i in 0..12 { put_char(mut frame, 12 + i, row, text[i], ink) }
+}
+
+priv fn counter(mut frame: [u32], row: u64, value: u32) {
+    let digits = b"0123456789"
+    let remaining = value
+    for i in 0..10 {
+        let ch = if remaining != 0 || i == 0 { digits[remaining % 10] } else { ' ' }
+        put_char(mut frame, 23 - i, row, ch, FOREGROUND)
+        remaining /= 10
+    }
+}
+
+priv fn system_status(mut frame: [u32], touch: [u32], log: [u32], seconds: u32) {
+    uptime(mut frame, 5, seconds)
+    if log[16] == 1 {
+        status_value(mut frame, 7, b"    IRQ idle", FOREGROUND)
+    } else {
+        status_value(mut frame, 7, b"     polling", ACCENT)
+    }
+    counter(mut frame, 8, log[17])
+    let usb = if log[0] == 1 { b"  configured" } else { b"unconfigured" }
+    status_value(mut frame, 10, usb, FOREGROUND)
+    if touch[0] == 0 {
+        status_value(mut frame, 12, b"         off", QUIET)
+    } else if touch[1] == 1 {
+        status_value(mut frame, 12, b"    starting", QUIET)
+    } else if touch[1] == 0 || touch[1] & 0x80000000 != 0 {
+        status_value(mut frame, 12, b"       ready", FOREGROUND)
+    } else {
+        status_value(mut frame, 12, b"       error", ACCENT)
+    }
+    counter(mut frame, 13, log[4])
+    counter(mut frame, 14, log[3])
+}

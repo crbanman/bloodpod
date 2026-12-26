@@ -1,34 +1,56 @@
-// Low four bits are diagnostic key state. The rest belong to the shell.
+// Low four bits are diagnostic key state. A pressed target is distinct
+// from the current screen so sliding between rows cannot switch targets.
+priv const PRESS_CONSOLE: u32 = 0x10
+priv const PRESS_SYSTEM: u32 = 0x20
+priv const PRESS_HOME: u32 = 0x40
+priv const TARGETS: u32 = PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME
 priv const CONSOLE: u32 = 0x100
-priv const HIGHLIGHT: u32 = 0x200
+priv const SYSTEM: u32 = 0x200
+priv const SCREEN: u32 = CONSOLE | SYSTEM
 priv const PROMPT: u32 = 0x400
 priv const RESTART: u32 = 0x800
 priv const DISMISS: u32 = 0x1000
 priv const CONFIRM: u32 = 0x2000
 priv const PANEL_KEYS: u32 = RESTART | DISMISS | CONFIRM
-priv const VIEW_MASK: u32 = CONSOLE | HIGHLIGHT | PROMPT | PANEL_KEYS
+priv const VIEW_MASK: u32 = SCREEN | TARGETS | PROMPT | PANEL_KEYS
 priv const REBOOT: u32 = 0x80000000
 
-// Keep the hit area identical to the painted row. The drop is artwork.
-priv const TILE_X: u64 = 16
-priv const TILE_Y: u64 = 252
-priv const TILE_WIDTH: u64 = 288
-priv const TILE_HEIGHT: u64 = 68
+// Keep the hit areas identical to the painted rows. The drop is artwork.
+priv const SYSTEM_Y: u64 = 200
+priv const CONSOLE_Y: u64 = 264
+priv const TILE_HEIGHT: u64 = 56
+
+priv fn navigation_target(screen: u32, position: u32) -> u32 {
+    let x = (position >> 16).to_u64()
+    let y = (position & 511).to_u64()
+    if screen != 0 {
+        if x >= 242 && x < 308 && y >= 13 && y < 55 { return PRESS_HOME }
+    } else if x >= 16 && x < 304 {
+        if y >= SYSTEM_Y && y < SYSTEM_Y + TILE_HEIGHT { return PRESS_SYSTEM }
+        if y >= CONSOLE_Y && y < CONSOLE_Y + TILE_HEIGHT { return PRESS_CONSOLE }
+    }
+    0
+}
 
 priv fn foreground(view: u32, input: Input) -> u32 {
-    let screen = view & CONSOLE
-    let pressed = view & HIGHLIGHT != 0
-    if input.kind == KEY_DOWN && input.value == VOLUME_DOWN { return CONSOLE }
-    if input.kind == LIFT && pressed { return screen ^ CONSOLE }
-    if input.kind == DOWN || (input.kind == MOVE && pressed) {
-        let x = (input.value >> 16).to_u64()
-        let y = (input.value & 511).to_u64()
-        if screen == CONSOLE {
-            if x >= 242 && x < 308 && y >= 13 && y < 55 { return screen | HIGHLIGHT }
-        } else if x >= TILE_X && x < TILE_X + TILE_WIDTH && y >= TILE_Y && y < TILE_Y + TILE_HEIGHT {
-            return screen | HIGHLIGHT
-        }
+    let screen = view & SCREEN
+    let pressed = view & TARGETS
+    // Switch on release so Console can still show each button held down.
+    if input.kind == KEY_DOWN && screen == 0 {
+        if input.value == VOLUME_DOWN { return PRESS_CONSOLE }
+        if input.value == VOLUME_UP { return PRESS_SYSTEM }
     }
+    if input.kind == KEY_UP {
+        if input.value == VOLUME_DOWN { return CONSOLE }
+        if input.value == VOLUME_UP { return SYSTEM }
+    }
+    if input.kind == LIFT {
+        if pressed == PRESS_HOME { return 0 }
+        if pressed == PRESS_CONSOLE { return CONSOLE }
+        if pressed == PRESS_SYSTEM { return SYSTEM }
+    }
+    if input.kind == DOWN { return screen | navigation_target(screen, input.value) }
+    if input.kind == MOVE && pressed == navigation_target(screen, input.value) { return view }
     screen
 }
 
@@ -37,43 +59,53 @@ priv fn home_layout(mut frame: [u32]) {
     for i in 0..5 {
         letter(mut frame, 244 + 12 * i, 27, board[i], FOREGROUND, BACKGROUND)
     }
-    stamp(mut frame, 3, b"HOME                    ", 4)
-    line(mut frame, 3, b"         tap or volume -", QUIET)
-
     // The terminal prompt is cut out of a larger version of the wordmark drop.
-    for row in 0..11 {
+    for row in 0..9 {
         for col in 0..24 {
-            rect(mut frame, 21 + 12 * col, 111 + 12 * row, 2, 2, RULE)
+            rect(mut frame, 21 + 12 * col, 84 + 12 * row, 2, 2, RULE)
         }
     }
-    drop_mark(mut frame, 160, 110, 8)
+    drop_mark(mut frame, 160, 84, 6)
     for i in 0..5 {
-        rect(mut frame, 136 + 4 * i, 170 + 4 * i, 8, 4, BACKGROUND)
-        rect(mut frame, 136 + 4 * i, 202 - 4 * i, 8, 4, BACKGROUND)
+        rect(mut frame, 142 + 3 * i, 129 + 3 * i, 6, 3, BACKGROUND)
+        rect(mut frame, 142 + 3 * i, 153 - 3 * i, 6, 3, BACKGROUND)
     }
-    rect(mut frame, 164, 198, 22, 8, BACKGROUND)
+    rect(mut frame, 163, 150, 17, 6, BACKGROUND)
 }
 
-priv fn target(mut frame: [u32], controls: u32) {
-    let pressed = controls & HIGHLIGHT != 0
+priv fn launcher_row(mut frame: [u32], system: bool, pressed: bool) {
+    let top = if system { SYSTEM_Y } else { CONSOLE_Y }
     let paper = if pressed { ACCENT } else { SURFACE }
     let highlight = if pressed { BACKGROUND } else { ACCENT }
-    if controls & CONSOLE != 0 {
-        rect(mut frame, 242, 13, 66, 42, paper)
-        let name = b"HOME"
-        for i in 0..4 { letter(mut frame, 252 + i * 12, 27, name[i], highlight, paper) }
-        return
-    }
     let ink = if pressed { BACKGROUND } else { FOREGROUND }
     let sub = if pressed { BACKGROUND } else { QUIET }
-    rect(mut frame, TILE_X, TILE_Y, TILE_WIDTH, TILE_HEIGHT, paper)
-    rect(mut frame, TILE_X, TILE_Y, 4, TILE_HEIGHT, ACCENT)
-    let name = b"CONSOLE"
-    let detail = b"System diagnostics"
-    for i in 0..7 { letter(mut frame, 34 + i * 12, 266, name[i], ink, paper) }
-    for i in 0..18 { letter(mut frame, 34 + i * 12, 292, detail[i], sub, paper) }
+    rect(mut frame, 16, top, 288, TILE_HEIGHT, paper)
+    rect(mut frame, 16, top, 4, TILE_HEIGHT, highlight)
+    let name = if system { b"SYSTEM " } else { b"CONSOLE" }
+    let shortcut = if system { b"volume +" } else { b"volume -" }
+    for i in 0..7 { letter(mut frame, 34 + i * 12, top + 21, name[i], ink, paper) }
+    for i in 0..8 { letter(mut frame, 162 + i * 12, top + 21, shortcut[i], sub, paper) }
     for i in 0..4 {
-        rect(mut frame, 276 + 3 * i, 275 + 3 * i, 6, 3, highlight)
-        rect(mut frame, 276 + 3 * i, 293 - 3 * i, 6, 3, highlight)
+        rect(mut frame, 276 + 3 * i, top + 17 + 3 * i, 6, 3, highlight)
+        rect(mut frame, 276 + 3 * i, top + 35 - 3 * i, 6, 3, highlight)
+    }
+}
+
+priv fn navigation(mut frame: [u32], view: u32, changed: u32) {
+    if view & SCREEN != 0 {
+        if changed & (SCREEN | PRESS_HOME) == 0 { return }
+        let pressed = view & PRESS_HOME != 0
+        let paper = if pressed { ACCENT } else { SURFACE }
+        let ink = if pressed { BACKGROUND } else { ACCENT }
+        rect(mut frame, 242, 13, 66, 42, paper)
+        let name = b"HOME"
+        for i in 0..4 { letter(mut frame, 252 + i * 12, 27, name[i], ink, paper) }
+    } else {
+        if changed & (SCREEN | PRESS_SYSTEM) != 0 {
+            launcher_row(mut frame, true, view & PRESS_SYSTEM != 0)
+        }
+        if changed & (SCREEN | PRESS_CONSOLE) != 0 {
+            launcher_row(mut frame, false, view & PRESS_CONSOLE != 0)
+        }
     }
 }

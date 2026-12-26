@@ -38,10 +38,7 @@ priv fn route_buttons(mut state: [u32], view: u32, old: u32, keys: u32, now: u32
         state[7] = HOME_ARMED
         return view
     }
-    let next = route(view, Input { kind: KEY_DOWN, value: keys })
-    // A shortcut that opens another screen owns its release, too.
-    if (next ^ view) & CONSOLE != 0 { state[7] = CAPTURED }
-    next
+    route(view, Input { kind: KEY_DOWN, value: keys })
 }
 
 priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u32 {

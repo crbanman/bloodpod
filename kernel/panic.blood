@@ -18,23 +18,6 @@ priv fn panic_reason(reason: u32) -> [u8; 24] {
     }
 }
 
-priv fn panic_time(mut frame: [u32], seconds: u32) {
-    let digits = b"0123456789"
-    let groups = [seconds % 60, seconds / 60 % 60, seconds / 3600]
-    for i in 0..3 {
-        let col = 23 - 3 * i
-        put_char(mut frame, col, 15, digits[groups[i] % 10], FOREGROUND)
-        put_char(mut frame, col - 1, 15, digits[groups[i] / 10 % 10], FOREGROUND)
-        if i < 2 { put_char(mut frame, col - 2, 15, ':', QUIET) }
-    }
-    let extra = seconds / 360000
-    for i in 0..5 {
-        if extra == 0 { break }
-        put_char(mut frame, 15 - i, 15, digits[extra % 10], FOREGROUND)
-        extra /= 10
-    }
-}
-
 @export("paint_panic")
 pub fn paint_panic(mut frame: [u32], fault: [u32]) {
     if frame.len != 320 * 480 || fault.len != 9 { return }
@@ -58,7 +41,7 @@ pub fn paint_panic(mut frame: [u32], fault: [u32]) {
         hex_word(mut frame, 13, fault[5], FOREGROUND)
     }
     line(mut frame, 15, b"uptime                  ", QUIET)
-    panic_time(mut frame, fault[6])
+    uptime(mut frame, 15, fault[6])
     line(mut frame, 17, b"build                   ", QUIET)
     hex_at(mut frame, 8, 17, fault[7], FOREGROUND)
     hex_word(mut frame, 17, fault[8], FOREGROUND)

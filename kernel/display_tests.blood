@@ -1,6 +1,6 @@
 test "wrong size leaves the caller's buffer untouched" {
     let pixels: Vec<u32> = [42, 43]
-    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0, 0, 0xffffffff, []) == 1)
+    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0, 0, 0xffffffff, [], [], 0) == 1)
     assert(pixels[0] == 42)
     assert(pixels[1] == 43)
 }
@@ -8,8 +8,8 @@ test "wrong size leaves the caller's buffer untouched" {
 test "heartbeat toggles only its inset square for the same timer sample" {
     let dark = Vec.filled(320 * 480, 0u32)
     let light = Vec.filled(320 * 480, 0u32)
-    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff, []) == 0)
-    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, 0xffffffff, []) == 0)
+    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff, [], [], 0) == 0)
+    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, 0xffffffff, [], [], 0) == 0)
     for i in 0..dark.len() {
         let x = i % 320
         let y = i / 320
@@ -19,23 +19,47 @@ test "heartbeat toggles only its inset square for the same timer sample" {
 
 test "timer refresh leaves static screen contents untouched" {
     let pixels = Vec.filled(320 * 480, 0u32)
-    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff, []) == 0)
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff, [], [], 0) == 0)
     pixels[0] = 42
     pixels[24 * 320 + 46] = 43
-    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, 0, []) == 0)
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, 0, [], [], 0) == 0)
     assert(pixels[0] == 42)
     assert(pixels[24 * 320 + 46] == 43)
 }
 
-test "canceling restart restores both idle screens exactly" {
+test "canceling restart restores all idle screens exactly" {
     let idle = Vec.filled(320 * 480, 0u32)
     let live = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
-    for screen in [0u32, CONSOLE] {
+    let log = [0u32; 20]
+    for screen in [0u32, CONSOLE, SYSTEM] {
         let holding = screen | PROMPT | DISMISS | HOME
-        assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, 0xffffffff, touch[..]) == 0)
-        assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, holding, 0xabcdef00, 0xffffffff, touch[..]) == 0)
-        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, holding, touch[..]) == 0)
+        assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, 0xffffffff, touch[..], log[..], 0) == 0)
+        assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, holding, 0xabcdef00, 0xffffffff, touch[..], log[..], 0) == 0)
+        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, holding, touch[..], log[..], 0) == 0)
         assert(live == idle)
+    }
+}
+
+test "refreshing System and switching screens leaves no stale digits or labels" {
+    let live = Vec.filled(320 * 480, 0u32)
+    let expected = Vec.filled(320 * 480, 0u32)
+    let touch = [0u32; 10]
+    let log = [0xffffffffu32; 20]
+    touch[0] = 18
+    touch[1] = 1
+    assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, SYSTEM, 0, 0xffffffff, touch[..], log[..], 0xffffffff) == 0)
+    log[0] = 1
+    log[3] = 0
+    log[4] = 123
+    log[16] = 1
+    log[17] = 42
+    touch[1] = 0
+    let previous = SYSTEM
+    for screen in [SYSTEM, CONSOLE, SYSTEM, 0u32] {
+        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0, previous, touch[..], log[..], 60) == 0)
+        assert(paint(mut expected.items.slice_mut(0, 320 * 480), 0, screen, 0, 0xffffffff, touch[..], log[..], 60) == 0)
+        assert(live == expected)
+        previous = screen
     }
 }

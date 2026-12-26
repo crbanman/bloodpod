@@ -51,27 +51,32 @@ priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
 /// Subsequent calls replace live cells in place, without a blank intermediate frame.
 @export("paint")
 pub fn paint(
-    mut frame: [u32], phase: u32, controls: u32, timer: u32, previous: u32, touch: [u32],
+    mut frame: [u32], phase: u32, controls: u32, timer: u32, previous: u32,
+    touch: [u32], log: [u32], seconds: u32,
 ) -> u32 {
     if frame.len != 320 * 480 { return 1 }
     let changed = controls ^ previous
     if previous == 0xffffffff {
         layout(mut frame)
         changed = 0xffffffff
-    } else if changed & CONSOLE != 0 {
+    } else if changed & SCREEN != 0 {
         rect(mut frame, 242, 13, 66, 42, BACKGROUND)
         rect(mut frame, 12, 66, 296, 272, BACKGROUND)
     }
-    if changed & CONSOLE != 0 {
-        if controls & CONSOLE != 0 {
+    if changed & SCREEN != 0 {
+        if controls & SYSTEM != 0 {
+            system_layout(mut frame)
+        } else if controls & CONSOLE != 0 {
             console_layout(mut frame, touch)
         } else {
             home_layout(mut frame)
         }
         changed |= 15
     }
-    if changed & (CONSOLE | HIGHLIGHT) != 0 { target(mut frame, controls) }
-    if controls & CONSOLE != 0 {
+    navigation(mut frame, controls, changed)
+    if controls & SYSTEM != 0 {
+        system_status(mut frame, touch, log, seconds)
+    } else if controls & CONSOLE != 0 {
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
