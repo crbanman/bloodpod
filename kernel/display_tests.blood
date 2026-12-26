@@ -38,10 +38,10 @@ test "canceling restart restores all idle screens exactly" {
     let live = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
     let log = empty_log()
-    for screen in [0u32, CONSOLE, SYSTEM] {
+    for screen in [0u32, CONSOLE, SYSTEM, SOUND_READY, SOUND_BUSY, SOUND_RETRY] {
         live_page[0] = 0
         idle_page[0] = 0
-        let holding = screen | PROMPT | DISMISS | HOME
+        let holding = (screen & SCREEN) | PROMPT | DISMISS | HOME
         assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, mut idle_page[..], touch[..], log[..], 0) == 2)
         assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, holding, 0xabcdef00, mut live_page[..], touch[..], log[..], 0) == 2)
         assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, mut live_page[..], touch[..], log[..], 0) == 0)

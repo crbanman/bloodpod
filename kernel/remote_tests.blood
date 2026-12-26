@@ -30,23 +30,24 @@ test "USB drags use normal hit testing and a real finger takes priority" {
     let touch = [0u32; 10]
     let remote = [0u32; 5]
     let light = [0u32; 10]
+    let audio = [0u32; 18]
     let system = 0x80a000e4u32
     let console = 0x80a0011cu32
     for sample in [system, console, system, RELEASE] {
         remote[0] = sample
-        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 1, 4, 1)
+        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1, 4, 1)
         assert(touch[1] == 0)
     }
     assert(state[5] == 0 && touch[8] == 0)
     remote[0] = system
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 2, 4, 1)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2, 4, 1)
     assert(state[5] == PRESS_SYSTEM)
     touch[1] = console
     remote[0] = RELEASE
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 3, 4, 1)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 3, 4, 1)
     assert(remote[3] == INTERRUPTED && state[5] == PRESS_CONSOLE)
     touch[1] = 0
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 60003, 4, 1)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 60003, 4, 1)
     assert(state[5] == CONSOLE)
 }
 
@@ -57,18 +58,19 @@ test "an expired USB hold cancels across timer wrap and cannot confirm a restart
     let touch = [0u32; 10]
     let remote = [0u32; 5]
     let light = [0u32; 10]
+    let audio = [0u32; 18]
     remote[0] = POWER
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 0xffffffff, 4, 1)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0xffffffff, 4, 1)
     assert(state[5] == POWER | RESTART)
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 1999999, 4, 1)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1999999, 4, 1)
     assert(remote[3] == INTERRUPTED && state[5] == 0)
     state[5] = PROMPT
     for sample in [VOLUME_UP, 0x80e001b8u32] {
         remote[0] = sample
-        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 2000000, 4, 1)
+        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2000000, 4, 1)
         assert(state[5] & CONFIRM != 0)
         remote[0] = RELEASE
-        assert(dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 2010000, 4, 1) == 1)
+        assert(dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2010000, 4, 1) == 1)
         assert(remote[3] == RESTART_BLOCKED && state[5] == PROMPT)
     }
 }

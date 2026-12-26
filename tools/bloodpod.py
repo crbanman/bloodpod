@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import errno
 import fcntl
+import math
 from pathlib import Path
 import struct
 import sys
@@ -150,6 +151,93 @@ def write_output(path, data):
         sys.stdout.buffer.write(data)
     else:
         Path(path).write_bytes(data)
+
+
+class AudioSample(NamedTuple):
+    phase: int
+    result: int
+    upload: int
+    speaker: int
+    chip: int
+    frames: int
+    elapsed: int
+    detail: int
+
+
+def audio_sample(fd):
+    try:
+        packet = control(fd, 0x6b, 0x4250, 0, 32)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support speaker playback.")
+        raise
+    sample = AudioSample(*struct.unpack("<8I", packet))
+    if (sample.phase > 15 or sample.result > 13 or sample.speaker > 1
+            or sample.frames > 65536 or sample.upload > 65535 or sample.chip > 255):
+        sys.exit("Invalid BloodPod audio report")
+    return sample
+
+
+def test_pcm(silent):
+    # One 375 Hz sine, 2.7 s including 0.5 s raised-cosine fades.
+    frames = 19200 if silent else 64800
+    pcm = bytearray(frames * 4)
+    if not silent:
+        for i in range(frames):
+            edge = min(12000, i, frames - 1 - i)
+            gain = 0.5 - 0.5 * math.cos(math.pi * edge / 12000)
+            value = round(16384 * gain * math.sin(math.tau * i / 64))
+            struct.pack_into("<hh", pcm, i * 4, value, value)
+    return bytes(pcm)
+
+
+def audio(fd, options):
+    status(fd)
+    sample = audio_sample(fd)
+    playing = options.command == "play"
+    if playing:
+        if sample.phase:
+            sys.exit("Playback already active")
+        info = transfer_info(fd)
+        if options.path is not None:
+            with Path(options.path).open("rb") as source:
+                data = source.read(info.capacity + 1)
+        else:
+            data = test_pcm(options.silent)
+        if not data or len(data) % 8 or len(data) > info.capacity:
+            sys.exit("Expected 1 to 32,768 pairs of stereo PCM frames (8 bytes per pair)")
+        put(fd, info, data)
+        current = transfer_info(fd)
+        if current.length != len(data) or current.crc != zlib.crc32(data):
+            sys.exit("Published audio changed before playback")
+        control(fd, 0x6a, current.published, 0x534c if options.silent else 0x5441, 0)
+        if not options.silent:
+            sample = audio_sample(fd)
+            if sample.upload != current.published or not sample.speaker:
+                sys.exit("Audio request changed")
+            print("Ready on Home. Leave the headphone jack empty and tap PLAY SOUND on the iPod.")
+            return
+        deadline = time.monotonic() + 5
+        while True:
+            sample = audio_sample(fd)
+            if sample.upload != current.published or sample.speaker:
+                sys.exit("Audio request changed")
+            if not sample.phase:
+                break
+            if time.monotonic() >= deadline:
+                sys.exit(f"Playback still active in phase {sample.phase}")
+            time.sleep(0.025)
+    results = ("idle", "complete", "invalid PCM bank", "headphones detected", "clock gate failure",
+               "hardware busy", "unknown codec", "I2C error", "DMA error", "DMA timeout", "DMA still active",
+               "codec readback mismatch", "codec clock error", "audio pin readback mismatch")
+    mode = "speaker" if sample.speaker else "silent"
+    state = f"phase {sample.phase}" if sample.phase else results[sample.result]
+    if sample.speaker and sample.upload and not sample.result and not sample.phase:
+        state = "ready"
+    print(f"Audio {state}  {mode}  codec {sample.chip:02X}  {sample.frames} frames  "
+          f"DMA {sample.elapsed} us  detail {sample.detail:08X}")
+    if playing and sample.result != 1:
+        sys.exit("Playback failed")
 
 
 class DisplaySample(NamedTuple):
@@ -536,6 +624,12 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
+    commands.add_parser("audio", help="read speaker and DMA status")
+    play = commands.add_parser("play", help="load a RAM clip for the Play Sound button on Home")
+    source = play.add_mutually_exclusive_group(required=True)
+    source.add_argument("--silent", action="store_true", help="test DMA with the speaker disabled")
+    source.add_argument("--tone", action="store_true", help="load one faded 375 Hz test tone")
+    source.add_argument("path", nargs="?", help="24 kHz stereo signed 16-bit little-endian raw PCM")
     render = commands.add_parser("display", help="show paint timings and buffer switches")
     render.add_argument("--seconds", type=bounded(1, 60), help="measure live paints and flips per second")
     render.add_argument("--bench", action="store_true", help="time fills and copies in screenshot RAM")
@@ -571,6 +665,8 @@ def main():
             print(drive(handle, options))
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
+        elif command in ("play", "audio"):
+            audio(handle, options)
         elif command == "display":
             display(handle, options.seconds, options.bench)
         elif command == "idle":

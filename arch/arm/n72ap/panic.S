@@ -85,6 +85,8 @@ capture:
     cmp r7, #0
     bne halt
     stmia r6, {r0-r5}
+    bl silence_audio
+    ldr r0, [r6]
     cmp r0, #3
     movls r7, #2
     movhi r7, #5

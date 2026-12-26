@@ -3,9 +3,15 @@
 priv const PRESS_CONSOLE: u32 = 0x10
 priv const PRESS_SYSTEM: u32 = 0x20
 priv const PRESS_HOME: u32 = 0x40
+priv const PRESS_PLAY: u32 = 0x80
+priv const SOUND_READY: u32 = 0x40000
+priv const SOUND_BUSY: u32 = 0x80000
+priv const SOUND_RETRY: u32 = 0x100000
+priv const SOUND_MASK: u32 = SOUND_READY | SOUND_BUSY | SOUND_RETRY
+priv const PLAY: u32 = 0x200000
 priv const PRESS_LESS: u32 = 0x4000
 priv const PRESS_MORE: u32 = 0x8000
-priv const TARGETS: u32 = PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME | PRESS_LESS | PRESS_MORE
+priv const TARGETS: u32 = PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME | PRESS_PLAY | PRESS_LESS | PRESS_MORE
 // One-shot actions consumed by event_turn before painting.
 priv const LESS: u32 = 0x10000
 priv const MORE: u32 = 0x20000
@@ -34,7 +40,8 @@ priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad:
     x + pad >= left && x < left + width + pad && y + pad >= top && y < top + height + pad
 }
 
-priv fn navigation_target(screen: u32, position: u32, pad: u64) -> u32 {
+priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
+    let screen = view & SCREEN
     if screen == SYSTEM {
         if inside(position, 16, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_LESS }
         if inside(position, 304 - BUTTON_HEIGHT, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_MORE }
@@ -42,6 +49,9 @@ priv fn navigation_target(screen: u32, position: u32, pad: u64) -> u32 {
     if screen != 0 {
         if inside(position, 242, 13, 66, 42, pad) { return PRESS_HOME }
     } else {
+        if view & (SOUND_READY | SOUND_RETRY) != 0 && inside(position, 16, CHOICE_Y, 288, BUTTON_HEIGHT, pad) {
+            return PRESS_PLAY
+        }
         if inside(position, 16, SYSTEM_Y, 288, TILE_HEIGHT, pad) { return PRESS_SYSTEM }
         if inside(position, 16, CONSOLE_Y, 288, TILE_HEIGHT, pad) { return PRESS_CONSOLE }
     }
@@ -61,14 +71,15 @@ priv fn foreground(view: u32, input: Input) -> u32 {
         if input.value == VOLUME_UP { return SYSTEM }
     }
     if input.kind == LIFT {
+        if pressed == PRESS_PLAY { return PLAY }
         if pressed == PRESS_LESS { return screen | LESS }
         if pressed == PRESS_MORE { return screen | MORE }
         if pressed == PRESS_HOME { return 0 }
         if pressed == PRESS_CONSOLE { return CONSOLE }
         if pressed == PRESS_SYSTEM { return SYSTEM }
     }
-    if input.kind == DOWN { return screen | navigation_target(screen, input.value, 0) }
-    if input.kind == MOVE && pressed == navigation_target(screen, input.value, TOUCH_SLOP) { return view }
+    if input.kind == DOWN { return screen | navigation_target(view, input.value, 0) }
+    if input.kind == MOVE && pressed == navigation_target(view, input.value, TOUCH_SLOP) { return view }
     screen
 }
 

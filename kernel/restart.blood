@@ -74,9 +74,24 @@ priv fn panel_button(mut frame: [u32], button: u32, pressed: bool) {
     for i in 0..count { letter(mut frame, text + i * 12, top + 17, label[i], ink, paper) }
 }
 
+priv fn sound_button(mut frame: [u32], view: u32) {
+    let pressed = view & PRESS_PLAY != 0
+    let busy = view & SOUND_BUSY != 0
+    let paper = if pressed { FOREGROUND } else { SURFACE }
+    let ink = if pressed { BACKGROUND } else if busy { QUIET } else { FOREGROUND }
+    let label = if busy { b"PLAYING    " } else if view & SOUND_RETRY != 0 { b"RETRY SOUND" } else { b"PLAY SOUND " }
+    let start = if busy { 134u64 } else if view & SOUND_RETRY != 0 { 110u64 } else { 116u64 }
+    rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, paper)
+    for row in 0..9 {
+        let half = if row > 4 { 8 - row } else { row }
+        rect(mut frame, start - 29, CHOICE_Y + 15 + row * 2, 3 + half * 3, 2, if pressed { BACKGROUND } else { ACCENT })
+    }
+    for i in 0..11 { letter(mut frame, start + i * 12, CHOICE_Y + 17, label[i], ink, paper) }
+}
+
 priv fn restart_panel(mut frame: [u32], view: u32, changed: u32) {
     let prompt = view & PROMPT != 0
-    if changed & (PROMPT | SCREEN) != 0 {
+    if changed & (PROMPT | SCREEN | SOUND_MASK) != 0 {
         rect(mut frame, 16, 340, 288, 140, BACKGROUND)
         if prompt {
             line(mut frame, 17, b"        RESTART?        ", FOREGROUND)
@@ -84,12 +99,13 @@ priv fn restart_panel(mut frame: [u32], view: u32, changed: u32) {
             let up = b"volume +"
             for i in 0..4 { letter(mut frame, 61 + i * 12, 390, home[i], QUIET, BACKGROUND) }
             for i in 0..8 { letter(mut frame, 189 + i * 12, 390, up[i], QUIET, BACKGROUND) }
-        } else if view & SYSTEM == 0 {
+        } else if view & (SYSTEM | SOUND_MASK) == 0 {
             line(mut frame, 20, b"     or press power     ", QUIET)
         }
     }
     if !prompt {
         panel_button(mut frame, RESTART, view & RESTART != 0)
+        if view & SOUND_MASK != 0 { sound_button(mut frame, view) }
     } else {
         if changed & (PROMPT | DISMISS) != 0 { panel_button(mut frame, DISMISS, view & DISMISS != 0) }
         if changed & (PROMPT | CONFIRM) != 0 { panel_button(mut frame, CONFIRM, view & CONFIRM != 0) }

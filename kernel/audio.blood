@@ -1,0 +1,172 @@
+// USB report: phase, result, pinned upload ID, speaker requested, chip,
+// stereo frames, DMA microseconds, error detail. Private state starts at 8.
+priv const AUDIO: u32 = DISPLAY + 12
+priv const CODEC: u32 = 0x4a
+priv const AMP: u32 = 0x76
+priv const PLAYING: u32 = 10
+priv const DMA_STUCK: u32 = 10
+
+priv fn prepare_audio(mut s: [u32], offset: u32, id: u32, speaker: bool) {
+    for i in 0u32..18 { s[offset + i] = 0 }
+    s[offset + 2] = id
+    s[offset + 3] = if speaker { 1 } else { 0 }
+    if !speaker { s[offset] = 1 }
+}
+
+priv fn sound_control(mut s: [u32], play: bool) -> u32 {
+    if s[2] == 0 || s[3] == 0 || s[1] == DMA_STUCK { return 0 }
+    if s[0] == 0 && play {
+        let id = s[2]
+        prepare_audio(mut s, 0, id, true)
+        s[0] = 1
+    }
+    if s[0] != 0 { SOUND_BUSY } else if s[1] > 1 { SOUND_RETRY } else { SOUND_READY }
+}
+
+// The HP pair feeds the jack as well as the speaker amplifier. A plug
+// or failed presence read prevents playback, including the silent check.
+priv fn jack_status(value: u32) -> u32 {
+    if value >= PMU_ERROR { 7 } else if value & 4 != 0 { 3 } else { 0 }
+}
+
+// One I2C operation per turn. The clock provider starts muted at 24 kHz.
+// Keep dock outputs powered down, capture off and both PCM channels at unity.
+priv fn codec_step(mut s: [u32]) -> u32 needs { Board } {
+    let init = [0x03ffu32, 0x1af4, 0x1bf4, 0x1c80, 0x1d80, 0x0f93,
+                0x0420, 0x05d1, 0x070c, 0x0200]
+    let play = [0x0511u32, 0x02c0, 0x0800, 0x1080, 0x1180, 0x1200,
+                0x1300, 0x1800, 0x1900, 0x0620]
+    let enable = [0x03afu32, 0x1a74, 0x1b74, 0x0f90]
+    let mute = [0x0f93u32, 0x1af4, 0x1bf4, 0x03ff, 0x0600, 0x0708]
+    let i = s[9] / 2
+    let word = match s[0] {
+        4 => init[i]
+        6 => play[i]
+        9 => enable[i]
+        _ => mute[i]
+    }
+    // Check the latched register on a separate bus turn. An ACK alone
+    // cannot establish the selected clock, output routing or gain.
+    let check = s[9] & 1 != 0
+    let reply = i2c_byte(CODEC, word >> 8, if check { PMU_ERROR } else { word & 255 })
+    if reply >= PMU_ERROR || (check && reply != word & 255) {
+        s[7] = (word << 16) | reply
+        return if reply >= PMU_ERROR { 7 } else { 11 }
+    }
+    s[9] += 1
+    let count = match s[0] {
+        4 => init.len
+        6 => play.len
+        9 => enable.len
+        _ => mute.len
+    }
+    if s[9].to_u64() == count * 2 {
+        s[9] = 0
+        s[0] += 1
+    }
+    0
+}
+
+// State 1 checks ownership, 2–6 start clocks and the muted DAC, 7–9
+// enable the speaker, 10–11 transfer and drain, 12–15 stop and mute.
+@overflow(wrap)
+priv fn audio_step(mut s: [u32], links: [u32], now: u32) -> u32 needs { Board } {
+    let phase = s[0]
+    let age = now - s[8]
+    if phase == 1 || phase == 7 {
+        let plug = jack_status(pmu_step(0, 0))
+        if plug != 0 { return plug }
+        if phase == 1 {
+            let fault = audio_open(mut s)
+            if fault != 0 { return fault }
+        } else if s[3] == 0 {
+            audio_start(mut s, links)
+            s[0] = PLAYING
+            return 0
+        } else {
+            Board.write(FSEL, 0xe020e)
+        }
+    } else if phase == 2 {
+        if age < 10_000 { return 0 }
+        Board.write(FSEL, 0x9000f)
+    } else if phase == 3 {
+        if age < 1000 { return 0 }
+        // Clock edges can drive DMA even with the transmit pad disconnected.
+        if pin_mode(0, 6) != 2 || pin_mode(0, 7) != 3 || pin_mode(2, 4) != 3 ||
+            pin_mode(2, 5) != 2 || pin_mode(14, 2) != 15 { return 13 }
+        let id = i2c_byte(CODEC, 1, PMU_ERROR)
+        if id >= PMU_ERROR { s[7] = id; return 7 }
+        s[4] = id
+        if id != 0x69 { return 6 }
+    } else if phase == 5 {
+        if age < 75_000 { return 0 }
+    } else if phase == 8 {
+        if age < 1000 { return 0 }
+        if pin_mode(14, 2) != 14 { return 13 }
+        // Fixed gain step 20. Codec HP level is -12 dB on both channels.
+        if i2c_byte(AMP, (20 << 3) | 3, COMMAND_ONLY) != 0 { return 7 }
+    } else if phase == PLAYING {
+        s[6] = now - s[17]
+        if Board.read(DMA0 + 0x18) & 1 != 0 { return 8 }
+        if Board.read(DMA0 + 0x14) & 1 == 0 {
+            if s[6] >= s[5] * 1000 / 24 + 100_000 {
+                s[7] = Board.read(CHANNEL + 12)
+                return 9
+            }
+            if age >= 10_000 {
+                s[8] = now
+                return jack_status(pmu_step(0, 0))
+            }
+            return 0
+        }
+        if Board.read(DMA0 + 0x1c) & 1 != 0 { return 8 }
+    } else if phase == 11 {
+        if age < 3000 { return 0 }
+        let status = i2c_byte(CODEC, 0x29, PMU_ERROR)
+        if status >= PMU_ERROR { return 7 }
+        if status & 0x40 != 0 { s[7] = status; return 12 }
+    } else if phase == 12 {
+        if s[3] != 0 && i2c_byte(AMP, 4, COMMAND_ONLY) != 0 { return 7 }
+        Board.write(FSEL, 0xe020f)
+    } else if phase == 14 {
+        if age < 150_000 { return 0 }
+        if i2c_byte(CODEC, 2, 0xc1) != 0 { return 7 }
+    } else if phase == 15 {
+        return 1
+    } else {
+        let fault = codec_step(mut s)
+        if fault == 0 && phase == 9 && s[0] == PLAYING { audio_start(mut s, links) }
+        return fault
+    }
+    s[0] += 1
+    0
+}
+
+@export("audio_poll")
+@overflow(wrap)
+pub fn audio_poll(
+    mut s: [u32], bank: [u32], mut links: [u32], data: u32, mut light: [u32], base: u32,
+) {
+    provide { Board } {
+        let now = Board.read(TIMER_F)
+        if now - light[5] < 1000 { return }
+        let phase = s[0]
+        if phase == 1 {
+            s[5] = pcm_links(mut links, bank, s[2], data, base)
+            if s[5] == 0 { s[1] = 2; s[0] = 0; return }
+        }
+        let age = now - s[8]
+        let result = audio_step(mut s, links, now)
+        if phase != s[0] { s[8] = Board.read(TIMER_F) }
+        if phase == 1 || phase == 3 || phase == 4 || phase == 6 ||
+            (phase >= 7 && phase <= 9) || (phase == PLAYING && age >= 10_000) ||
+            (phase == 11 && age >= 3000) || phase == 12 || phase == 13 || (phase == 14 && age >= 150_000) {
+            light[5] = Board.read(TIMER_F)
+        }
+        if result != 0 {
+            if result != 1 && s[7] == 0 { s[7] = phase }
+            s[1] = result
+            audio_abort(mut s)
+        }
+    }
+}

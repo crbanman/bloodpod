@@ -108,7 +108,7 @@ pub fn paint(
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
-    if changed & (PROMPT | PANEL_KEYS | SCREEN) != 0 { restart_panel(mut frame, controls, changed) }
+    if changed & (PROMPT | PANEL_KEYS | SCREEN | SOUND_MASK | PRESS_PLAY) != 0 { restart_panel(mut frame, controls, changed) }
     if controls & (SYSTEM | PROMPT) == SYSTEM &&
         (changed & (SCREEN | PROMPT | PRESS_LESS | PRESS_MORE) != 0 ||
          page[13] != log[LIGHT] || page[14] != log[LIGHT + 3]) {

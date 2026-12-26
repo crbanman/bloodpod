@@ -86,6 +86,22 @@ pub fn usb_setup(
         tx[0] = 0
         return 2
     }
+    if request == 0x42506bc0 && params == 0x200000 {
+        for i in 0u32..8 { tx[i] = log[AUDIO + i] }
+        return 32
+    }
+    // The silent check starts here. Audible clips require a local tap.
+    let pinned = log[AUDIO] != 0 || log[AUDIO + 1] == DMA_STUCK
+    if op == 0x6a40 && value != 0 && (params == 0x5441 || params == 0x534c) {
+        if pinned { return stall }
+        prepare_audio(mut log, AUDIO, value, params == 0x5441)
+        return 0
+    }
+    // A new publication invalidates the button, even across ID wrap.
+    if op == 0x6340 {
+        if pinned { return stall }
+        if log[AUDIO + 3] != 0 { log[AUDIO + 2] = 0 }
+    }
     if op == 0x60c0 || op == 0x6340 || op == 0x64c0 {
         log[15] = now
         return TRANSFER

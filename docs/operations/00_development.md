@@ -173,6 +173,24 @@ For a root-only USB node, keep file access under your own account with
 `sudo python3 -I tools/bloodpod.py get - > output.bin`. Shell redirection
 truncates the destination immediately, so use a fresh output path.
 
+### Built-in speaker
+
+Leave the headphone jack empty. The jack and speaker share the codec output.
+Each `play` command replaces the published RAM file. Use `python3 tools/bloodpod.py`
+with one of these commands.
+
+| Command | Effect |
+| --- | --- |
+| `play --silent` | Run a zero-filled DMA check with the amplifier disabled |
+| `play --tone` | Load a 2.7-second 375 Hz hum with half-second fades |
+| `play clip.pcm` | Load raw 24 kHz stereo signed 16-bit little-endian PCM |
+| `audio` | Read the current phase or last result, codec ID, frame count and DMA time |
+
+Use an even number of stereo frames, up to 65,536 frames (256 KiB).
+Tap **Play Sound** on Home to play once. Tap again after playback to repeat.
+A USB tap cannot start sound. A new upload replaces the clip and a restart clears it.
+A completed transfer confirms DMA and shutdown. Check the sound by ear.
+
 ### Drive the shell over USB
 
 Use a trusted host while BloodPod is running. Each gesture prints the

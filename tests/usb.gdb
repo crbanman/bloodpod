@@ -227,6 +227,7 @@ ack
 check_frame
 
 source ../tests/display.gdb
+source ../tests/audio.gdb
 
 setup 0x42505340 0x7253 0
 if *(unsigned int*)$wdt != 0

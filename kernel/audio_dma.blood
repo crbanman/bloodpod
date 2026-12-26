@@ -1,0 +1,120 @@
+priv const DMA0: u32 = 0x38200000
+priv const I2S0: u32 = 0x3ca00000
+priv const CHANNEL: u32 = DMA0 + 0x100
+priv const PCM_BYTES: u32 = 256 * 1024
+
+// A PL080 link is four words. The count is in 16-bit beats. Each
+// stereo frame is two beats and the FIFO requests bursts of four.
+// Only the linker supplies addresses. The host selects a published ID.
+priv fn pcm_links(
+    mut links: [u32], bank: [u32], id: u32, data: u32, base: u32,
+) -> u32 {
+    if id == 0 || id != bank[1] || (bank[0] != 0 && bank[0] != PCM_BYTES / 4) ||
+        bank[2] == 0 || bank[2] > PCM_BYTES || bank[2] & 7 != 0 { return 0 }
+    let left = bank[2] / 2
+    let src = data + bank[0] * 4
+    let slot = 0u32
+    while left != 0 {
+        if slot + 4 > links.len.to_u32() { return 0 }
+        let count = if left > 4092 { 4092u32 } else { left }
+        left -= count
+        links[slot] = src
+        links[slot + 1] = I2S0 + 0x10
+        // Both data ports and link fetch use AHB2. Increment source
+        // only and request terminal count only on the last block.
+        links[slot + 2] = if left == 0 { 0 } else { (base + (slot + 4) * 4) | 1 }
+        links[slot + 3] = 0x17249000 | count | (if left == 0 { 0x80000000 } else { 0 })
+        src += count * 2
+        slot += 4
+    }
+    bank[2] / 4
+}
+
+priv fn pin_mode(bank: u32, pin: u32) -> u32 needs { Board } {
+    let reg = GPIO + bank * 32
+    let mode = (Board.read(reg) >> (pin * 4)) & 15
+    if mode == 1 { 14 | ((Board.read(reg + 4) >> pin) & 1) } else { mode }
+}
+
+priv fn audio_gates(mut s: [u32], opening: bool) -> bool needs { Board } {
+    let regs = [0x48u32, 0x4c, 0x68]
+    let masks = [0x800u32, 0x80, 0x100]
+    let ok = true
+    for i in 0..3 {
+        let addr = CLOCK + regs[i]
+        let before = Board.read(addr)
+        if opening { s[10 + i] = before & masks[i] }
+        let after = if opening { before & (0xffffffff ^ masks[i]) } else { before | s[10 + i] }
+        Board.write(addr, after)
+        if Board.read(addr) & masks[i] != after & masks[i] { ok = false }
+    }
+    ok
+}
+
+// Claim only idle hardware. Keep the amplifier disabled (GPIO 114 high)
+// and the codec in reset (GPIO 72 low) until its 6 MHz MCLK is available.
+priv fn audio_open(mut s: [u32]) -> u32 needs { Board } {
+    s[15] = 1
+    if !audio_gates(mut s, true) { return 4 }
+    s[16] = Board.read(DMA0 + 0x30)
+    if Board.read(DMA0 + 0x1c) != 0 || s[16] & 6 != 0 ||
+        Board.read(CHANNEL + 16) & 0x20001 != 0 || Board.read(I2S0 + 8) != 0 ||
+        Board.read(I2S0 + 0x34) != 0 { return 5 }
+    s[13] = pin_mode(0, 6) | (pin_mode(0, 7) << 8)
+    s[14] = pin_mode(2, 4) | (pin_mode(2, 5) << 8)
+    s[15] = 2
+    Board.write(FSEL, 0xe020f)
+    Board.write(FSEL, 0x9000e)
+    Board.write(FSEL, 0x602)
+    Board.write(FSEL, 0x703)
+    Board.write(FSEL, 0x20403)
+    Board.write(FSEL, 0x20502)
+    Board.write(I2S0 + 0x3c, 1)
+    Board.write(I2S0 + 4, 0x03100019)
+    Board.write(I2S0 + 0x30, 0x1000)
+    Board.write(I2S0 + 0x40, 0)
+    Board.write(I2S0, 1)
+    0
+}
+
+priv fn audio_start(mut s: [u32], links: [u32]) needs { Board } {
+    Board.write(DMA0 + 0x30, 1)
+    Board.write(DMA0 + 8, 1)
+    Board.write(DMA0 + 16, 1)
+    for i in 0u32..4 { Board.write(CHANNEL + i * 4, links[i]) }
+    s[15] = 3
+    s[17] = Board.read(TIMER_F)
+    Board.write(CHANNEL + 16, 0xa81) // memory to peripheral, request 10
+    Board.write(I2S0 + 8, 6)
+}
+
+// No bus transaction or unbounded wait on fault and watchdog paths.
+@export("audio_abort")
+pub fn audio_abort(mut s: [u32]) {
+    provide { Board } {
+        if s[15] >= 2 {
+            Board.write(FSEL, 0xe020f)
+            Board.write(FSEL, 0x9000e)
+            if s[15] == 3 {
+                Board.write(CHANNEL + 16, Board.read(CHANNEL + 16) | 0x40000)
+                for _ in 0..1000 {
+                    if Board.read(CHANNEL + 16) & 0x20000 == 0 { break }
+                }
+                Board.write(CHANNEL + 16, 0)
+                Board.write(DMA0 + 8, 1)
+                Board.write(DMA0 + 16, 1)
+                Board.write(DMA0 + 0x30, s[16])
+                if Board.read(DMA0 + 0x1c) & 1 != 0 { s[1] = DMA_STUCK }
+            }
+            Board.write(I2S0 + 8, 0)
+            Board.write(I2S0, 0x20)
+            Board.write(FSEL, 0x600 | (s[13] & 255))
+            Board.write(FSEL, 0x700 | (s[13] >> 8))
+            Board.write(FSEL, 0x20400 | (s[14] & 255))
+            Board.write(FSEL, 0x20500 | (s[14] >> 8))
+        }
+        if s[15] != 0 && !audio_gates(mut s, false) && s[1] != DMA_STUCK { s[1] = 4 }
+        s[15] = 0
+        s[0] = 0
+    }
+}

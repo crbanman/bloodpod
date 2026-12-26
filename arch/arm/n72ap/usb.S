@@ -12,7 +12,9 @@
 .equ IDLE_WORDS, 12
 .global DISPLAY_WORDS
 .equ DISPLAY_WORDS, 12
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS
+.global AUDIO_WORDS
+.equ AUDIO_WORDS, 18
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -49,6 +51,9 @@ idle_stats:
 .global display_state
 display_state:
     .space DISPLAY_WORDS * 4
+.global audio_state
+audio_state:
+    .space AUDIO_WORDS * 4
 
 .section .text.usb, "ax"
 .global usb_poll

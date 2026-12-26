@@ -6,7 +6,6 @@ constraints in the architecture notes.
 ## Handheld hardware
 
 - **Storage.** Identify the storage hardware and layout using read-only probes.
-- **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.
 
 ## Remaining hardware checks
 

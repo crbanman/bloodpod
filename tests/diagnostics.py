@@ -237,3 +237,42 @@ with patch.dict(display.__globals__, control=display_packet), patch("time.sleep"
         assert "Invalid BloodPod display" in str(exc)
     else:
         raise AssertionError("Printed an invalid display page")
+
+
+# The listening test is a single faded low sine. The silent path sends
+# only zeroes and explicitly keeps the amplifier disabled.
+tone = reader["test_pcm"](False)
+silent = reader["test_pcm"](True)
+assert tone != silent == bytes(19200 * 4)
+samples = [left for left, right in struct.iter_unpack("<hh", tone) if left == right]
+assert len(samples) == 64800 and samples[0] == samples[-1] == 0
+assert max(map(abs, samples)) == 16384
+assert max(abs(a - b) for a, b in zip(samples, samples[1:])) <= 1607
+assert samples[12000:12064] == samples[12064:12128]
+
+
+def audio_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if request == 0x6a:
+        assert (value, index, size) == (42, mode, 0)
+        return b""
+    assert (request, value, index, size) == (0x6b, 0x4250, 0, 32)
+    return struct.pack("<8I", *next(audio_states))
+
+
+mode = 0x534c
+audio_states = iter([(0,) * 8, (10, 0, 42, 0, 0x69, 19200, 1000, 0), (0, 1, 42, 0, 0x69, 19200, 800000, 0)])
+bank = reader["Transfer"](262144, 42, len(silent), zlib.crc32(silent), 0, 0, 0, 0, 0)
+play = reader["audio"]
+output = io.StringIO()
+with patch.dict(play.__globals__, control=audio_packet, transfer_info=lambda fd: bank,
+                put=lambda fd, info, data: None), patch("time.sleep"), contextlib.redirect_stdout(output):
+    play(None, arguments(["play", "--silent"]))
+    assert "complete  silent" in output.getvalue()
+
+    mode = 0x5441
+    bank = bank._replace(length=len(tone), crc=zlib.crc32(tone))
+    audio_states = iter([(0,) * 8, (0, 0, 42, 1, 0, 0, 0, 0)])
+    play(None, arguments(["play", "--tone"]))
+    assert "tap PLAY SOUND" in output.getvalue()

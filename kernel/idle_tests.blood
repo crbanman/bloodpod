@@ -24,7 +24,7 @@ test "only verified sleep with no short deadline or recent transfer permits slow
     assert(idle_period(log[..], now, 0) == SLOW_TICK)
     assert(idle_period(log[..], now - 1, 0) == FAST_TICK)
     assert(idle_period(log[..], now, TOUCH_WAIT) == FAST_TICK)
-    for slot in [BATTERY + 5, LIGHT + 6, USER_REPORT] {
+    for slot in [BATTERY + 5, LIGHT + 6, USER_REPORT, AUDIO] {
         log[slot] = 1
         assert(idle_period(log[..], now, 0) == FAST_TICK)
         log[slot] = 0

@@ -1,0 +1,86 @@
+test "PCM links are bounded to the published bank with one final terminal count" {
+    let links = [0u32; 132]
+    let bank = [0u32; 9]
+    bank[1] = 42
+    bank[0] = PCM_BYTES / 4
+    for length in [0u32, 4, 8191, PCM_BYTES + 8] {
+        bank[2] = length
+        assert(pcm_links(mut links[..], bank[..], 42, 0, 0) == 0)
+    }
+    bank[2] = PCM_BYTES
+    assert(pcm_links(mut links[..], bank[..], 41, 0, 0) == 0)
+    assert(pcm_links(mut links[..], bank[..], 42, 0x8100000, 0x8020000) == 65536)
+    let next = 0x8140000u32
+    for i in 0u32..33 {
+        let offset = 4 * i
+        assert(links[offset] == next && links[offset + 1] == 0x3ca00010)
+        let beats = links[offset + 3] & 4095
+        assert(beats > 0 && beats % 4 == 0)
+        next += 2 * beats
+        if i == 32 {
+            assert(links[offset + 2] == 0 && links[offset + 3] >> 31 == 1)
+        } else {
+            assert(links[offset + 2] == 0x8020011 + i * 16 && links[offset + 3] >> 31 == 0)
+        }
+    }
+    assert(next == 0x8180000)
+}
+
+test "a plug or an unreadable jack blocks speaker output and playback pins a single upload" {
+    assert(jack_status(8) == 0 && jack_status(12) == 3 && jack_status(PMU_ERROR | 3) == 7)
+    let log = empty_log()
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x016a40, 0x5441, 0) == REJECT)
+    log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x016a40, 0, 0) == REJECT)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x016a40, 0x534c, 0) == 0)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x016a40, 0x5441, 0) == REJECT)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x026340, 0, 0) == REJECT)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42506bc0, 0x200000, 0) == 32)
+    assert(tx[0] == 1 && tx[2] == 1 && tx[3] == 0)
+}
+
+test "only a fresh local Play Sound tap starts a loaded clip, once per release" {
+    let s = [0u32; 15]
+    let q = [0u32; 10]
+    let touch = [0u32; 10]
+    let remote = [0u32; 5]
+    let light = [0u32; 10]
+    let audio = [0u32; 18]
+    s[3] = CONTROLS_READY
+    let play = 0x80a001b8u32
+    prepare_audio(mut audio[..], 0, 42, true)
+    light_reply(mut light[..], 0, 96, 0)
+    light[2] = ASLEEP
+    light[8] = LIGHT_OFF
+    for sample in [play, FINGER_END] {
+        touch[1] = sample
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1, 4, 1)
+        light_reply(mut light[..], LIGHT_ON, 0, 2)
+        light_reply(mut light[..], READ_CONTROL, 5, 2)
+    }
+    assert(s[5] == SOUND_READY && audio[0] == 0)
+    for sample in [play, RELEASE] {
+        remote[0] = sample
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 3, 4, 1)
+    }
+    assert(s[5] == SOUND_READY && audio[0] == 0)
+    for sample in [play, 0x80a00180u32, FINGER_END] {
+        touch[1] = sample
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 4, 4, 1)
+    }
+    assert(s[5] == SOUND_READY && audio[0] == 0)
+    for _ in 0..2 {
+        touch[1] = play
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 5, 4, 1)
+        assert(s[5] == SOUND_READY | PRESS_PLAY && audio[0] == 0)
+        touch[1] = FINGER_END
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 6, 4, 1)
+        assert(s[5] == SOUND_BUSY && audio[0] == 1 && audio[2] == 42)
+        audio[0] = 0
+        audio[1] = 1
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 7, 4, 1)
+        assert(s[5] == SOUND_READY && audio[0] == 0)
+    }
+}

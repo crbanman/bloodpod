@@ -159,6 +159,24 @@ poll_usb:
     bl usb_poll
     cmp r0, #1
     beq restart
+    ldr r0, =audio_state
+    ldr r1, [r0]
+    cmp r1, #0
+    beq poll_power
+    ldr r1, =AUDIO_WORDS
+    ldr r2, =transfer_state
+    mov r3, #9
+    ldr r10, =transfer_banks
+    ldr r11, =backlight_state
+    ldr r12, =LIGHT_WORDS
+    push {r10-r12, lr}         @ Bank base, shared I2C timing and link base
+    ldr r10, =audio_links
+    str r10, [sp, #12]         @ Physical address of the identity-mapped links
+    ldr r11, =LINK_WORDS
+    push {r10, r11}
+    bl audio_poll
+    add sp, sp, #24
+poll_power:
     ldr r0, =battery_state
     ldr r1, =BATTERY_WORDS
     ldr r2, [r4]
@@ -168,13 +186,16 @@ poll_usb:
     bl power_poll
     add sp, sp, #8
     ldr r8, [r4]
-    ldr r0, =event_state
     ldr r1, =STATE_WORDS
     ldr r2, =event_queue
     mov r3, #EVENT_WORDS
     ldr r10, =backlight_state
     ldr r11, =LIGHT_WORDS
-    push {r10-r12}             @ Backlight slice and alignment padding
+    ldr r12, =audio_state
+    ldr r0, =AUDIO_WORDS
+    push {r0, lr}              @ Audio length and alignment padding
+    ldr r0, =event_state
+    push {r10-r12}             @ Backlight slice and audio state
     ldr r10, =remote_input
     ldr r11, =REMOTE_WORDS
     push {r8, r10, r11}        @ Timer F and USB input slice
@@ -182,7 +203,7 @@ poll_usb:
     mov r11, #10
     push {r10, r11}
     bl event_turn
-    add sp, sp, #32
+    add sp, sp, #40
     mov r5, r0
     tst r5, #2
     bne restart
@@ -231,6 +252,7 @@ run_user:
     b poll_timer
 
 restart:
+    bl silence_audio
     ldr r1, =0x3c800000  @ WDTCON, same reset request as N72 U-Boot
     mov r0, #0x100000
     str r0, [r1]
@@ -257,7 +279,21 @@ finish:
 halt:
     b halt
 
+@ Stop the speaker before a watchdog reset or fatal fault.
+.global silence_audio
+silence_audio:
+    ldr r0, =audio_state
+    ldr r1, [r0]
+    cmp r1, #0
+    bxeq lr
+    ldr r1, =AUDIO_WORDS
+    b audio_abort
+
 .section .bss, "aw", %nobits
+.balign 16
+.equ LINK_WORDS, 33 * 4
+audio_links:
+    .space LINK_WORDS * 4
 .balign 4
 boot_history:
     .space HISTORY_WORDS * 4

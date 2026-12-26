@@ -23,16 +23,17 @@ test "one turn handles a tick, stable button and contact together without a seco
     let q = [0u32; 10]
     let remote = [0u32; 5]
     let light = [0u32; 10]
+    let audio = [0u32; 18]
     let touch = [0u32; 10]
     let start = 0xfff80000u32
     s[8] = start
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], start, 0, 1) == 0)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], start, 0, 1) == 0)
     touch[1] = 0x80a000ef
     assert(post(mut q[..], TICK_EVENT, 0))
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 0, 0, 1) == 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0, 0, 1) == 1)
     assert(q[1] == 0 && s[4] == 1 && s[5] == VOLUME_UP && touch[8] == touch[1])
     assert(post(mut q[..], TICK_EVENT, 0))
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 1000, 0, 1) == 0)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1000, 0, 1) == 0)
     assert(q[1] == 0)
 }
 
@@ -41,15 +42,16 @@ test "a stable restart release bypasses even a full queue" {
     let q = [0u32; 10]
     let remote = [0u32; 5]
     let light = [0u32; 10]
+    let audio = [0u32; 18]
     let touch = [0u32; 10]
     s[3] = CONTROLS_READY
     s[5] = CONSOLE | PROMPT
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 0, 0, 1)
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 50000, 0, 1) == 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0, 0, 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 50000, 0, 1) == 1)
     assert(s[5] == CONSOLE | PROMPT | CONFIRM | VOLUME_UP)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 100000, 4, 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 100000, 4, 1)
     for i in 0u32..EVENT_CAPACITY { assert(post(mut q[..], TOUCH_EVENT, i)) }
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 150000, 4, 1) == 2)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 150000, 4, 1) == 2)
     assert(q[1] == EVENT_CAPACITY)
 }
 
@@ -58,18 +60,19 @@ test "a button interrupts a confirmation tap even on the turn the finger lifts" 
     let q = [0u32; 10]
     let remote = [0u32; 5]
     let light = [0u32; 10]
+    let audio = [0u32; 18]
     let touch = [0u32; 10]
     s[3] = CONTROLS_READY
     s[5] = PROMPT
     touch[1] = 0x80e001b8
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 0, 4, 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0, 4, 1)
     assert(s[5] == PROMPT | CONFIRM)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 10000, 0, 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 10000, 0, 1)
     touch[1] = 0
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 70000, 0, 1) == 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 70000, 0, 1) == 1)
     assert(s[5] == PROMPT | VOLUME_UP)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 80000, 4, 1)
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 130000, 4, 1) == 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 80000, 4, 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 130000, 4, 1) == 1)
     assert(s[5] == PROMPT)
 }
 
@@ -79,26 +82,27 @@ test "waking cannot confirm restart even with a held button and overlapping touc
     let touch = [0u32; 10]
     let remote = [0u32; 5]
     let light = [0u32; 10]
+    let audio = [0u32; 18]
     state[3] = CONTROLS_READY
     state[5] = SYSTEM | PROMPT
     light_reply(mut light[..], 0, 96, 0)
     light[2] = ASLEEP
     light[8] = LIGHT_OFF
     // Volume Up would normally confirm on release. Hold past debounce.
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 1, 0, 1)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1, 0, 1)
     assert(light[2] == 0 && light[9] == 1)
     light_reply(mut light[..], LIGHT_ON, 0, 2)
     light_reply(mut light[..], READ_CONTROL, 5, 3)
     for now in [60000u32, 120000, 180000, 240000] {
         touch[1] = if now == 240000 { FINGER_END } else { 0x80e001b8 }
         let bank = if now == 60000 { 0u32 } else { 4u32 }
-        let action = dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], now, bank, 1)
+        let action = dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], now, bank, 1)
         assert(action & 2 == 0 && state[5] == SYSTEM | PROMPT && state[7] == 0)
     }
     assert(light[9] == 0)
     for sample in [HOME, RELEASE] {
         remote[0] = sample
-        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], 250000, 4, 1)
+        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 250000, 4, 1)
     }
     assert(state[5] == SYSTEM)
 }

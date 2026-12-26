@@ -201,7 +201,8 @@ to this single built-in program. There is no general task scheduler.
 Once startup has verified the display and installed the vectors, the
 [panic entry](../../arch/arm/n72ap/panic.S) saves the first fault in BSS,
 masks interrupts and gives the [renderer](../../kernel/panic.blood) its own
-4 KiB stack. A second fault parks immediately. The renderer uses only RAM
+4 KiB stack. Before rendering, the handler stops active audio without I²C.
+A second fault parks immediately. The renderer uses only RAM
 and the framebuffer. Uptime counts whole seconds through the last event
 turn, assuming turns stay less than one Timer F wrap apart.
 
@@ -285,6 +286,22 @@ dimmed, asleep, sleep pending and waking. Report asleep only after verifying
 control. Faults are 0 for success, 1 for range, 2 for mismatch or 0x100
 plus the I²C step for a bus error.
 
+## Built-in speaker
+
+[Playback](../../kernel/audio.blood) shares [I²C0](../../kernel/i2c.blood)
+and the PMU transaction deadline. The CS42L58 provides the 24 kHz frame
+clock from a 6 MHz reference. Its [headphone outputs](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L168-L214)
+feed both the jack and the LM48821 speaker amplifier. Check PMU GPIO 2
+before setup and output, then every 10 ms during playback. A detected plug
+or failed read aborts playback. Polling cannot isolate the jack electrically.
+
+[DMA0 channel 0](../../kernel/audio_dma.blood) streams the published bank
+to I²S0 using request 10. Up to 33 linked descriptors carry at most 4,092
+halfwords each. Only the final descriptor signals completion. Keep the bank
+pinned until DMA stops. If the channel stays enabled after shutdown, reject
+new playback and publication until reset. The error and reset paths disable
+the amplifier and reset the codec through GPIO even if the bus fails.
+
 ## Touch input
 
 The [N72 board description](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L911-L943)
@@ -357,6 +374,12 @@ completion before a simultaneous control request. Only valid sequential
 packets advance the prefix. A USB reset drops the pending DMA transaction
 and preserves completed packets. A kernel restart clears both IDs. CRC32
 detects transmission errors and provides no authentication.
+
+Request 0x6a selects a published ID in wValue. A wIndex of 0x534c starts a
+muted check. A wIndex of 0x5441 offers the clip on Home until the next
+publication attempt. Only a physical tap starts audible output. Request
+0x6b returns eight words for phase, result, ID, speaker selection, codec ID,
+frame count, DMA microseconds and error detail.
 
 Request 0x58 queues the fixed user test with no payload. A concurrent start
 stalls. Request 0x59 returns seven words after the log ring containing the
