@@ -17,7 +17,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 
 | Goal | Command |
 | --- | --- |
-| Run host tests | `make test` |
+| Run host tests and simulated DFU transfers | `make test` |
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
 | Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
@@ -54,23 +54,34 @@ accesses a USB device.
 `make recovery-smoke` starts it with a valid but stale FIT, sends a truncated
 header, then retries with the complete BloodPod image. The [test](../../tests/recovery.gdb)
 calls U-Boot’s DFU functions in QEMU and checks the received FIT, loaded kernel
-and display frames. GDB supplies the data and detach events. Physical USB transfers
-and reconnects remain untested.
+and display frames. GDB supplies the data and detach events.
 
-On Linux, `dfu-util --list --device 05ac:ff00` is a read-only check for the
-[N72 U-Boot USB interface](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/recovery.md).
-Expect a single `payload` target at alternate 0. A successful listing alone
-does not establish that a reset returns to the loader.
+## Reload over USB
+
+The MB-class test iPod has a modified loader that accepts recovery U-Boot.
+The picker defaults to Linux after five seconds. Holding Volume Down at
+startup selects iOS. A normal BloodPod restart followed by the default choice
+brought back the [U-Boot USB interface](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/recovery.md)
+after about 16 seconds. BloodPod itself has no USB service.
+
+Install `dfu-util` on the host for physical tests. Once U-Boot is waiting,
+run `make deploy`. It runs `make verify`, checks for a single `05ac:ff00`
+target named `payload` at alternate 0, then sends `build/bloodpod.itb` to RAM
+on that USB port. To check for the target without sending anything, run
+`dfu-util --list --device 05ac:ff00`.
+
+On the test iPod, `dfu-util` 0.11 can exit with status 251 after a successful transfer.
+The [deployment script](../../tools/deploy.sh) warns on 251 only if it sees
+`100%`, `Done!` and `Resetting USB` in order. Other errors stop deployment.
+Confirm the console appears on the device before assuming a boot succeeded.
 
 ## Expected display
 
-The left half is red. The right half is green above blue. A white 32 × 32 square
-inset 16 pixels from the top left should toggle every 0.52 seconds. A static
-pattern does not demonstrate that the timer works.
-
-Release all buttons after leaving the picker. Press each key separately. Look for
-a white bar at the top right for Power, a square at the bottom for Home and
-a plus or minus on the left for volume.
+The square beside BLOODPOD toggles every 0.52 seconds. TIMER F shows the raw
+hexadecimal microsecond counter sampled at redraw. BUTTONS shows the debounced
+key mask in hex. Volume Up, Volume Down, Power and Home set bits 0 through 3
+respectively. Release all keys after the picker, then press each key separately
+and watch its label change from RELEASED to PRESSED.
 
 For a restart, hold **Power + Volume Up** together for two seconds. Releasing
 early cancels. Once the bar is full, release all buttons to request a reset.
@@ -83,5 +94,6 @@ requires a hardware restart.
   std. A missing runtime symbol needs a real board implementation or a change in
   the calling code.
 - Check `readelf -A -l build/bloodpod.elf` for architecture and load ranges.
-- On a checksum mismatch inspect `build/frame.xrgb`, `build/marker.xrgb` and `build/controls.xrgb`. With FFmpeg installed, run
+- On a checksum mismatch inspect `build/frame.xrgb`, `build/marker.xrgb`,
+  `build/controls.xrgb` and `build/release.xrgb`. With FFmpeg installed, run
   `ffplay -f rawvideo -pixel_format bgr0 -video_size 320x480 -loop 0 build/frame.xrgb`.

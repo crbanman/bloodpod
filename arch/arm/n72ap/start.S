@@ -49,14 +49,18 @@ check_sctlr:
 
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
+    mov r8, r5
     mov r6, #0
     mov r7, #0
+    mvn r10, #0          @ No previous frame
 draw:
     ldr r0, =framebuffer
     ldr r1, =frame_pixels
     mov r2, r6
     mov r3, r7
+    push {r8, r10}       @ Timer F sample and previous controls
     bl paint
+    add sp, sp, #8
     cmp r0, #0
     bne finish
     mcr p15, 0, r0, c7, c10, 4
@@ -74,14 +78,14 @@ poll_timer:
     beq restart
 
     mov r1, r8
-    mov r8, r0
+    mov r10, r7
+    mov r7, r0
     mov r0, r5
     bl marker_phase
     cmp r0, r6
-    cmpeq r8, r7
+    cmpeq r10, r7
     beq poll_timer
     mov r6, r0
-    mov r7, r8
     b draw
 
 restart:
@@ -122,3 +126,17 @@ boot_status:
     .space 4
 controls:
     .space 16  @ Four u32 words for poll_controls
+
+@ Clang uses the ARM EABI byte fill for padding fixed-width text rows.
+.section .text.__aeabi_memset, "ax"
+.global __aeabi_memset
+.type __aeabi_memset, %function
+__aeabi_memset:
+    cmp r1, #0
+    bxeq lr
+1:
+    strb r2, [r0], #1
+    subs r1, r1, #1
+    bne 1b
+    bx lr
+.size __aeabi_memset, . - __aeabi_memset

@@ -1,0 +1,17 @@
+// Zephyr2 returns 16 bytes, packed here as four little-endian ARM words.
+// The final two bytes hold the sum of the first fourteen bytes. Zero means
+// no pending frame. Reject malformed replies before scheduling a data read.
+priv fn touch_frame_length(reply: [u32], max_payload: u32, buffer_bytes: u32) -> u32 {
+    let invalid = 0xffffffffu32
+    if reply.len != 4 || reply[0] & 0xf0 != 0xe0 { return invalid }
+    let sum = 0u32
+    for i in 0u32..14u32 {
+        sum += (reply[i / 4] >> ((i % 4) * 8)) & 0xff
+    }
+    if sum != reply[3] >> 16 { return invalid }
+    let length = (reply[0] >> 8) & 0xffff
+    if length == 0 { return 0 }
+    // A nonempty SPI transfer also needs five framing bytes.
+    if length > max_payload || length + 5 > buffer_bytes { return invalid }
+    length
+}

@@ -1,0 +1,10 @@
+test "last console cell fits and out-of-range characters are clipped" {
+    let pixels = Vec.filled(320 * 480, 0u32)
+    line(mut pixels.items.slice_mut(0, 320 * 480), 21, b"                       T", 1)
+    put_char(mut pixels.items.slice_mut(0, 320 * 480), 24, 21, 'T', 2)
+    put_char(mut pixels.items.slice_mut(0, 320 * 480), 0, 22, 'T', 2)
+    assert(pixels[442 * 320 + 292] == 1)
+    assert(pixels[455 * 320 + 297] == 1)
+    assert(pixels[442 * 320 + 304] == 0)
+    assert(pixels[462 * 320 + 16] == 0)
+}

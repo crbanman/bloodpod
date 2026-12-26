@@ -3,10 +3,10 @@
 An experimental bare-metal operating system in [Blood](https://github.com/anomalyco/blood)
 for the second-generation iPod touch (N72AP).
 
-The 320 × 480 test pattern and blinking square have run on a physical iPod.
-The kernel now shows [button presses and restart progress](docs/operations/00_development.md#expected-display).
-The new controls and reset request have only been tested in QEMU with simulated
-registers. Physical USB recovery remains unverified.
+BloodPod boots from RAM on a physical N72AP. Its [320 × 480 console](docs/operations/00_development.md#expected-display)
+shows the timer, button states and restart progress.
+On the configured test iPod, Power + Volume Up restarts into the picker, which
+defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 
 ## Run locally
 

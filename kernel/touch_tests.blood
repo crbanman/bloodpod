@@ -1,0 +1,18 @@
+test "Zephyr2 length is little-endian and must fit with framing" {
+    // EA 23 01 00 ... 80 01 8F 01. Length 291, byte sum 399.
+    let reply: [u32; 4] = [0x000123ea, 0, 0, 0x018f0180]
+    assert(touch_frame_length(reply[..], 291, 296) == 291)
+    assert(touch_frame_length(reply[..], 290, 296) == 0xffffffff)
+    assert(touch_frame_length(reply[..], 291, 295) == 0xffffffff)
+}
+
+test "Zephyr2 distinguishes idle from malformed replies" {
+    let reply: [u32; 4] = [0xeb, 0, 0, 0x00eb0000]
+    assert(touch_frame_length(reply[..], 512, 512) == 0)
+    assert(touch_frame_length(reply[0..3], 512, 512) == 0xffffffff)
+    reply[1] = 1
+    assert(touch_frame_length(reply[..], 512, 512) == 0xffffffff)
+    reply[0] = 0
+    reply[3] = 0x00010000
+    assert(touch_frame_length(reply[..], 512, 512) == 0xffffffff)
+}

@@ -1,12 +1,6 @@
-test "quadrants meet at the center" {
-    assert(color(159, 240, 0) == 0xff0000)
-    assert(color(160, 239, 0) == 0x00ff00)
-    assert(color(160, 240, 0) == 0x0000ff)
-}
-
 test "wrong size leaves the caller's buffer untouched" {
     let pixels: Vec<u32> = [42, 43]
-    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0) == 1)
+    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0, 0, 0xffffffff) == 1)
     assert(pixels[0] == 42)
     assert(pixels[1] == 43)
 }
@@ -20,12 +14,24 @@ test "timer phase starts dark and toggles across counter wrap" {
     assert(marker_phase(start, 0x80000) == 0)
 }
 
-test "only the inset square turns white" {
-    assert(color(16, 16, 0) == 0xff0000)
-    assert(color(16, 16, 1) == 0xffffff)
-    assert(color(47, 47, 1) == 0xffffff)
-    assert(color(15, 16, 1) == 0xff0000)
-    assert(color(16, 15, 1) == 0xff0000)
-    assert(color(48, 47, 1) == 0xff0000)
-    assert(color(47, 48, 1) == 0xff0000)
+test "heartbeat toggles only its inset square for the same timer sample" {
+    let dark = Vec.filled(320 * 480, 0u32)
+    let light = Vec.filled(320 * 480, 0u32)
+    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff) == 0)
+    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, 0xffffffff) == 0)
+    for i in 0..dark.len() {
+        let x = i % 320
+        let y = i / 320
+        assert((dark[i] != light[i]) == (x >= 16 && x < 30 && y >= 22 && y < 36))
+    }
+}
+
+test "timer refresh leaves static screen contents untouched" {
+    let pixels = Vec.filled(320 * 480, 0u32)
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff) == 0)
+    pixels[0] = 42
+    pixels[22 * 320 + 40] = 43
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, 0) == 0)
+    assert(pixels[0] == 42)
+    assert(pixels[22 * 320 + 40] == 43)
 }

@@ -5,13 +5,6 @@ pub fn marker_phase(start: u32, now: u32) -> u32 {
     ((now - start) >> 19) & 1
 }
 
-priv fn color(x: u64, y: u64, phase: u32) -> u32 {
-    if phase != 0 && x >= 16 && x < 48 && y >= 16 && y < 48 { return 0xffffff }
-    if x < 160 { return 0xff0000 }
-    if y < 240 { return 0x00ff00 }
-    0x0000ff
-}
-
 @overflow(wrap)
 priv fn rect(mut frame: [u32], x: u64, y: u64, width: u64, height: u64, fill: u32) {
     for row in y..(y + height) {
@@ -21,32 +14,76 @@ priv fn rect(mut frame: [u32], x: u64, y: u64, width: u64, height: u64, fill: u3
     }
 }
 
-priv fn indicators(mut frame: [u32], controls: u32) {
-    if controls & power() != 0 { rect(mut frame, 256, 16, 48, 12, 0xffffff) }
-    if controls & home() != 0 { rect(mut frame, 148, 440, 24, 24, 0xffffff) }
-    if controls & volume_up() != 0 {
-        rect(mut frame, 16, 104, 24, 8, 0xffffff)
-        rect(mut frame, 24, 96, 8, 24, 0xffffff)
-    }
-    if controls & volume_down() != 0 { rect(mut frame, 16, 148, 24, 8, 0xffffff) }
+priv fn background() -> u32 { 0x0e1721 }
 
+priv fn layout(mut frame: [u32]) {
+    rect(mut frame, 0, 0, 320, 480, background())
+    let white = 0xe6eef7u32
+    let muted = 0x94aabfu32
+    let mint = 0x4fe3bcu32
+    line(mut frame, 0, b"  BLOODPOD              ", white)
+    line(mut frame, 0, b"                   N72AP", mint)
+    rect(mut frame, 16, 56, 96, 4, 0xff6268)
+    rect(mut frame, 112, 56, 96, 4, mint)
+    rect(mut frame, 208, 56, 96, 4, 0x569bff)
+
+    line(mut frame, 3, b"CPU                     ", muted)
+    line(mut frame, 3, b"            ARM1176JZF-S", white)
+    line(mut frame, 5, b"DISPLAY                 ", muted)
+    line(mut frame, 5, b"        320X480 XRGB8888", white)
+    line(mut frame, 7, b"TIMER F                 ", muted)
+    rect(mut frame, 16, 194, 288, 2, 0x304152)
+
+    line(mut frame, 10, b"BUTTONS                 ", muted)
+    line(mut frame, 12, b"POWER                   ", white)
+    line(mut frame, 13, b"HOME                    ", white)
+    line(mut frame, 14, b"VOLUME +                ", white)
+    line(mut frame, 15, b"VOLUME -                ", white)
+    rect(mut frame, 16, 356, 288, 2, 0x304152)
+
+    line(mut frame, 19, b"POWER + VOLUME UP       ", white)
+}
+
+priv fn key_state(mut frame: [u32], row: u64, pressed: bool) {
+    let cells = if pressed { b" PRESSED" } else { b"RELEASED" }
+    let ink = if pressed { 0x4fe3bcu32 } else { 0x94aabfu32 }
+    for i in 0..8 { put_char(mut frame, 16 + i, row, cells[i], ink) }
+}
+
+priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
+    let mint = 0x4fe3bcu32
+    let muted = 0x94aabfu32
+    if changed & 15 != 0 { hex_word(mut frame, 10, controls & 15, muted) }
+    if changed & power() != 0 { key_state(mut frame, 12, controls & power() != 0) }
+    if changed & home() != 0 { key_state(mut frame, 13, controls & home() != 0) }
+    if changed & volume_up() != 0 { key_state(mut frame, 14, controls & volume_up() != 0) }
+    if changed & volume_down() != 0 { key_state(mut frame, 15, controls & volume_down() != 0) }
+
+    if changed & 0xf0 == 0 { return }
     let steps = controls >> 4
-    if steps == 0 { return }
-    rect(mut frame, 32, 404, 256, 12, 0x202020)
+    if changed & 0x80 != 0 {
+        let prompt = if steps == 8 { b"RELEASE TO RESTART      " } else { b"RESTART          HOLD 2S" }
+        let ink = if steps == 8 { mint } else { muted }
+        for i in 0..24 { put_char(mut frame, i, 18, prompt[i], ink) }
+    }
     for i in 0..8 {
-        if steps == 0 { break }
-        rect(mut frame, 32 + i * 32, 404, 32, 12, 0xffffff)
-        steps -= 1
+        rect(mut frame, 16 + i * 36, 442, 33, 12, if steps > 0 { mint } else { 0x304152 })
+        if steps > 0 { steps -= 1 }
     }
 }
 
-/// Fill one tightly packed 320 × 480 XRGB8888 surface. Reject other sizes before writing.
+/// The panel scans this buffer continuously. Only the first call clears it.
+/// Subsequent calls replace live cells in place, without a blank intermediate frame.
 @export("paint")
-pub fn paint(mut frame: [u32], phase: u32, controls: u32) -> u32 {
+pub fn paint(mut frame: [u32], phase: u32, controls: u32, timer: u32, previous: u32) -> u32 {
     if frame.len != 320 * 480 { return 1 }
-    for i in 0..frame.len {
-        frame[i] = color(i % 320, i / 320, phase)
+    let changed = controls ^ previous
+    if previous == 0xffffffff {
+        layout(mut frame)
+        changed = 0xff
     }
-    indicators(mut frame, controls)
+    rect(mut frame, 16, 22, 14, 14, if phase == 0 { 0x304152 } else { 0x4fe3bc })
+    hex_word(mut frame, 7, timer, 0x4fe3bc)
+    if changed != 0 { button_panel(mut frame, controls, changed) }
     0
 }

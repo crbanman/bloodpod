@@ -46,8 +46,12 @@ if $pc != (unsigned int)&paint || ($cpsr & 0xe0) != 0xc0
     echo Expected ARM state with IRQ and FIQ masked\n
     quit 1
 end
-if $sp != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
+if $sp + 8 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
     echo Stack or BSS initialization failed\n
+    quit 1
+end
+if *(unsigned int*)($sp + 4) != 0xffffffff || *(unsigned int*)$sp != 0xfff80000
+    echo Invalid initial controls or timer sample\n
     quit 1
 end
 if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0 || $r3 != 0
@@ -57,7 +61,7 @@ end
 
 define check_frame
     continue
-    if $pc != (unsigned int)&poll_timer || *(unsigned int*)&boot_status != 0
+    if $pc != (unsigned int)&poll_timer || $sp != (unsigned int)&stack_top || *(unsigned int*)&boot_status != 0
         echo Kernel failed before timer poll\n
         quit 1
     end
@@ -73,29 +77,34 @@ dump binary memory frame.xrgb $fb $end
 check_frame
 set {unsigned int}$timer = 0xffffffff
 check_frame
-set {unsigned int}$timer = 0
-continue
-if $pc != (unsigned int)&paint || $r2 != 1
-    echo Missing marker after counter wrap\n
-    quit 1
+define check_phase
+    set {unsigned int}$timer = $arg0
+    continue
+    if $pc != (unsigned int)&paint || $r2 != $arg1 || *(unsigned int*)$sp != $arg0
+        echo Unexpected marker phase or timer sample\n
+        quit 1
+    end
+    check_frame
 end
-check_frame
+check_phase 0 1
 dump binary memory marker.xrgb $fb $end
-set {unsigned int}$timer = 0x80000
-continue
-if $pc != (unsigned int)&paint || $r2 != 0
-    echo Marker did not switch off\n
-    quit 1
-end
-check_frame
+check_phase 0x80000 0
+# Restore the initial timer sample as well as the blink phase.
+check_phase 0xfff00000 1
+check_phase 0xfff80000 0
 dump binary memory restored.xrgb $fb $end
+set {unsigned int}$timer = 0x80000
 
 # Hold Power and Volume Up. Only settled keys or new progress should repaint.
 define check_controls
     set {unsigned int}$timer = 0x80000 + $arg0
     continue
-    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp != (unsigned int)&stack_top
+    if $pc != (unsigned int)&paint || $r3 != $arg1 || $sp + 8 != (unsigned int)&stack_top
         echo Unexpected button indicators or stack pointer\n
+        quit 1
+    end
+    if *(unsigned int*)$sp != *(unsigned int*)$timer || *(unsigned int*)($sp + 4) != $arg2
+        echo Wrong sample or previous controls for incremental redraw\n
         quit 1
     end
     check_frame
@@ -103,10 +112,11 @@ end
 set {unsigned int}$bank9 = 0
 set {unsigned int}$bank12 = 5
 check_frame
-check_controls 50000 0x05
-check_controls 1000000 0x45
+check_controls 50000 0x05 0
+check_controls 1000000 0x45 0x05
 dump binary memory controls.xrgb $fb $end
-check_controls 2000000 0x85
+check_controls 2000000 0x85 0x45
+dump binary memory release.xrgb $fb $end
 
 # The full bar must wait for a stable release before requesting a reset.
 set {unsigned int}$bank9 = 4

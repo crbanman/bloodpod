@@ -23,9 +23,10 @@ ARM image short. The project owner decides product direction and device operatio
 - Use assembly for machine state and ABI handoff. Keep algorithms in Blood.
   The kernel has no host runtime, allocator or OS services. Keep traps fatal and
   let missing symbols fail the link. Never replace a missing service with a success stub.
-- Keep the device untouched during ordinary development. Obtain explicit authorization
-  before a physical boot, reset or write. Keep firmware, device IDs, pairing records
-  and dumps outside the repository.
+- Keep ordinary development host-only. The owner authorizes RAM-only BloodPod uploads
+  and boots on the test iPod through the verified U-Boot `payload` target. Obtain
+  explicit authorization for other physical boots, resets or writes. Keep firmware,
+  device IDs, pairing records and dumps outside the repository.
 - Give each concept one owner. Change its tests and callers together. Delete superseded
   paths. Record cross-component constraints in docs and local reasons beside the code.
 

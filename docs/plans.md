@@ -5,9 +5,12 @@ constraints in the architecture notes.
 
 ## Next
 
-### Restart and reload on the iPod
-- On an approved boot, check all four buttons, early cancellation and restart on release. Confirm which OS starts.
-- Verify USB reconnect after a reset and the ability to load a replacement image even if the previous kernel hangs.
+### Touchscreen
+- Establish SPI4 communication with the Zephyr2 controller and check a real length reply.
+- Decode a first contact and show its position on the console.
+
+### Remaining hardware checks
+- After a hardware reset from a hung kernel, load a replacement FIT over USB and confirm it boots.
 
 ## Deferred
 

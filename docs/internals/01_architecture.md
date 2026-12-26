@@ -31,7 +31,14 @@ Before painting, startup checks both display enable bits and the window settings
 for a packed 320 × 480 XRGB8888 buffer at 0x0fc00000. Blood receives a slice
 length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-timer.c)
 at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
-indicators change. It never writes display or timer registers.
+indicators change. The kernel never writes display or timer registers.
+
+The two stack arguments to `paint` are the Timer F sample and previous controls.
+The first draw uses 0xffffffff for the previous controls and paints the layout.
+The panel reads from the same buffer throughout, so subsequent draws replace
+the marker, counter and changed controls in place. Clearing the display on each
+tick briefly exposes a blank screen. Startup supplies the ARM EABI byte fill
+that Clang uses for padded console rows.
 
 ## Buttons and reset
 
@@ -47,6 +54,15 @@ Only after a completed hold and stable release does startup follow
 and write 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L983-L991)
 at 0x3c800000. If execution continues, the CPU parks with status 4.
 This requires a running kernel and leaves the boot selection unchanged.
+
+## Touch input
+
+The [N72 board description](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L911-L943)
+places Zephyr2 on SPI4. The [length decoder](../../kernel/touch.blood) expects
+a [16-byte reply](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/input/touchscreen/zephyr2.c#L470-L497)
+packed into four little-endian words. It distinguishes idle from invalid input
+and reserves room for five framing bytes before accepting a nonempty payload.
+Only host tests call it. Startup leaves the controller untouched.
 
 ## What the boot tests cover
 

@@ -15,7 +15,7 @@ endif
 QEMU ?= qemu-system-arm
 GDB ?= gdb-multiarch
 
-.PHONY: verify test kernel fit smoke uboot-smoke recovery-smoke toolchain-test
+.PHONY: verify test deploy kernel fit smoke uboot-smoke recovery-smoke toolchain-test
 
 verify: test smoke
 	blood check
@@ -24,6 +24,11 @@ verify: test smoke
 
 test:
 	blood test
+	bash tests/deploy.sh
+
+# The only target that sends an image to physical hardware.
+deploy: verify
+	bash tools/deploy.sh
 
 toolchain-test: $(ARM_BLOOD)
 	cd build/arm/src && blood test compiler/codegen/target_spec_tests.blood compiler/codegen/target_profile_tests.blood compiler/drive_core/target_tests.blood
@@ -81,7 +86,7 @@ N72_BOOT = -device loader,file=$(UBOOT_OUT)/u-boot.bin,addr=0x0b000000,force-raw
 N72_FIT = -device loader,file=build/bloodpod.itb,addr=0x09000000,force-raw=on
 
 define check_frames
-	rm -f $(1)/{frame,marker,restored,controls}.xrgb
+	rm -f $(1)/{frame,marker,restored,controls,release}.xrgb
 	$(call run_qemu,$(2),$(3),$(4) -ex 'cd $(1)' -x $(abspath tests/boot.gdb))
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
