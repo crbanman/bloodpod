@@ -142,6 +142,10 @@ poll_usb:
     bl usb_poll
     cmp r0, #1
     beq restart
+    ldr r0, =battery_state
+    ldr r1, =BATTERY_WORDS
+    ldr r2, [r4]
+    bl battery_poll
     ldr r8, [r4]
     ldr r0, =event_state
     ldr r1, =STATE_WORDS

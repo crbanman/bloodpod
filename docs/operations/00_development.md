@@ -88,6 +88,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
+| `python3 tools/bloodpod.py battery` | Read voltage, estimated capacity, USB power, charger state and sample number |
 | `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py user-test` | Run the built-in user program, check preemption and fault recovery, and return to Home |
@@ -205,11 +206,18 @@ Dragging out cancels the tap. Tap **Home** at the top right to return.
 Volume Up switches directly to System and Volume Down to Console on release.
 A short press of the physical Home button returns home.
 
-System shows uptime, timer mode, interrupt count, USB configuration and
-touch status. `IRQ idle` means the kernel can wait for timer interrupts.
+System shows uptime, timer mode, interrupt count, USB configuration, battery
+and touch status. `IRQ idle` means the kernel can wait for timer interrupts.
 `polling` indicates the fallback path. USB shows the host's last configuration
 since bus reset. It cannot tell whether the cable is still attached.
 Touch reports and bad replies correspond to `frames` and `errors` in the USB log.
+
+The battery row refreshes about every two seconds. Millivolts show the latest
+reading. The percentage averages up to four estimates with a correction for
+load on battery power. Charging and battery age can still affect it. The power row
+uses the power chip's own status. `USB idle` means USB power is present
+and the charger reports no active charging. `USB timeout` is a charger
+timeout. A failed reading shows `unavailable` until the next valid sample.
 
 In the console, TIMER F shows the raw
 hexadecimal microsecond counter sampled at redraw. BUTTONS shows the debounced

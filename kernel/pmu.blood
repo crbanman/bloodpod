@@ -1,0 +1,77 @@
+// N72 U-Boot leaves I2C0 configured for the D1759 at 7-bit address 0x73.
+// A gated controller can hang a load. Check both gates before touching it.
+priv const I2C0: u32 = 0x3c600000
+priv const PMU_ERROR: u32 = 0x100
+
+priv fn i2c_store(offset: u32, value: u32) -> bool needs { Board } {
+    for _ in 0..5000 {
+        if Board.read(I2C0 + 0x10) == 0 {
+            Board.write(I2C0 + offset, value)
+            return true
+        }
+    }
+    false
+}
+
+// A byte completes on bus hold. Only the repeated START needs the
+// controller's STOP event. Bound work even if Timer F has stopped.
+@overflow(wrap)
+priv fn i2c_wait(event: u32) -> bool needs { Board } {
+    let start = Board.read(TIMER_F)
+    for _ in 0..10_000 {
+        let bits = Board.read(I2C0 + 0x20)
+        if bits != 0 {
+            if !i2c_store(0x20, bits) { return false }
+            if bits & event != 0 { return true }
+        }
+        if Board.read(TIMER_F) - start >= 2000 { break }
+    }
+    false
+}
+
+priv fn i2c_acked() -> bool needs { Board } {
+    i2c_wait(0x100) && Board.read(I2C0 + 4) & 1 == 0
+}
+
+priv fn i2c_send(byte: u32) -> bool needs { Board } {
+    i2c_store(12, byte) && i2c_store(0, 0x3fd1) && i2c_acked()
+}
+
+priv fn pmu_address(reg: u32) -> bool needs { Board } {
+    i2c_store(0x14, 1) && i2c_store(0x20, 0x3f00) &&
+    i2c_store(0, 0x3fc1) && i2c_store(12, 0xe6) && i2c_store(4, 0xf0) &&
+    i2c_acked() && i2c_send(reg)
+}
+
+priv fn pmu_read_byte() -> u32 needs { Board } {
+    if !i2c_store(4, 0xa0) || !i2c_store(0, 0x3fd1) || !i2c_wait(0x2000) { return PMU_ERROR | 4 }
+    if !i2c_store(0, 0x3fc1) || !i2c_store(12, 0xe7) || !i2c_store(4, 0xb0) || !i2c_acked() { return PMU_ERROR | 5 }
+    // NACK the single received byte.
+    if !i2c_store(0, 0x3f51) || !i2c_wait(0x100) { return PMU_ERROR | 6 }
+    Board.read(I2C0 + 12) & 255
+}
+
+// At most one transaction per foreground turn. Only the ADC control
+// register can receive data. Leave the charger and regulator settings alone.
+priv fn pmu_step(phase: u32) -> u32 needs { Board } {
+    if Board.read(CLOCK + 0x4c) & 0x10 != 0 || Board.read(CLOCK + 0x6c) & 0x800 != 0 { return PMU_ERROR | 1 }
+    // U-Boot enables bus-hold events. The controller's own slave
+    // address has no bearing on a master transaction.
+    if Board.read(I2C0) & 0x100 == 0 { return PMU_ERROR | 2 }
+    let registers = [4u32, 5, 2, 0x40, 2, 0x41, 0x42, 0x40, 0x31]
+    let reg = registers[phase]
+    let result = PMU_ERROR | 3
+    if pmu_address(reg) {
+        if reg == 0x40 {
+            let control = if phase == 3 { 0x14u32 } else { 0u32 }
+            result = if i2c_send(control) { 0 } else { PMU_ERROR | 7 }
+        } else {
+            result = pmu_read_byte()
+        }
+    }
+    // Always attempt a final STOP. The next transaction is at least 1 ms away.
+    let stop = i2c_store(4, 0x90)
+    let release = i2c_store(0, 0x3f51)
+    if !stop || !release { return PMU_ERROR | 8 }
+    result
+}

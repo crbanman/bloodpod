@@ -187,6 +187,38 @@ and writes 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9
 at 0x3c800000. If execution continues, the CPU parks with status 4.
 This requires a running kernel and leaves the boot selection unchanged.
 
+## Battery monitoring
+
+[The PMU driver](../../kernel/pmu.blood) uses the D1759 on I²C0 at address
+0x73. [N72 U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/pmu.c)
+sets up the pins and controller. Check both clock gates before reading
+controller registers. Each foreground turn performs at most one bounded
+transaction, with at least 1 ms between transactions and two seconds between
+samples. USB and System share the same completed sample.
+
+[Battery sampling](../../kernel/battery.blood) reads the
+[USB and charger flags](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/power/supply/apple-n72-pmu-power.c#L21-L39)
+separately. Only ADC control register 0x40 receives data, to start a channel
+4 conversion and stop it after success or failure. INT2 clears on read.
+Keep unrelated bits in RAM and discard stale completion before starting.
+The 10-bit result gives millivolts. Interpolate the
+[N72 open-circuit curve](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L113-L131)
+without pausing charging or changing current limits.
+
+USB idle is the reference for load compensation. The test iPod's drop from
+46% to 33% when unplugged implies about 36 mV of sag on this curve. On
+battery power, read backlight control (0x31) after stopping the ADC. Add
+36 mV for a lit screen or 18 mV for a dark one before lookup, using the
+[N72 backlight correction](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/power/supply/apple-n72-pmu-power.c#L443-L449).
+Report the rounded mean of up to four consecutive valid percentages.
+Voltage and power flags always describe the latest sample.
+
+Request 0x65 returns five little-endian words for result (low byte 0–4 for
+sampling, valid, bus failure, ADC timeout or invalid reading), power flags (USB present,
+charging and charger timeout in bits 0–2), millivolts, estimated percent and
+attempt count. Failed samples clear voltage and percentage. For a bus failure
+the next two bytes of the result identify the I²C step and sampling phase.
+
 ## Touch input
 
 The [N72 board description](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L911-L943)
@@ -292,7 +324,8 @@ panel responses in flat RAM. U-Boot programs the display window, processes the
 FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb).
 The tests observe the watchdog write in RAM. The direct boot also injects
 a stalled SPI transfer and a synthetic touch through the FIFO registers.
-It checks the resulting error and contact frames. [Synthetic USB events](../../tests/usb.gdb)
+It checks the resulting error and contact frames. [Simulated PMU replies](../../tests/battery.gdb)
+check register selection, ADC control and the System reading. [Synthetic USB events](../../tests/usb.gdb)
 check the endpoint buffers, [interrupted transfers](../../tests/transfer.gdb),
 log access and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,

@@ -4,9 +4,11 @@ priv fn system_layout(mut frame: [u32]) {
     stamp(mut frame, 3, b"SYSTEM                  ", 6)
     line(mut frame, 3, b"                   N72AP", QUIET)
     line(mut frame, 5, b"uptime                  ", QUIET)
-    line(mut frame, 7, b"timer                   ", QUIET)
-    line(mut frame, 8, b"interrupts              ", QUIET)
-    line(mut frame, 10, b"USB                     ", QUIET)
+    line(mut frame, 6, b"timer                   ", QUIET)
+    line(mut frame, 7, b"interrupts              ", QUIET)
+    line(mut frame, 8, b"USB                     ", QUIET)
+    line(mut frame, 9, b"battery est             ", QUIET)
+    line(mut frame, 10, b"power                   ", QUIET)
     line(mut frame, 12, b"touch                   ", QUIET)
     line(mut frame, 13, b"reports                 ", QUIET)
     line(mut frame, 14, b"bad replies             ", QUIET)
@@ -29,13 +31,14 @@ priv fn counter(mut frame: [u32], row: u64, value: u32) {
 priv fn system_status(mut frame: [u32], touch: [u32], log: [u32], seconds: u32) {
     uptime(mut frame, 5, seconds)
     if log[16] == 1 {
-        status_value(mut frame, 7, b"    IRQ idle", FOREGROUND)
+        status_value(mut frame, 6, b"    IRQ idle", FOREGROUND)
     } else {
-        status_value(mut frame, 7, b"     polling", ACCENT)
+        status_value(mut frame, 6, b"     polling", ACCENT)
     }
-    counter(mut frame, 8, log[17])
+    counter(mut frame, 7, log[17])
     let usb = if log[0] == 1 { b"  configured" } else { b"unconfigured" }
-    status_value(mut frame, 10, usb, FOREGROUND)
+    status_value(mut frame, 8, usb, FOREGROUND)
+    battery_status(mut frame, log[BATTERY..])
     if touch[0] == 0 {
         status_value(mut frame, 12, b"         off", QUIET)
     } else if touch[1] == 1 {
@@ -47,4 +50,40 @@ priv fn system_status(mut frame: [u32], touch: [u32], log: [u32], seconds: u32) 
     }
     counter(mut frame, 13, log[4])
     counter(mut frame, 14, log[3])
+}
+
+priv fn battery_status(mut frame: [u32], sample: [u32]) {
+    if sample[0] == 0 || sample[0] & 255 == BAT_BUS {
+        let text = if sample[0] == 0 { b"    sampling" } else { b" unavailable" }
+        status_value(mut frame, 9, text, QUIET)
+        status_value(mut frame, 10, b"          --", QUIET)
+        return
+    }
+    let flags = sample[1]
+    if flags & 1 == 0 {
+        status_value(mut frame, 10, b"     battery", FOREGROUND)
+    } else if flags & 4 != 0 {
+        status_value(mut frame, 10, b" USB timeout", ACCENT)
+    } else if flags & 2 != 0 {
+        status_value(mut frame, 10, b"    charging", FOREGROUND)
+    } else {
+        status_value(mut frame, 10, b"    USB idle", FOREGROUND)
+    }
+    if sample[0] != BAT_OK {
+        status_value(mut frame, 9, b" unavailable", QUIET)
+        return
+    }
+    let text = b"   % 0000 mV"
+    let digits = b"0123456789"
+    let percent = sample[3]
+    let mv = sample[2]
+    for i in 0..4 {
+        text[8 - i] = digits[mv % 10]
+        mv /= 10
+        if i < 3 && (i == 0 || percent > 0) {
+            text[2 - i] = digits[percent % 10]
+            percent /= 10
+        }
+    }
+    status_value(mut frame, 9, text, FOREGROUND)
 }

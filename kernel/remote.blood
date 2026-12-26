@@ -1,4 +1,4 @@
-// Tail of diagnostics, shared between EP0 and the following foreground
+// Input state in diagnostics, shared between EP0 and the following foreground
 // turn. Pending sample, held sample, last update, result and display word.
 // Samples hold one debounced key or one portrait contact.
 priv const REMOTE: u32 = USER_REPORT + 7

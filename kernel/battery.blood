@@ -1,0 +1,131 @@
+// Diagnostics suffix. Only the first five words are public: result,
+// power flags, millivolts, estimated percent and completed attempts.
+priv const BATTERY: u32 = REMOTE + 5
+priv const BAT_OK: u32 = 1
+priv const BAT_BUS: u32 = 2
+priv const BAT_TIMEOUT: u32 = 3
+priv const BAT_RANGE: u32 = 4
+
+// N72 open-circuit curve at 20 C. Use the midpoint at duplicate voltages.
+// Interpolate in small percent steps without an ARM runtime divide.
+priv fn battery_percent(mv: u32) -> u32 {
+    let volts = [3000u32, 3450, 3667, 3707, 3742, 3765, 3783, 3800, 3824, 3841, 3853,
+                 3877, 3888, 3912, 3941, 3965, 3994, 4023, 4047, 4094, 4129, 4150, 4200]
+    let levels = [0u32, 2, 3, 5, 9, 14, 18, 25, 34, 41, 45, 50, 55, 59, 64, 68, 73, 77, 82, 86, 91, 95, 100]
+    if mv <= volts[0] { return 0 }
+    for i in 1..volts.len {
+        if mv <= volts[i] {
+            let width = volts[i] - volts[i - 1]
+            let level = levels[i - 1]
+            let part = (mv - volts[i - 1]) * (levels[i] - level) + width / 2
+            while part >= width {
+                part -= width
+                level += 1
+            }
+            return level
+        }
+    }
+    100
+}
+
+// Average the new percentage with up to three preceding valid samples.
+// Keep the divisors constant on ARMv6. Never feed a rounded mean back in.
+priv fn smooth_percent(mut s: [u32], level: u32) -> u32 {
+    let mean = match s[12] {
+        0 => level
+        1 => (level + s[13] + 1) / 2
+        2 => (level + s[13] + s[14] + 1) / 3
+        _ => (level + s[13] + s[14] + s[15] + 2) / 4
+    }
+    s[15] = s[14]
+    s[14] = s[13]
+    s[13] = level
+    if s[12] < 3 { s[12] += 1 }
+    mean
+}
+
+@overflow(wrap)
+priv fn finish_battery(mut s: [u32], result: u32, correction_mv: u32) {
+    s[0] = result
+    s[1] = if result & 255 == BAT_BUS { 0 } else { s[7] }
+    s[2] = 0
+    s[3] = 0
+    if result == BAT_OK {
+        s[2] = 2500 + s[8] * 2000 / 1024
+        let level = battery_percent(s[2] + correction_mv)
+        s[3] = smooth_percent(mut s, level)
+    } else {
+        s[12] = 0
+    }
+    s[4] += 1
+    s[5] = 0
+}
+
+// Private words: phase, last STOP time, power flags, ADC bits, polls,
+// pending result and other clear-on-read INT2 events.
+priv fn battery_reply(mut s: [u32], value: u32) {
+    let phase = s[5]
+    if value >= PMU_ERROR {
+        // Preserve the failing phase and I2C step across ADC cleanup.
+        let fault = BAT_BUS | ((value & 255) << 8) | (phase << 16)
+        if phase >= 3 && phase < 7 {
+            s[10] = fault
+            s[5] = 7
+        } else {
+            finish_battery(mut s, fault, 0)
+        }
+        return
+    }
+    if phase == 2 || phase == 4 { s[11] |= value & 0xdf }
+    match phase {
+        0 => { s[7] = (value >> 3) & 1 }
+        1 => {
+            if value & 6 != 0 { s[7] |= 2 }
+            if value & 32 != 0 { s[7] |= 4 }
+        }
+        2 => { s[9] = 0 } // Discard stale ADC completion before starting.
+        3 => { s[10] = BAT_OK }
+        4 => {
+            if value & 32 == 0 {
+                s[9] += 1
+                if s[9] >= 40 {
+                    s[10] = BAT_TIMEOUT
+                    s[5] = 7
+                }
+                return
+            }
+        }
+        5 => { s[8] = value & 3 }
+        6 => {
+            s[8] |= value << 2
+            if s[8] == 0 || s[8] == 1023 { s[10] = BAT_RANGE }
+        }
+        7 => {
+            // Only battery-powered samples need the backlight status.
+            if s[10] != BAT_OK || s[7] & 1 != 0 {
+                finish_battery(mut s, s[10], 0)
+                return
+            }
+        }
+        _ => {
+            // Relative to USB idle, the test N72 lost about 36 mV under
+            // load. The backlight accounts for about 18 mV of that load.
+            let correction = if value & 5 != 0 { 36u32 } else { 18u32 }
+            finish_battery(mut s, BAT_OK, correction)
+            return
+        }
+    }
+    s[5] += 1
+}
+
+@export("battery_poll")
+@overflow(wrap)
+pub fn battery_poll(mut s: [u32], now: u32) {
+    let gap = if s[5] == 0 { 2_000_000u32 } else { 1000u32 }
+    if (s[0] != 0 || s[5] != 0) && now - s[6] < gap { return }
+    provide { Board } {
+        let reply = pmu_step(s[5])
+        s[6] = Board.read(TIMER_F)
+        battery_reply(mut s, reply)
+    }
+}

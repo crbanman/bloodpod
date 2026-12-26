@@ -31,7 +31,7 @@ test "canceling restart restores all idle screens exactly" {
     let idle = Vec.filled(320 * 480, 0u32)
     let live = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
-    let log = [0u32; 20]
+    let log = empty_log()
     for screen in [0u32, CONSOLE, SYSTEM] {
         let holding = screen | PROMPT | DISMISS | HOME
         assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, 0xffffffff, touch[..], log[..], 0) == 0)
@@ -45,7 +45,12 @@ test "refreshing System and switching screens leaves no stale digits or labels" 
     let live = Vec.filled(320 * 480, 0u32)
     let expected = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
-    let log = [0xffffffffu32; 20]
+    let log = empty_log()
+    for i in 0..20 { log[i] = 0xffffffff }
+    log[BATTERY] = BAT_OK
+    log[BATTERY + 1] = 3
+    log[BATTERY + 2] = 4200
+    log[BATTERY + 3] = 100
     touch[0] = 18
     touch[1] = 1
     assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, SYSTEM, 0, 0xffffffff, touch[..], log[..], 0xffffffff) == 0)
@@ -54,6 +59,7 @@ test "refreshing System and switching screens leaves no stale digits or labels" 
     log[4] = 123
     log[16] = 1
     log[17] = 42
+    log[BATTERY] = BAT_BUS
     touch[1] = 0
     let previous = SYSTEM
     for screen in [SYSTEM, CONSOLE, SYSTEM, 0u32] {

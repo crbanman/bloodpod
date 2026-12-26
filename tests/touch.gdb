@@ -164,6 +164,7 @@ set {unsigned int}($s + 4) = 0x80a000e4
 expect_view 0x20
 lift
 expect_view 0x200
+source ../tests/battery.gdb
 set {unsigned int}$timer = $reset_start + 1200000
 expect_view 0x200
 dump binary memory system.xrgb $fb $end

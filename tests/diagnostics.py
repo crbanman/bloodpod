@@ -159,3 +159,28 @@ with patch("fcntl.ioctl", side_effect=ram_packet), contextlib.redirect_stdout(io
     assert packets == [struct.pack("<III", 0x4250, len(data), crc),
                        struct.pack("<HH", 0, 8) + data[:60],
                        struct.pack("<HH", 1, 8) + data[60:], (0x63, 8, 0, b"")]
+
+
+def battery_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    assert (request, value, index, size) == (0x65, 0x4250, 0, 20)
+    return struct.pack("<5I", *next(samples))
+
+
+battery = reader["battery"]
+samples = iter([(1, 1, 4000, 74, 1), (1, 3, 4001, 74, 2), (3, 1, 0, 0, 3),
+                (0x40402, 0, 0, 0, 4), (1, 0, 4000, 101, 5)])
+output = io.StringIO()
+with patch.dict(battery.__globals__, control=battery_packet), contextlib.redirect_stdout(output):
+    battery(None)
+    battery(None)
+    assert "74% estimated  4000 mV  USB power, not charging" in output.getvalue()
+    assert "4001 mV  USB power, charging" in output.getvalue()
+    for message in ("ADC timeout", "I2C repeated start, phase 4", "Invalid BloodPod battery report"):
+        try:
+            battery(None)
+        except SystemExit as exc:
+            assert message in str(exc)
+        else:
+            raise AssertionError("Printed invalid battery data")

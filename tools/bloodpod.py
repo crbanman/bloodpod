@@ -152,6 +152,43 @@ def write_output(path, data):
         Path(path).write_bytes(data)
 
 
+def battery(fd):
+    status(fd)
+    try:
+        packet = control(fd, 0x65, 0x4250, 0, 20)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support battery diagnostics.")
+        raise
+    code, flags, mv, percent, sample = struct.unpack("<5I", packet)
+    result = code & 255
+    if (result > 4 or flags > 7 or percent > 100
+            or (result == 1 and not 2500 < mv < 4500)
+            or (result != 1 and (mv or percent))):
+        sys.exit("Invalid BloodPod battery report")
+    if result == 0:
+        print("Battery sampling")
+        return
+    if result == 2:
+        steps = ("unknown", "clock gated", "controller inactive", "register select",
+                 "repeated start", "read address", "read byte", "ADC control", "stop")
+        step = (code >> 8) & 255
+        detail = steps[step] if step < len(steps) else "unknown"
+        sys.exit(f"Battery unavailable (I2C {detail}, phase {code >> 16}, sample {sample})")
+    if not flags & 1:
+        power = "on battery"
+    elif flags & 4:
+        power = "USB power, charger timeout"
+    elif flags & 2:
+        power = "USB power, charging"
+    else:
+        power = "USB power, not charging"
+    if result != 1:
+        reason = "ADC timeout" if result == 3 else "invalid ADC reading"
+        sys.exit(f"Battery unavailable ({reason}, sample {sample})  {power}")
+    print(f"Battery {percent}% estimated  {mv} mV  {power}  sample {sample}")
+
+
 def memory(fd):
     status(fd)
     packet = control(fd, 0x57, 0x4250, 0, 56)
@@ -371,6 +408,7 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
+    commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
     commands.add_parser("transfer", help="show RAM buffer and upload progress")
     commands.add_parser("put", help="upload or resume into RAM").add_argument("path", help="file or - for stdin")
@@ -399,6 +437,8 @@ def main():
             print(drive(handle, options))
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
+        elif command == "battery":
+            battery(handle)
         elif command == "timer":
             status(handle)
             now, mode, ticks, waits, latch = struct.unpack("<5I", control(handle, 0x54, 0x4250, 0, 20))

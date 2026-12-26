@@ -5,7 +5,7 @@ constraints in the architecture notes.
 
 ## Handheld hardware
 
-- **Power.** Read battery level and charging state, then verify sleep and wake on the iPod.
+- **Power.** Implement sleep and wake and verify both on the iPod.
 - **Display.** Control backlight brightness and support efficient full-frame and partial updates.
 - **Storage.** Identify the storage hardware and layout using read-only probes.
 - **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.

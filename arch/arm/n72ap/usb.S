@@ -5,7 +5,9 @@
 .global DIAG_WORDS
 .global REMOTE_WORDS
 .equ REMOTE_WORDS, 5
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS
+.global BATTERY_WORDS
+.equ BATTERY_WORDS, 16
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -30,6 +32,9 @@ user_report:
 .global remote_input
 remote_input:
     .space REMOTE_WORDS * 4
+.global battery_state
+battery_state:
+    .space BATTERY_WORDS * 4
 
 .section .text.usb, "ax"
 .global usb_poll

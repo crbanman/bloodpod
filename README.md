@@ -4,7 +4,7 @@ An experimental bare-metal operating system in [Blood](https://github.com/anomal
 for the second-generation iPod touch (N72AP).
 
 BloodPod boots from RAM on a physical N72AP. On the 320 × 480 display,
-Volume Up opens **System** for live status and Volume Down opens the
+Volume Up opens **System** for live battery and kernel status. Volume Down opens the
 [diagnostics console](docs/operations/00_development.md#expected-display).
 Briefly press Home to return. The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
 uses the iPod’s own firmware and calibration for navigation and live coordinates.
