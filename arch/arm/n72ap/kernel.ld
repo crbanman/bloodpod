@@ -7,7 +7,10 @@ MEMORY {
 }
 
 SECTIONS {
-    .text : { KEEP(*(.text.boot)) *(.text*) } > kernel
+    .text : { KEEP(*(.text.boot)) *(.text*) text_end = .; } > kernel
+    /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
+    .note.gnu.build-id : ALIGN(4) { build_id = . + 16; *(.note.gnu.build-id) } > kernel
+    ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
     .rodata : { *(.rodata*) } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
     .data : { *(.data*) } > kernel
@@ -22,6 +25,8 @@ SECTIONS {
         bss_end = .;
     } > kernel
     .stack (NOLOAD) : ALIGN(8) {
+        . += 4K;
+        panic_stack_top = .;
         . += 4K;
         irq_stack_top = .;
         . += 16K;

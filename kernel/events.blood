@@ -49,12 +49,25 @@ priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
     value
 }
 
-// State holds the four debounce words, phase, display word and Home press time/armed flag.
+// Count complete seconds in the foreground. Fault handlers must not read
+// a peripheral to report time. Keep the fraction across Timer F wrap.
+@overflow(wrap)
+priv fn update_uptime(mut state: [u32], now: u32) {
+    let elapsed = now - state[8]
+    if elapsed >= 1000000 {
+        let seconds = elapsed / 1000000
+        state[8] += seconds * 1000000
+        state[9] += seconds
+    }
+}
+
+// Debounce, phase, display word, Home press time/armed flag and clock.
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
     start: u32, now: u32, bank9: u32, bank12: u32,
 ) -> u32 {
+    update_uptime(mut state, now)
     let keys = poll_controls(mut state, bank9, bank12, now)
     if keys == 0x80000000 { return 2 }
 

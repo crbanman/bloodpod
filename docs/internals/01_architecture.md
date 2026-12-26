@@ -58,7 +58,7 @@ that Clang uses for padded console rows.
 
 [ARM1176 startup](../../arch/arm/n72ap/irq.S) points VBAR at a 32-byte aligned
 vector table in the kernel and reserves a separate IRQ stack. The low page
-stays untouched. Unexpected exceptions park with boot status 5.
+stays untouched. Fatal exceptions use the panic path below.
 
 The [timer driver](../../kernel/timer.blood) uses [channel 5](https://theapplewiki.com/wiki/S5L8720/Hardware_-_Timers)
 at 0x3c7000c0, separate from U-Boot's Timer F at 0x3c7000a0. It unmasks only
@@ -81,6 +81,25 @@ and touch changes and drains the four-entry FIFO with IRQs masked. It paints
 only changed controls and rows. A full queue keeps older events, so the next
 turn compares inputs with the last values dispatched. Button and USB restart
 requests bypass the queue.
+
+## Fatal faults
+
+Once startup has verified the display and installed the vectors, the
+[panic entry](../../arch/arm/n72ap/panic.S) saves the first fault in BSS,
+masks interrupts and gives the [renderer](../../kernel/panic.blood) its own
+4 KiB stack. A second fault parks immediately. The renderer uses only RAM
+and the framebuffer. Uptime counts whole seconds through the last event
+turn, assuming turns stay less than one Timer F wrap apart.
+
+Blood traps keep boot status 2. PC points to the ARM call into the trap,
+LR is its continuation and site identifies the compiler's trap descriptor.
+Unexpected ARM exceptions keep status 5. The handler uses the saved status
+to select the interrupted SVC or IRQ register bank. For a supervisor call
+from SVC, LR already holds the exception return address. The
+[ARM exception offsets](https://documentation-service.arm.com/static/5e9578fe8259fe2368e2c274#page=94)
+give the instruction address for synchronous faults. For a data abort the
+[ARM1176 fault address register](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=200)
+is shown raw. An imprecise abort can leave both PC and FAR inconclusive.
 
 ## Buttons and reset
 

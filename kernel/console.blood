@@ -99,10 +99,14 @@ priv fn line(mut frame: [u32], row: u64, cells: [u8; 24], ink: u32) {
 }
 
 priv fn hex_word(mut frame: [u32], row: u64, value: u32, ink: u32) {
+    hex_at(mut frame, 16, row, value, ink)
+}
+
+priv fn hex_at(mut frame: [u32], col: u64, row: u64, value: u32, ink: u32) {
     let digits = b"0123456789ABCDEF"
     let bits = value
     for i in 0..8 {
-        put_char(mut frame, 16 + i, row, digits[bits >> 28], ink)
+        put_char(mut frame, col + i, row, digits[bits >> 28], ink)
         bits = bits << 4
     }
 }

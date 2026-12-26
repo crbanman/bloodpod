@@ -3,19 +3,14 @@
 .section .text.irq, "ax"
 .balign 32
 vectors:
-    b unexpected
-    b unexpected
-    b unexpected
-    b unexpected
-    b unexpected
-    b unexpected
+    b panic_reserved
+    b panic_undefined
+    b panic_svc
+    b panic_prefetch
+    b panic_data
+    b panic_reserved
     b irq_entry
-    b unexpected
-
-unexpected:
-    cpsid if
-    mov r0, #5
-    b finish
+    b panic_fiq
 
 irq_entry:
     @ IRQ has banked sp/lr. Preserve every unbanked caller-saved register.

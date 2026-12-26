@@ -51,6 +51,8 @@ check_sctlr:
     bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
+    ldr r0, =second_start
+    str r5, [r0]
     mov r8, r5
     ldr r9, =touch_image
     ldr r9, [r9]         @ Zero in the public FIT
@@ -82,7 +84,7 @@ poll_timer:
     beq restart
     ldr r8, [r4]
     ldr r0, =event_state
-    mov r1, #8
+    mov r1, #10
     ldr r2, =event_queue
     mov r3, #EVENT_WORDS
     ldr r10, =framebuffer
@@ -121,16 +123,6 @@ bad_display:
     mov r0, #3
     b finish
 
-.global __blood_trap_integer_overflow
-__blood_trap_integer_overflow:
-.global __blood_trap_bounds_check
-.type __blood_trap_bounds_check, %function
-__blood_trap_bounds_check:
-.global __blood_trap_assertion_failed
-.type __blood_trap_assertion_failed, %function
-__blood_trap_assertion_failed:
-    mov r0, #2
-
 .global finish
 finish:
     ldr r1, =boot_status
@@ -152,6 +144,11 @@ event_state:
 console_state:
     .space 8               @ Phase and display word
     .space 8               @ Home press time and armed flag
+second_start:
+    .space 4
+.global uptime_seconds
+uptime_seconds:
+    .space 4
 .global event_queue, EVENT_WORDS
 event_queue:
     .space EVENT_WORDS * 4

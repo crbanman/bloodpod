@@ -29,6 +29,9 @@ test:
 
 # The only target that sends an image to physical hardware.
 deploy: verify
+	mkdir -p build/symbols
+	id=$$(LC_ALL=C readelf -n build/bloodpod.elf | awk '/Build ID:/ {print $$3}'); \
+	    test "$${#id}" = 16; cp build/bloodpod.elf "build/symbols/$$id.elf"
 ifdef TOUCH_DIR
 	umask 077; work=$$(mktemp -d /tmp/bloodpod-touch.XXXXXXXX); \
 	trap 'rm -rf "$$work"' EXIT; \
@@ -61,10 +64,11 @@ kernel: build/arm/casts/sysroot.k2
 	grep -Fxq 'target: armv6kz-unknown-none-eabi' build/ir/MANIFEST.txt
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
+	clang $(ARM) -c $(BOARD)/panic.S -o build/obj/panic.o
 	clang $(ARM) -c $(BOARD)/irq.S -o build/obj/irq.o
 	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
 	clang $(ARM) -c $(BOARD)/usb.S -o build/obj/usb.o
-	ld.lld -m armelf --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
+	ld.lld -m armelf --build-id=fast --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
 
 ifneq ($(wildcard .local/fit-tools/usr/bin/mkimage),)
 deploy fit: private export PATH := $(CURDIR)/.local/fit-tools/usr/bin:$(PATH)
@@ -114,9 +118,10 @@ define check_frames
 endef
 
 smoke: fit
-	rm -f build/{contact,timeout,home,pressed,ready}.xrgb
+	rm -f build/{contact,timeout,home,pressed,ready,assertion,bounds,undefined,abort}.xrgb build/{assertion,bounds}.bin
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb
+	python3 tests/panic.py
 
 HANDOFF = -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw)
 

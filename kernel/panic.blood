@@ -1,0 +1,64 @@
+// Keep this path independent of drivers, the event queue and console state.
+// panic.S supplies the reason, PC, LR, SP, status, site or FAR, elapsed
+// seconds and two build ID words in display order.
+priv fn panic_reason(reason: u32) -> [u8; 24] {
+    match reason {
+        1 => b"BOUNDS CHECK FAILED     ",
+        2 => b"INTEGER OVERFLOW        ",
+        3 => b"ASSERTION FAILED        ",
+        4 => b"UNDEFINED INSTRUCTION   ",
+        5 => b"SUPERVISOR CALL         ",
+        6 => b"PREFETCH ABORT          ",
+        7 => b"DATA ABORT              ",
+        8 => b"UNEXPECTED FIQ          ",
+        _ => b"UNEXPECTED EXCEPTION    ",
+    }
+}
+
+priv fn panic_time(mut frame: [u32], seconds: u32) {
+    let digits = b"0123456789"
+    let groups = [seconds % 60, seconds / 60 % 60, seconds / 3600]
+    for i in 0..3 {
+        let col = 23 - 3 * i
+        put_char(mut frame, col, 15, digits[groups[i] % 10], FOREGROUND)
+        put_char(mut frame, col - 1, 15, digits[groups[i] / 10 % 10], FOREGROUND)
+        if i < 2 { put_char(mut frame, col - 2, 15, ':', QUIET) }
+    }
+    let extra = seconds / 360000
+    for i in 0..5 {
+        if extra == 0 { break }
+        put_char(mut frame, 15 - i, 15, digits[extra % 10], FOREGROUND)
+        extra /= 10
+    }
+}
+
+@export("paint_panic")
+pub fn paint_panic(mut frame: [u32], fault: [u32]) {
+    if frame.len != 320 * 480 || fault.len != 9 { return }
+    rect(mut frame, 0, 0, 320, 480, BACKGROUND)
+    wordmark(mut frame)
+    let title = b"PANIC"
+    rect(mut frame, 236, 21, 72, 26, ACCENT)
+    for i in 0..5 { letter(mut frame, 243 + 12 * i, 27, title[i], BACKGROUND, ACCENT) }
+    rect(mut frame, 16, 65, 288, 1, RULE)
+    line(mut frame, 3, panic_reason(fault[0]), ACCENT)
+    line(mut frame, 5, b"pc            0x        ", QUIET)
+    line(mut frame, 7, b"lr            0x        ", QUIET)
+    line(mut frame, 9, b"sp            0x        ", QUIET)
+    line(mut frame, 11, b"status        0x        ", QUIET)
+    for i in 1..5 { hex_word(mut frame, 3 + i * 2, fault[i], FOREGROUND) }
+    if fault[0] <= 3 {
+        line(mut frame, 13, b"site          0x        ", QUIET)
+        hex_word(mut frame, 13, fault[5], FOREGROUND)
+    } else if fault[0] == 7 {
+        line(mut frame, 13, b"far           0x        ", QUIET)
+        hex_word(mut frame, 13, fault[5], FOREGROUND)
+    }
+    line(mut frame, 15, b"uptime                  ", QUIET)
+    panic_time(mut frame, fault[6])
+    line(mut frame, 17, b"build                   ", QUIET)
+    hex_at(mut frame, 8, 17, fault[7], FOREGROUND)
+    hex_word(mut frame, 17, fault[8], FOREGROUND)
+    rect(mut frame, 16, 400, 288, 1, RULE)
+    stamp(mut frame, 20, b"SYSTEM HALTED           ", 13)
+}

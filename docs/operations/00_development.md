@@ -147,6 +147,21 @@ requires a hardware restart.
 
 ## Diagnose a failure
 
+If **PANIC** appears, photograph the screen before a hardware restart.
+The kernel has halted, so USB commands and the button gesture are unavailable.
+From the repository root, substitute the hex values shown on the screen.
+
+```sh
+python3 tools/panic.py BUILD PC [SITE]
+```
+
+Omit the last argument when there is no `site` row. The [decoder](../../tools/panic.py)
+checks the build ID and reports the code symbol and offset. A Blood site can
+also identify an inlined function and its expression number. Expression numbers
+are compiler identifiers, distinct from source line numbers. `make deploy`
+saves the kernel ELF under `build/symbols/` before sending the FIT. Keep that
+directory to investigate older builds. The current ELF also works if its ID matches.
+
 - Inspect the target triple and layout in `build/ir/`. Only unsigned integer
   casts from std are available to the kernel. A missing runtime symbol needs
   a real board implementation or a change in the calling code.

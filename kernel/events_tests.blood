@@ -19,11 +19,12 @@ test "full FIFO keeps older events and wraps after a partial drain" {
 }
 
 test "one turn handles a tick, stable button and contact together without a second paint" {
-    let s = [0u32; 8]
+    let s = [0u32; 10]
     let q = [0u32; 10]
     let touch = [0u32; 10]
     let frame = Vec.filled(320 * 480, 0u32)
     let start = 0xfff80000u32
+    s[8] = start
     assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), start, start, 0, 1) == 0)
     touch[1] = 0x80a000ef
     assert(post(mut q[..], TICK_EVENT, 0))
@@ -36,7 +37,7 @@ test "one turn handles a tick, stable button and contact together without a seco
 }
 
 test "a stable restart release bypasses even a full queue" {
-    let s = [0u32; 8]
+    let s = [0u32; 10]
     let q = [0u32; 10]
     let touch = [0u32; 10]
     let frame = [0u32; 1]

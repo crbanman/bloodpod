@@ -214,6 +214,10 @@ if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 2
     quit 1
 end
 
+if !$uboot
+    source ../tests/panic.gdb
+end
+
 define reject_display
     set $reg = $clcd + $arg0
     set $saved = *(unsigned int*)$reg
