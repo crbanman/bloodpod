@@ -18,13 +18,26 @@ priv fn touch_frame_length(reply: [u32], max_payload: u32, buffer_bytes: u32) ->
 }
 
 // Signed sensor coordinates, nominal 5000 x 7500 surface with bottom-left origin.
-// Both axes have the same scale. Clamp negative and overscan samples at the edge.
-priv fn touch_axis(raw: u32, last: u32) -> u32 {
-    if raw >= 0x8000 { return 0 }
-    let scaled = raw * 8 / 125
+// Median origin correction from two passes over nine targets on the test
+// N72, in sensor units. The controller reports the nominal dimensions.
+priv const TOUCH_X_OFFSET: u32 = 184
+priv const TOUCH_Y_OFFSET: u32 = 286
+
+// Translate the signed sample before clamping so the edges stay reachable.
+priv fn touch_axis(raw: u32, offset: u32, last: u32) -> u32 {
+    let shifted = raw + offset
+    if raw >= 0x8000 {
+        if shifted < 0x10000 { return 0 }
+        shifted -= 0x10000
+    }
+    let scaled = shifted * 8 / 125
     if scaled > last { return last }
     scaled
 }
+
+// A single finger ends with event 7 and both force axes at zero on N72.
+// Keep this distinct from a weak sample until the foreground consumes it.
+priv const FINGER_END: u32 = 2
 
 // Bit 31 marks a contact so the top left corner is distinct from release (zero).
 // Validate the entire record table before considering any one contact.
@@ -48,9 +61,12 @@ priv fn touch_contact(packet: [u32], command: u32) -> u32 {
     }
     for i in 0u32..count {
         let p = 5 + header + i * stride
-        if little16(packet, p + 18) != 0 && little16(packet, p + 20) != 0 {
-            let x = touch_axis(little16(packet, p + 4), 319)
-            let y = 479 - touch_axis(little16(packet, p + 6), 479)
+        let major = little16(packet, p + 18)
+        let minor = little16(packet, p + 20)
+        if count == 1 && packet[p + 1] == 7 && major == 0 && minor == 0 { return FINGER_END }
+        if major != 0 && minor != 0 {
+            let x = touch_axis(little16(packet, p + 4), TOUCH_X_OFFSET, 319)
+            let y = 479 - touch_axis(little16(packet, p + 6), TOUCH_Y_OFFSET, 479)
             return 0x80000000 | (x << 16) | y
         }
     }

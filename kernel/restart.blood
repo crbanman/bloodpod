@@ -6,15 +6,13 @@ priv const BUTTON_HEIGHT: u64 = 48
 priv const CHOICE_WIDTH: u64 = 136
 priv const CONFIRM_X: u64 = 168
 
-priv fn panel_target(prompt: bool, position: u32) -> u32 {
-    let x = (position >> 16).to_u64()
-    let y = (position & 511).to_u64()
-    if x < 16 || x >= 304 { return 0 }
+priv fn panel_target(prompt: bool, position: u32, pad: u64) -> u32 {
     if !prompt {
-        if y >= RESTART_Y && y < RESTART_Y + BUTTON_HEIGHT { return RESTART }
-    } else if y >= CHOICE_Y && y < CHOICE_Y + BUTTON_HEIGHT {
-        if x < 16 + CHOICE_WIDTH { return DISMISS }
-        if x >= CONFIRM_X { return CONFIRM }
+        if inside(position, 16, RESTART_Y, 288, BUTTON_HEIGHT, pad) { return RESTART }
+    } else {
+        if inside(position, 16, CHOICE_Y, CHOICE_WIDTH, BUTTON_HEIGHT, pad) { return DISMISS }
+        // Keep the destructive confirmation inside its painted bounds throughout.
+        if inside(position, CONFIRM_X, CHOICE_Y, CHOICE_WIDTH, BUTTON_HEIGHT, 0) { return CONFIRM }
     }
     0
 }
@@ -34,11 +32,11 @@ priv fn route(view: u32, input: Input) -> u32 {
         if input.value == POWER { return base | RESTART }
     }
     if input.kind == DOWN {
-        let hit = panel_target(prompt, input.value)
+        let hit = panel_target(prompt, input.value, 0)
         if hit != 0 { return base | hit }
     }
     if armed != 0 {
-        if input.kind == MOVE && panel_target(prompt, input.value) == armed { return view }
+        if input.kind == MOVE && panel_target(prompt, input.value, TOUCH_SLOP) == armed { return view }
         if input.kind == LIFT || input.kind == KEY_UP {
             if armed == RESTART { return base | PROMPT }
             if armed == DISMISS { return base & SCREEN }

@@ -18,7 +18,7 @@ test "Zephyr2 distinguishes idle from malformed replies" {
     assert(touch_frame_length(reply[..], 512, 512) == 0xffffffff)
 }
 
-// Two records. The first has no pressure, the second is at the center.
+// Two records. The first has no pressure, the second is at the nominal sensor center.
 priv fn sample_contact(mut p: [u32]) {
     p[0] = 0xeb
     p[2] = 82
@@ -45,8 +45,8 @@ priv fn seal_sample(mut p: [u32]) {
 test "touch finds the first pressed finger and distinguishes an edge from release" {
     let p: [u32; 87] = [0; 87]
     sample_contact(mut p[..])
-    assert(touch_contact(p[..], 0x1eb) == 0x80a000ef)
-    p[61] = 255
+    assert(touch_contact(p[..], 0x1eb) == 0x80ab00dd)
+    p[61] = 0x48 // -184 in the signed sensor coordinate
     p[62] = 255
     p[64] = 31
     seal_sample(mut p[..])
@@ -116,12 +116,12 @@ test "controller boot checks acknowledgements and negotiates alternating frame q
     clear_packet(mut p[..], 87)
     sample_contact(mut p[..])
     assert(touch_step(mut s[..], mut p[..], cal[..]) == 0)
-    assert(s[1] == 0x80a000ef && s[4] == 0x2eb)
+    assert(s[1] == 0x80ab00dd && s[4] == 0x2eb)
     assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0010)
     command_packet(mut p[..], 0xeb, 16)
     assert(touch_step(mut s[..], mut p[..], cal[..]) == 0)
     // An empty queue carries no evidence of a release.
-    assert(s[1] == 0x80a000ef && s[4] == 0x1eb)
+    assert(s[1] == 0x80ab00dd && s[4] == 0x1eb)
     assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0010)
     command_packet(mut p[..], 0x52eb, 16)
     assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0057)
@@ -170,4 +170,31 @@ test "short pressure drops preserve the displayed contact across timer wrap" {
     s[1] = 0
     assert(touch_value(mut s[..], 0, 59983) == 0x80a000ef)
     assert(touch_value(mut s[..], 0, 59984) == 0)
+}
+
+test "a zero-force finger end releases before the next quick tap" {
+    let p = [0u32; 87]
+    sample_contact(mut p[..])
+    p[21] = 1
+    p[30] = 7
+    seal_sample(mut p[..])
+    let s = [0u32; 10]
+    s[1] = 0x801c01c5
+    s[8] = touch_value(mut s[..], 0, 1000)
+    s[1] = touch_contact(p[..], 0x1eb)
+    assert(touch_value(mut s[..], 0, 17000) == 0)
+}
+
+test "a tap aimed at the lower left control maps near its center" {
+    let p = [0u32; 87]
+    sample_contact(mut p[..])
+    p[61] = 0xee
+    p[62] = 1
+    p[63] = 0x23
+    p[64] = 1
+    seal_sample(mut p[..])
+    let point = touch_contact(p[..], 0x1eb)
+    let x = (point >> 16) & 511
+    let y = point & 511
+    assert(x >= 32 && x <= 48 && y >= 432 && y <= 448)
 }

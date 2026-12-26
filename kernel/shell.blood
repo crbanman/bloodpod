@@ -21,23 +21,29 @@ priv const PANEL_KEYS: u32 = RESTART | DISMISS | CONFIRM
 priv const VIEW_MASK: u32 = SCREEN | TARGETS | PROMPT | PANEL_KEYS
 priv const REBOOT: u32 = 0x80000000
 
-// Keep the hit areas identical to the painted rows. The drop is artwork.
+// A tap must begin on the painted control. Allow a little finger motion
+// after capture, up to half the smallest gap between neighboring controls.
+priv const TOUCH_SLOP: u64 = 4
 priv const SYSTEM_Y: u64 = 200
 priv const CONSOLE_Y: u64 = 264
 priv const TILE_HEIGHT: u64 = 56
 
-priv fn navigation_target(screen: u32, position: u32) -> u32 {
+priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad: u64) -> bool {
     let x = (position >> 16).to_u64()
     let y = (position & 511).to_u64()
-    if screen == SYSTEM && y >= CHOICE_Y && y < CHOICE_Y + BUTTON_HEIGHT {
-        if x >= 16 && x < 16 + BUTTON_HEIGHT { return PRESS_LESS }
-        if x >= 304 - BUTTON_HEIGHT && x < 304 { return PRESS_MORE }
+    x + pad >= left && x < left + width + pad && y + pad >= top && y < top + height + pad
+}
+
+priv fn navigation_target(screen: u32, position: u32, pad: u64) -> u32 {
+    if screen == SYSTEM {
+        if inside(position, 16, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_LESS }
+        if inside(position, 304 - BUTTON_HEIGHT, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_MORE }
     }
     if screen != 0 {
-        if x >= 242 && x < 308 && y >= 13 && y < 55 { return PRESS_HOME }
-    } else if x >= 16 && x < 304 {
-        if y >= SYSTEM_Y && y < SYSTEM_Y + TILE_HEIGHT { return PRESS_SYSTEM }
-        if y >= CONSOLE_Y && y < CONSOLE_Y + TILE_HEIGHT { return PRESS_CONSOLE }
+        if inside(position, 242, 13, 66, 42, pad) { return PRESS_HOME }
+    } else {
+        if inside(position, 16, SYSTEM_Y, 288, TILE_HEIGHT, pad) { return PRESS_SYSTEM }
+        if inside(position, 16, CONSOLE_Y, 288, TILE_HEIGHT, pad) { return PRESS_CONSOLE }
     }
     0
 }
@@ -61,8 +67,8 @@ priv fn foreground(view: u32, input: Input) -> u32 {
         if pressed == PRESS_CONSOLE { return CONSOLE }
         if pressed == PRESS_SYSTEM { return SYSTEM }
     }
-    if input.kind == DOWN { return screen | navigation_target(screen, input.value) }
-    if input.kind == MOVE && pressed == navigation_target(screen, input.value) { return view }
+    if input.kind == DOWN { return screen | navigation_target(screen, input.value, 0) }
+    if input.kind == MOVE && pressed == navigation_target(screen, input.value, TOUCH_SLOP) { return view }
     screen
 }
 

@@ -114,7 +114,7 @@ set {unsigned int}($p + 4*86) = 1
 continue
 disable $rx_break
 check_frame
-if $index != 103 || *(unsigned int*)($s + 4) != 0x80a000ef || $r9 != 1
+if $index != 103 || *(unsigned int*)($s + 4) != 0x80ab00dd || $r9 != 1
     echo Unexpected touch position or bad SPI receive count\n
     quit 1
 end

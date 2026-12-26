@@ -58,11 +58,13 @@ priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u
 
 @overflow(wrap)
 priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
+    let ended = state[1] == FINGER_END
+    if ended { state[1] = 0 }
     let value = state[1]
-    if value & 0x80000000 != 0 { state[9] = now }
+    if value & CONTACT != 0 { state[9] = now }
     if keys & HOME != 0 && state[7] != 0 { return state[7] }
     // A single low-pressure sample during a hold should not blank the row.
-    if value == 0 && state[8] & 0x80000000 != 0 && now - state[9] < 60000 {
+    if !ended && value == 0 && state[8] & CONTACT != 0 && now - state[9] < 60_000 {
         return state[8]
     }
     value

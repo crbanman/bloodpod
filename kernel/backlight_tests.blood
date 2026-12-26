@@ -8,7 +8,7 @@ test "only a completed System tap changes brightness within the lit range" {
     assert(route_touch(mut state[..], SYSTEM, more, 0) == SYSTEM)
     assert(route_touch(mut state[..], SYSTEM, 0, more) == SYSTEM | PRESS_MORE)
     assert(route_touch(mut state[..], SYSTEM | PRESS_MORE, more, 0) == SYSTEM | MORE)
-    assert(navigation_target(CONSOLE, less & 0x01ff01ff) == 0)
+    assert(navigation_target(CONSOLE, less & 0x01ff01ff, 0) == 0)
     assert(route_touch(mut state[..], SYSTEM | PROMPT, 0, less) == SYSTEM | PROMPT | DISMISS)
     let s = [0u32; 8]
     light_reply(mut s[..], 0, 96, 0)
@@ -51,4 +51,18 @@ test "bad boot levels and failed readback require a delayed fresh read" {
     assert(light_request(s[..], 4_000_040) == 0)
     light_reply(mut s[..], 0, 120, 4_000_040)
     assert(s[3] == 0 && light_request(s[..], 4_000_050) == LIGHT_WAIT)
+}
+
+test "slight drift at the bottom edge preserves a tap but a slide cancels it" {
+    let state = [0u32; 8]
+    let down = CONTACT | (31 << 16) | 461
+    let edge = CONTACT | (31 << 16) | 464
+    let press = route_touch(mut state[..], SYSTEM, 0, down)
+    assert(press == SYSTEM | PRESS_LESS)
+    assert(route_touch(mut state[..], press, down, edge) == press)
+    assert(route_touch(mut state[..], press, edge, 0) == SYSTEM | LESS)
+    assert(route_touch(mut state[..], SYSTEM, 0, down) == press)
+    assert(route_touch(mut state[..], press, down, edge + 12) == SYSTEM)
+    assert(route_touch(mut state[..], SYSTEM, edge + 12, down) == SYSTEM)
+    assert(route_touch(mut state[..], SYSTEM, down, 0) == SYSTEM)
 }

@@ -131,7 +131,9 @@ presses and releases, touch down, move, lift and cancellation. A button
 change takes priority over a simultaneous touch. The system reserves Home,
 Power and the [restart prompt](../../kernel/restart.blood). The foreground
 screen receives the remaining events. Navigation takes effect on release
-so Console can show held buttons. Moving outside the original row cancels a tap.
+so Console can show held buttons. A tap starts inside the painted control.
+Allow four pixels of drift beyond its edge before cancelling. Restart
+confirmation stays strictly inside the red button throughout.
 
 ## User execution
 
@@ -253,9 +255,17 @@ the reply. A timeout deasserts chip select and disables touch polling.
 one transaction per poll. It checks the boot acknowledgements and interface
 limit, then validates length, framing, checksums and finger bounds. The first
 finger with pressure on both axes maps to portrait pixels using the nominal
-5000 × 7500 surface. The console replaces only the display geometry row.
-A zero length means the queue is empty. A report without pressed fingers
-clears the coordinates after a 60 ms release delay. After a malformed reply the
+5000 × 7500 surface reported by the test N72 (report 0xd9). Its origin
+correction comes from two passes over a 3 × 3 grid. For each tap take
+the median pressed position and subtract it from the target pixel center
+in sensor units. Add the median differences (+184 X, +286 Y) to signed
+samples before clamping and inverting Y. These offsets are empirical for
+this device. They leave the controller calibration unchanged. USB input
+already uses display pixels and skips this correction.
+
+A zero length means the queue is empty. A single finger reporting event 7
+with zero force on both axes ends the tap immediately. For ambiguous pressure
+drops keep the last contact for up to 60 ms. After a malformed reply the
 driver waits 2.5 ms and checks data-ready again. For alternating reads it
 discards a stale reply and repeats the same sequence until a valid frame
 or idle response arrives.

@@ -83,3 +83,17 @@ test "volume shortcuts switch directly and Home cancels the prompt before leavin
     assert(route_buttons(mut state[..], SYSTEM, 0, VOLUME_DOWN, 200000) == SYSTEM)
     assert(route_buttons(mut state[..], SYSTEM, VOLUME_DOWN, 0, 250000) == CONSOLE)
 }
+
+test "restart tolerates a little drift but confirmation stays strictly inside" {
+    let state = [0u32; 8]
+    let first = CONTACT | (160 << 16) | 405
+    let yes = CONTACT | (200 << 16) | 463
+    assert(route_touch(mut state[..], 0, 0, first + 1) == 0)
+    assert(route_touch(mut state[..], 0, first + 1, 0) == 0)
+    assert(route_touch(mut state[..], 0, 0, first) == RESTART)
+    assert(route_touch(mut state[..], RESTART, first, first + 2) == RESTART)
+    assert(route_touch(mut state[..], RESTART, first + 2, 0) == PROMPT)
+    assert(route_touch(mut state[..], PROMPT, 0, yes) == PROMPT | CONFIRM)
+    assert(route_touch(mut state[..], PROMPT | CONFIRM, yes, yes + 1) == PROMPT)
+    assert(route_touch(mut state[..], PROMPT, yes + 1, 0) == PROMPT)
+}
