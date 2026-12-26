@@ -1,0 +1,30 @@
+ENTRY(_start)
+
+/* Leave the low page and the loader's stack at 0x08400000 alone. */
+MEMORY {
+    kernel (rwx) : ORIGIN = 0x08010000, LENGTH = 2M
+    display (rw) : ORIGIN = 0x0fc00000, LENGTH = 600K
+}
+
+SECTIONS {
+    .text : { KEEP(*(.text.boot)) *(.text*) } > kernel
+    .rodata : { *(.rodata*) } > kernel
+    .ARM.exidx : { *(.ARM.exidx*) } > kernel
+    .data : { *(.data*) } > kernel
+    .bss (NOLOAD) : ALIGN(4) {
+        bss_start = .;
+        *(.bss .bss.* COMMON)
+        . = ALIGN(4);
+        bss_end = .;
+    } > kernel
+    .stack (NOLOAD) : ALIGN(8) {
+        . += 16K;
+        stack_top = .;
+    } > kernel
+
+    /* The loader owns scanout. Never include its bytes in an ELF load segment. */
+    framebuffer = ORIGIN(display);
+    frame_bytes = LENGTH(display);
+    frame_pixels = frame_bytes / 4;
+    ASSERT(frame_pixels == 320 * 480, "N72AP requires a packed 320x480 framebuffer")
+}

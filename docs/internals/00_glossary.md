@@ -13,6 +13,3 @@ An IR module can already contain assumptions about its target.
 
 **Framebuffer** here means a contiguous array of pixels in RAM. In XRGB8888 the word
 is 0xXXRRGGBB. The unused high byte is zero for reproducible comparisons.
-
-**Semihosting** lets a guest request operations from the emulator. The QEMU startup
-uses it to return an exit status to the test runner.

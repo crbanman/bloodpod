@@ -1,0 +1,409 @@
+diff --git a/compiler/asm/native/gap.blood b/compiler/asm/native/gap.blood
+index 7323ab8..0ef4c2c 100644
+--- a/compiler/asm/native/gap.blood
++++ b/compiler/asm/native/gap.blood
+@@ -257,2 +257,3 @@ pub fn NativeGap.text(g: NativeGap, on: LlvmTarget) -> str {
+         .Wasm32 => "wasm32"
++        .Armv6 => "armv6"
+     }
+diff --git a/compiler/codegen/abi.blood b/compiler/codegen/abi.blood
+index cc378a6..017dc33 100644
+--- a/compiler/codegen/abi.blood
++++ b/compiler/codegen/abi.blood
+@@ -11,2 +11,3 @@ pub enum CAbi {
+     Wasm32,
++    Aapcs32,
+ }
+@@ -19,4 +20,4 @@ pub fn c_abi(t: LlvmTarget) -> CAbi {
+
+-/// The pointer width a C ABI lays its records out at: 4 bytes on Wasm32, 8 bytes on 64-bit targets.
+-pub fn c_abi_ptr(a: CAbi) -> PtrWidth { if a is CAbi.Wasm32 { PtrWidth.B32 } else { PtrWidth.B64 } }
++/// The pointer width a C ABI lays its records out at: 4 bytes on Wasm32 and ARMv6, 8 bytes on 64-bit targets.
++pub fn c_abi_ptr(a: CAbi) -> PtrWidth { if a is CAbi.Wasm32 || a is CAbi.Aapcs32 { PtrWidth.B32 } else { PtrWidth.B64 } }
+
+@@ -29,2 +30,3 @@ pub fn c_abi_name(a: CAbi) -> str {
+         CAbi.Wasm32 => "Wasm32"
++        CAbi.Aapcs32 => "Aapcs32"
+     }
+diff --git a/compiler/codegen/target_contract.blood b/compiler/codegen/target_contract.blood
+index d3ef949..b837f73 100644
+--- a/compiler/codegen/target_contract.blood
++++ b/compiler/codegen/target_contract.blood
+@@ -2,4 +2,4 @@
+ ///
+-/// While `LlvmTarget` indexes the 18 machine-layout rows of `TARGET_PROFILES` and `ParsedTarget`
+-/// pairs one with a `ParsedEnv`, `TargetId` enumerates the 20 supported `(LlvmTarget, ParsedEnv)`
++/// While `LlvmTarget` indexes the 19 machine-layout rows of `TARGET_PROFILES` and `ParsedTarget`
++/// pairs one with a `ParsedEnv`, `TargetId` enumerates the 21 supported `(LlvmTarget, ParsedEnv)`
+ /// pairs directly (separating Linux GNU from Linux musl while leaving unsupported combinations
+@@ -9,3 +9,3 @@ namespace compiler;
+
+-/// Closed identifier for each of Blood's 20 supported `(LlvmTarget, ParsedEnv)` targets.
++/// Closed identifier for each of Blood's 21 supported `(LlvmTarget, ParsedEnv)` targets.
+ @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
+@@ -32,2 +32,3 @@ pub enum TargetId {
+     Aarch64Android,
++    Armv6Eabi,
+ }
+@@ -152,4 +153,4 @@ priv fn windows_spec(id: TargetId, target: LlvmTarget) -> TargetSpec {
+
+-/// Declarative table of all 20 supported target specifications, projected from `TARGET_PROFILES`.
+-pub const TARGET_SPECS: [TargetSpec; 20] = [
++/// Declarative table of all 21 supported target specifications, projected from `TARGET_PROFILES`.
++pub const TARGET_SPECS: [TargetSpec; 21] = [
+     posix_spec(TargetId.Aarch64MacOs, LlvmTarget.Aarch64MacOs, PosixLibc.Darwin, TlsDialect.Default),
+@@ -174,2 +175,3 @@ pub const TARGET_SPECS: [TargetSpec; 20] = [
+     posix_spec(TargetId.Aarch64Android, LlvmTarget.Aarch64Android, PosixLibc.Bionic, TlsDialect.Default),
++    TargetSpec { id: TargetId.Armv6Eabi, layout: target_profile(LlvmTarget.Armv6Eabi), runtime: TargetRuntime.Freestanding, fp16: Fp16Mode.Toolchain },
+ ]
+@@ -199,2 +201,3 @@ priv fn target_id_index(id: TargetId) -> u64 {
+         TargetId.Aarch64Android => 19u64,
++        TargetId.Armv6Eabi => 20u64,
+     }
+@@ -232,2 +235,3 @@ pub fn compiler.target_id_from_parsed(pt: ParsedTarget) -> Option<TargetId> {
+         (LlvmTarget.Aarch64WatchosSimulator, ParsedEnv.Darwin) => .Some(TargetId.Aarch64WatchosSimulator),
++        (LlvmTarget.Armv6Eabi, ParsedEnv.Eabi) => .Some(TargetId.Armv6Eabi),
+         (LlvmTarget.Aarch64Android, ParsedEnv.Android) => .Some(TargetId.Aarch64Android),
+@@ -268,2 +272,3 @@ pub fn compiler.target_spec_for_llvm(t: LlvmTarget) -> TargetSpec {
+         LlvmTarget.Aarch64Android => TargetId.Aarch64Android,
++        LlvmTarget.Armv6Eabi => TargetId.Armv6Eabi,
+     }
+@@ -309,3 +314,3 @@ pub fn TargetId.env(id: TargetId) -> ParsedEnv {
+         TargetRuntime.Windows { crt: WindowsCrt.Msvc } => ParsedEnv.Msvc,
+-        TargetRuntime.WasiP1 | TargetRuntime.Freestanding => ParsedEnv.Wasm,
++        TargetRuntime.WasiP1 | TargetRuntime.Freestanding => triple_default_env(id.profile().os),
+     }
+diff --git a/compiler/codegen/target_profile.blood b/compiler/codegen/target_profile.blood
+index 7d15156..f11f23e 100644
+--- a/compiler/codegen/target_profile.blood
++++ b/compiler/codegen/target_profile.blood
+@@ -1,2 +1,2 @@
+-/// Single source of truth for Blood's eighteen machine profiles.
++/// Single source of truth for Blood's machine profiles.
+ ///
+@@ -65,3 +65,3 @@ pub fn compiler.apple_sdk(os: TargetOsKind) -> Option<AppleSdk> {
+         TargetOsKind.WatchOsSimulator => .Some(AppleSdk.WatchSimulator),
+-        TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown => .None,
++        TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown | TargetOsKind.BareMetal => .None,
+     }
+@@ -84,3 +84,3 @@ pub fn compiler.apple_os_runs_on_mac(os: TargetOsKind) -> bool {
+         TargetOsKind.Ios | TargetOsKind.Tvos | TargetOsKind.VisionOs | TargetOsKind.WatchOs
+-        | TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown => false,
++        | TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown | TargetOsKind.BareMetal => false,
+     }
+@@ -204,2 +204,3 @@ pub enum LlvmTarget {
+     Aarch64Android,
++    Armv6Eabi,
+ }
+@@ -212,2 +213,3 @@ pub enum TargetArch {
+     Wasm32,
++    Armv6,
+ }
+@@ -220,2 +222,3 @@ pub fn TargetArch.llvm_name(a: TargetArch) -> str {
+         TargetArch.Wasm32 => "wasm32",
++        TargetArch.Armv6 => "armv6kz",
+     }
+@@ -241,2 +244,3 @@ pub enum TargetOsKind {
+     Android,
++    BareMetal,
+ }
+@@ -360,3 +364,3 @@ priv fn wasm_profile(target: LlvmTarget, os: TargetOsKind, blame_section: BlameS
+
+-pub const TARGET_PROFILES: [TargetProfile; 18] = [
++pub const TARGET_PROFILES: [TargetProfile; 19] = [
+     apple_arm64_profile(LlvmTarget.Aarch64MacOs, TargetOsKind.MacOs),
+@@ -379,2 +383,8 @@ pub const TARGET_PROFILES: [TargetProfile; 18] = [
+     TargetProfile { target: LlvmTarget.Aarch64Android, arch: TargetArch.Aarch64, os: TargetOsKind.Android, ptr_width: PtrWidth.B64, c_abi: CAbi.Aapcs64, c_narrow_int_ext: CNarrowIntExt.None, c_bool_ext: CBoolExt.None, obj_format: ObjFormat.Elf, weak_strategy: WeakStrategy.ElfComdat, blame_section: BlameSection.DotBloodBlame, errno: ErrnoKind.BionicErrno, endian: Endian.Little },
++    TargetProfile {
++        target: LlvmTarget.Armv6Eabi, arch: TargetArch.Armv6, os: TargetOsKind.BareMetal,
++        ptr_width: PtrWidth.B32, c_abi: CAbi.Aapcs32, c_narrow_int_ext: CNarrowIntExt.SignZeroExt,
++        c_bool_ext: CBoolExt.ZeroExt, obj_format: ObjFormat.Elf, weak_strategy: WeakStrategy.ElfComdat,
++        blame_section: BlameSection.Omitted, errno: ErrnoKind.GlibcLocation, endian: Endian.Little,
++    },
+ ]
+@@ -403,2 +413,3 @@ priv fn target_profile_index(t: LlvmTarget) -> u64 {
+         LlvmTarget.Aarch64Android => 17u64,
++        LlvmTarget.Armv6Eabi => 18u64,
+     }
+@@ -431,2 +442,3 @@ priv fn target_names(t: LlvmTarget) -> (str, str) {
+         LlvmTarget.Aarch64WatchosSimulator => ("watchos-sim-arm64", "arm64-apple-watchos10.0-simulator"),
++        LlvmTarget.Armv6Eabi => ("armv6-none-eabi", "armv6kz-unknown-none-eabi"),
+         LlvmTarget.Aarch64Android => ("android-arm64", "aarch64-unknown-linux-android28"),
+@@ -470,3 +482,3 @@ pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str {
+ /// The `std.os.Os` / `@target(os = ...)` tag bit index: `0` Linux (including Android), `1` Darwin
+-/// (macOS and every Apple app destination), `2` Windows, `3` WASM. Android shares the Linux tag
++/// (macOS and every Apple app destination), `2` Windows, `3` freestanding or WASM. Android shares the Linux tag
+ /// (matching Apple's app platforms sharing the Darwin tag), so no new `Os` variant or mask bit is
+@@ -477,3 +489,3 @@ pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
+     else if p.os is TargetOsKind.Windows { 2u8 }
+-    else if p.os is TargetOsKind.Wasi || p.os is TargetOsKind.Unknown { 3u8 }
++    else if p.os is TargetOsKind.Wasi || p.is_freestanding() { 3u8 }
+     else { 1u8 }
+@@ -497,3 +509,3 @@ pub fn TargetProfile.is_freestanding(p: TargetProfile) -> bool {
+     match p.os {
+-        TargetOsKind.Unknown => true,
++        TargetOsKind.Unknown | TargetOsKind.BareMetal => true,
+         TargetOsKind.MacOs | TargetOsKind.Linux | TargetOsKind.Windows | TargetOsKind.Wasi
+@@ -574,3 +586,3 @@ priv enum SuffixEmpty { Allow, Require }
+ @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
+-pub enum ParsedEnv { Darwin, Gnu, Msvc, Wasm, Musl, Android }
++pub enum ParsedEnv { Darwin, Gnu, Msvc, Wasm, Musl, Android, Eabi }
+
+@@ -735,2 +747,3 @@ pub fn compiler.triple_default_env(os: TargetOsKind) -> ParsedEnv {
+         TargetOsKind.Android => ParsedEnv.Android,
++        TargetOsKind.BareMetal => ParsedEnv.Eabi,
+         TargetOsKind.Windows => ParsedEnv.Msvc,
+@@ -749,2 +762,3 @@ priv fn triple_env_matches(os: TargetOsKind, env: ParsedEnv) -> bool {
+         (TargetOsKind.Unknown, ParsedEnv.Wasm) => true,
++        (TargetOsKind.BareMetal, ParsedEnv.Eabi) => true,
+         _ => false,
+@@ -929,3 +943,3 @@ pub fn compiler.target_ptr_width(t: LlvmTarget) -> PtrWidth {
+
+-/// `std.os.Os`'s tag for `t`: `0` Linux, `1` macOS, `2` Windows, `3` WASM.
++/// `std.os.Os`'s tag for `t`: `0` Linux, `1` macOS, `2` Windows, `3` freestanding or WASM.
+ @budget(max_heap_allocs: 0)
+diff --git a/compiler/codegen/target_spec_tests.blood b/compiler/codegen/target_spec_tests.blood
+index 4a074f3..636f2ac 100644
+--- a/compiler/codegen/target_spec_tests.blood
++++ b/compiler/codegen/target_spec_tests.blood
+@@ -1,3 +1,3 @@
+-/// Exhaustive contract tests for `TARGET_SPECS`, `TargetId`, and `TargetSpec` across all 20
+-/// supported targets and all 108 `(LlvmTarget, ParsedEnv)` combinations.
++/// Exhaustive contract tests for `TARGET_SPECS`, `TargetId`, and `TargetSpec` across all 21
++/// supported targets and all 133 `(LlvmTarget, ParsedEnv)` combinations.
+ namespace compiler;
+@@ -67,2 +67,3 @@ priv fn ts_all_fixtures() -> Vec<TargetSpecFixture> {
+         ts_posix_fixture(TargetId.Aarch64Android, LlvmTarget.Aarch64Android, ParsedEnv.Android, "aarch64-unknown-linux-android28", PosixLibc.Bionic, TlsDialect.Default, ErrnoKind.BionicErrno, "__errno"),
++        TargetSpecFixture { id: TargetId.Armv6Eabi, llvm: LlvmTarget.Armv6Eabi, env: ParsedEnv.Eabi, triple: "armv6kz-unknown-none-eabi", runtime: TargetRuntime.Freestanding, fp16: Fp16Mode.Toolchain, stderr: StderrSink.Noop, errno: ErrnoProvider.FreestandingStub, errno_sym: "__errno_location" },
+     ]
+@@ -70,5 +71,5 @@ priv fn ts_all_fixtures() -> Vec<TargetSpecFixture> {
+
+-test "TARGET_SPECS matches the declarative fixture for all 20 supported targets" {
++test "TARGET_SPECS matches the declarative fixture for all 21 supported targets" {
+     let fixtures = ts_all_fixtures()
+-    assert TARGET_SPECS.len() == 20u64
++    assert TARGET_SPECS.len() == 21u64
+     assert fixtures.len() == TARGET_SPECS.len()
+@@ -120,4 +121,4 @@ test "TARGET_SPECS matches the declarative fixture for all 20 supported targets"
+
+-test "target_id_from_parsed agrees with triple_env_matches across all 108 target/env pairs" {
+-    let envs: [ParsedEnv; 6] = [
++test "target_id_from_parsed agrees with triple_env_matches across all 133 target/env pairs" {
++    let envs: [ParsedEnv; 7] = [
+         ParsedEnv.Darwin,
+@@ -128,2 +129,3 @@ test "target_id_from_parsed agrees with triple_env_matches across all 108 target
+         ParsedEnv.Android,
++        ParsedEnv.Eabi,
+     ]
+diff --git a/compiler/comptime/emit_lib.blood b/compiler/comptime/emit_lib.blood
+index 5f195bc..fb05e7c 100644
+--- a/compiler/comptime/emit_lib.blood
++++ b/compiler/comptime/emit_lib.blood
+@@ -142,2 +142,3 @@ pub fn host_triple_of(host: compiler.LlvmTarget) -> str {
+         .Aarch64Windows => "aarch64-pc-windows-msvc",
++        .Armv6Eabi => compiler.target_profile(.Armv6Eabi).triple(),
+         .Wasm32Unknown => "wasm32-unknown-unknown",
+diff --git a/compiler/drive/cli_parse.blood b/compiler/drive/cli_parse.blood
+index 6f78fe4..0f4b402 100644
+--- a/compiler/drive/cli_parse.blood
++++ b/compiler/drive/cli_parse.blood
+@@ -619,2 +619,5 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) ->
+                     if trimmed_target != "" {
++                        if !emit_ir && compiler.target_from_name_or_triple(trimmed_target) is .Some(pt) && pt.target is .Armv6Eabi {
++                            fail CliError.BadOperand { verb: verb.clone(), arg: trimmed_target.clone(), want: "ARMv6 requires --emit ir and a board linker script", refusal: true }
++                        }
+                         let supported_wasm = try { blood.drive_core.Target.parse(trimmed_target)?.is_wasm() } catch { blood.drive_core.TargetInvalid.Unrecognized { .. } => false }
+diff --git a/compiler/drive/profile/static.blood b/compiler/drive/profile/static.blood
+index ff0515a..66a03ca 100644
+--- a/compiler/drive/profile/static.blood
++++ b/compiler/drive/profile/static.blood
+@@ -174,3 +174,3 @@ pub fn prof_static_target_info(target_triple: str) -> ProfStaticTargetInfo {
+                 compiler.TargetArch.X86_64 => ProfArch.X86_64
+-                compiler.TargetArch.Wasm32 => ProfArch.Other
++                compiler.TargetArch.Armv6 | compiler.TargetArch.Wasm32 => ProfArch.Other
+             }
+diff --git a/compiler/drive_core/target.blood b/compiler/drive_core/target.blood
+index f7eafa9..b32c903 100644
+--- a/compiler/drive_core/target.blood
++++ b/compiler/drive_core/target.blood
+@@ -55,2 +55,4 @@ pub const WASM32_WASI: Target = Target { parsed: compiler.ParsedTarget { target:
+ pub const ANDROID_ARM64: Target = Target { parsed: compiler.ParsedTarget { target: compiler.LlvmTarget.Aarch64Android, env: compiler.ParsedEnv.Android } }
++/// Freestanding ARM1176, IR only.
++pub const ARMV6_EABI: Target = Target { parsed: compiler.ParsedTarget { target: compiler.LlvmTarget.Armv6Eabi, env: compiler.ParsedEnv.Eabi } }
+
+@@ -59,3 +61,3 @@ pub const ANDROID_ARM64: Target = Target { parsed: compiler.ParsedTarget { targe
+ pub enum TargetInvalid {
+-    /// `text` is neither one of the eighteen short names nor a triple of a supported target.
++    /// `text` is neither one of the supported short names nor a triple of a supported target.
+     Unrecognized { text: str },
+@@ -153,3 +155,3 @@ pub fn Target.is_android(t: Target) -> bool {
+
+-/// The target `text` names: one of the eighteen short names (`macos-arm64`, `wasm32-wasi`,
++/// The target `text` names: one of the supported short names (`macos-arm64`, `wasm32-wasi`,
+ /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
+diff --git a/compiler/drive_core/target_tests.blood b/compiler/drive_core/target_tests.blood
+index 90dbea7..e6eb0fb 100644
+--- a/compiler/drive_core/target_tests.blood
++++ b/compiler/drive_core/target_tests.blood
+@@ -1,3 +1,3 @@
+ /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
+-/// all eighteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
++/// all `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+ /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
+@@ -36,2 +36,3 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
+         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
++        TargetSpecCase { target: ARMV6_EABI, llvm_target: compiler.LlvmTarget.Armv6Eabi, arch: compiler.TargetArch.Armv6, os: compiler.TargetOsKind.BareMetal, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Eabi, short: "armv6-none-eabi", triple: "armv6kz-unknown-none-eabi" },
+     ]
+@@ -424,3 +425,3 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
+     let all = target_test_all_canonical()
+-    assert all.len() == 20
++    assert all.len() == 21
+     for i in 0..all.len() {
+diff --git a/compiler/drive_core/toolchain/win_lld.blood b/compiler/drive_core/toolchain/win_lld.blood
+index 7f4146b..6de083c 100644
+--- a/compiler/drive_core/toolchain/win_lld.blood
++++ b/compiler/drive_core/toolchain/win_lld.blood
+@@ -305,3 +305,3 @@ priv fn win_target_cpu_arch(target: Target) -> Option<std.os.CpuArch> {
+         compiler.TargetArch.X86_64 => .Some(std.os.CpuArch.X86_64)
+-        compiler.TargetArch.Wasm32 => .None
++        compiler.TargetArch.Armv6 | compiler.TargetArch.Wasm32 => .None
+     }
+diff --git a/compiler/emit/cc/ir.blood b/compiler/emit/cc/ir.blood
+index 7610535..2d3bdef 100644
+--- a/compiler/emit/cc/ir.blood
++++ b/compiler/emit/cc/ir.blood
+@@ -9,2 +9,5 @@ pub fn emit_target_cpu_attrs(cc: CcIdentity) -> compiler.TargetCpuAttrs {
+     let o = emit_llvm_options(cc)
++    if compiler.target_from_triple(o.triple) is .Some(.Armv6Eabi) {
++        return compiler.TargetCpuAttrs { cpu: "arm1176jzf-s", features: "+soft-float,+strict-align,-thumb-mode,-neon,-vfp2,-fpregs" }
++    }
+     if std.text.trim(o.triple) == "" { return compiler.TargetCpuAttrs {} }
+diff --git a/compiler/emit/cc/probe.blood b/compiler/emit/cc/probe.blood
+index d5f26dc..40f96ac 100644
+--- a/compiler/emit/cc/probe.blood
++++ b/compiler/emit/cc/probe.blood
+@@ -309,2 +309,3 @@ priv fn cc_cross_arch_cpu_override_ok(target: str, ov: str) -> bool {
+         compiler.TargetArch.X86_64 => cc_x86_64_cpu_override_ok(ov),
++        compiler.TargetArch.Armv6 => false,
+         compiler.TargetArch.Wasm32 => emit_cc_cpu_flag_for(target, ov) is .Some(flag) && emit_wasm_feature_attr(flag) is .Some(_),
+@@ -453,3 +454,3 @@ priv fn cc_probe_native_cpu(cc_path: str, host: blood.drive_core.Target) -> Opti
+         compiler.TargetArch.X86_64 => "-march=native",
+-        compiler.TargetArch.Wasm32 => return Option<NativeCpuSpec>.None,
++        compiler.TargetArch.Armv6 | compiler.TargetArch.Wasm32 => return Option<NativeCpuSpec>.None,
+     }
+diff --git a/compiler/llvm/crypto/sha256.blood b/compiler/llvm/crypto/sha256.blood
+index 788c50d..8731deb 100644
+--- a/compiler/llvm/crypto/sha256.blood
++++ b/compiler/llvm/crypto/sha256.blood
+@@ -169,3 +169,3 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) ->
+         }
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
++        LlvmTarget.Armv6Eabi | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
+             if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
+@@ -300,3 +300,3 @@ pub fn clmul_u64_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -
+         }
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => ClmulMode.Software
++        LlvmTarget.Armv6Eabi | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => ClmulMode.Software
+         _ => ClmulMode.Software,
+diff --git a/compiler/llvm/ffi/caggregate.blood b/compiler/llvm/ffi/caggregate.blood
+index 34faabf..66ee161 100644
+--- a/compiler/llvm/ffi/caggregate.blood
++++ b/compiler/llvm/ffi/caggregate.blood
+@@ -60,2 +60,3 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
+         CAbi.Win64 => win64_agg(l)
++        CAbi.Aapcs32 => fail BodyGap { reason: "ARMv6 only supports scalar and slice C boundaries" }
+         CAbi.Wasm32 => wasm32_agg(m, mut memo.abi, def, tname, l, is_struct)
+diff --git a/compiler/llvm/ffi/cdylib_embed.blood b/compiler/llvm/ffi/cdylib_embed.blood
+index e6b98e2..f2f8d04 100644
+--- a/compiler/llvm/ffi/cdylib_embed.blood
++++ b/compiler/llvm/ffi/cdylib_embed.blood
+@@ -50,3 +50,3 @@ namespace compiler;
+ pub fn cdylib_firewall(mode: RtMode, target: LlvmTarget) -> bool {
+-    mode is RtMode.Library && !target_is_wasm(target)
++    mode is RtMode.Library && !target_is_wasm(target) && !target_is_freestanding(target)
+ }
+diff --git a/compiler/llvm/ir.blood b/compiler/llvm/ir.blood
+index 85bb0d6..2e875ce 100644
+--- a/compiler/llvm/ir.blood
++++ b/compiler/llvm/ir.blood
+@@ -907,2 +907,3 @@ pub fn shard_layout(target: LlvmTarget) -> str {
+         LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
++        LlvmTarget.Armv6Eabi => "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
+         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+diff --git a/compiler/llvm/ir/unit_consts.blood b/compiler/llvm/ir/unit_consts.blood
+index bea4b46..8263503 100644
+--- a/compiler/llvm/ir/unit_consts.blood
++++ b/compiler/llvm/ir/unit_consts.blood
+@@ -135,3 +135,3 @@ priv fn render_typed_int_array_const(bytes: Vec<u8>, ty: u32, types: Vec<BirType
+     match target_profile(target).arch {
+-        TargetArch.Aarch64 | TargetArch.X86_64 | TargetArch.Wasm32 => ()
++        TargetArch.Aarch64 | TargetArch.X86_64 | TargetArch.Armv6 | TargetArch.Wasm32 => ()
+     }
+diff --git a/compiler/llvm/llvm_body.blood b/compiler/llvm/llvm_body.blood
+index 415df37..7d512db 100644
+--- a/compiler/llvm/llvm_body.blood
++++ b/compiler/llvm/llvm_body.blood
+@@ -247,3 +247,3 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
+                     }
+-                    .Wasm32 => ()
++                    .Armv6 | .Wasm32 => ()
+                 }
+diff --git a/compiler/llvm/llvm_crash_unwind.blood b/compiler/llvm/llvm_crash_unwind.blood
+index 29a2bd4..67da425 100644
+--- a/compiler/llvm/llvm_crash_unwind.blood
++++ b/compiler/llvm/llvm_crash_unwind.blood
+@@ -76,3 +76,3 @@ priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayou
+         | LlvmTarget.Aarch64Windows
+-        | LlvmTarget.Wasm32Unknown
++        | LlvmTarget.Armv6Eabi | LlvmTarget.Wasm32Unknown
+         | LlvmTarget.Wasm32Wasi => .None
+@@ -98,3 +98,3 @@ pub fn crash_target_layout(target: LlvmTarget) -> CrashTargetLayout {
+             let ret_sub: u64 = match target_profile(target).arch {
+-                TargetArch.Aarch64 => 4
++                TargetArch.Armv6 | TargetArch.Aarch64 => 4
+                 TargetArch.X86_64 | TargetArch.Wasm32 => 1
+diff --git a/compiler/llvm/llvm_unit_rt.blood b/compiler/llvm/llvm_unit_rt.blood
+index b8b2a59..c91a28f 100644
+--- a/compiler/llvm/llvm_unit_rt.blood
++++ b/compiler/llvm/llvm_unit_rt.blood
+@@ -362,2 +362,4 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
+         return match target {
++            // The board supplies startup and fatal traps. No hosted runtime or page source.
++            LlvmTarget.Armv6Eabi => "target datalayout = \"${shard_layout(target)}\"\ntarget triple = \"${rt.target}\"\n",
+             LlvmTarget.Wasm32Unknown => rt.emit_wasm_rt_ir()?
+diff --git a/compiler/llvm/loop_idioms.blood b/compiler/llvm/loop_idioms.blood
+index d51e7d0..0441f71 100644
+--- a/compiler/llvm/loop_idioms.blood
++++ b/compiler/llvm/loop_idioms.blood
+@@ -181,3 +181,3 @@ priv fn target_is_little_endian(target: LlvmTarget) -> bool {
+     match target_profile(target).arch {
+-        TargetArch.Aarch64 | TargetArch.X86_64 | TargetArch.Wasm32 => true
++        TargetArch.Aarch64 | TargetArch.X86_64 | TargetArch.Armv6 | TargetArch.Wasm32 => true
+     }
+diff --git a/compiler/llvm/runtime/export_frame.blood b/compiler/llvm/runtime/export_frame.blood
+index 3e59ef0..263f1d3 100644
+--- a/compiler/llvm/runtime/export_frame.blood
++++ b/compiler/llvm/runtime/export_frame.blood
+@@ -267,3 +267,3 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
+         }
+-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
++        LlvmTarget.Armv6Eabi | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
+             out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+diff --git a/compiler/llvm/runtime/sigs.blood b/compiler/llvm/runtime/sigs.blood
+index 393b877..82992f1 100644
+--- a/compiler/llvm/runtime/sigs.blood
++++ b/compiler/llvm/runtime/sigs.blood
+@@ -487,3 +487,3 @@ priv const STACK_PROBE_NATIVE_ATTRS: str = " \"probe-stack\"=\"inline-asm\"${STA
+ pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
+-    if target_is_wasm(target) { "" }
++    if target_is_wasm(target) || target_is_freestanding(target) { "" }
+     else if target_is_windows(target) { STACK_PROBE_WIN_ATTRS }
+diff --git a/compiler/llvm/simd/movemask.blood b/compiler/llvm/simd/movemask.blood
+index 19f8ff8..d91e26f 100644
+--- a/compiler/llvm/simd/movemask.blood
++++ b/compiler/llvm/simd/movemask.blood
+@@ -64,3 +64,3 @@ priv fn target_is_le_neon(t: LlvmTarget) -> bool {
+         LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Linux | LlvmTarget.X86_64Windows
+-        | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => false
++        | LlvmTarget.Armv6Eabi | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => false
+     }

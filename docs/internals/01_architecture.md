@@ -1,36 +1,28 @@
 # Architecture
 
-## What the build relies on
+## Compiler boundary
 
-Blood's [target list](https://github.com/anomalyco/blood/blob/dev/docs/targets.md)
-has no freestanding ARMv6 profile. The [build](../../Makefile) starts with wasm32
-because its pointers and C size arguments are 32 bits. It takes only the LLVM module
-defining the exported renderer, drops target metadata and lets Clang lower that
-module for ARM1176. No WebAssembly interpreter runs on the target.
+The [local patch](../../toolchain/armv6.patch) adds a freestanding ARM1176 target to
+Blood 0.0.22. Blood emits 32-bit little-endian ARM IR. Clang must accept the target
+without overriding it. The build asks Blood for library exports so the board owns
+the entry point. No host runtime, standard library or unwinding support is linked.
 
-Equal pointer width alone does not guarantee identical ABIs. Keep exported calls to
-simple scalars and explicitly checked buffers. Recheck the generated IR and ARM
-execution when changing Blood versions or passing new data types. Runtime modules,
-thread-local state and target-specific intrinsics require separate porting work.
-Replace the bridge when Blood supports a freestanding ARMv6 target.
+Keep the C boundary to integer scalars and slices. The patch refuses by-value C
+aggregates. Blood 0.0.22 shares its last OS selection bit between freestanding code
+and Wasm. Avoid OS-conditional declarations in the kernel. Host tests can use std
+and live in separate `*_tests.blood` files so they stay out of target compilation.
 
-## Boot contract
+## Board handoff
 
-[Startup](../../arch/arm/qemu/start.S) supplies an aligned stack and calls
-[paint](../../kernel/display.blood) with a valid, exclusively writable pointer and
-an element count. Passing a byte count would describe four times the reserved memory.
-The [linker script](../../arch/arm/qemu/kernel.ld) owns the region and exports its
-size for the caller and test runner. The ARM link discards the host compiler entry.
+The [linker](../../arch/arm/n72ap/kernel.ld) uses the [N72 project’s DRAM map](https://github.com/n72-linux/n72-linux/blob/main/docs/architecture/boot-chain.md).
+The kernel window is our choice inside that map. A loader must reserve it, load the ELF
+segments at their linked addresses and enter in privileged little-endian ARM state
+with the MMU and caches off. It must leave the panel scanning the specified packed
+XRGB8888 buffer. The framebuffer stays outside ELF load segments so loading cannot
+clear the live display.
 
-QEMU provides a flat memory region and an exit mechanism. The host reads the frame
-after exit, so a successful call that wrote the wrong bytes still fails verification.
-The expected pattern has a red left half and a right half split into green above blue.
-
-## Physical hardware
-
-A hardware port must establish the real load address, stack, memory ownership,
-display format and stride before handing over a surface. The emulator addresses
-and exit call have no meaning on N72AP. Keep those details in separate board code.
-The [N72 Linux hardware notes](https://github.com/n72-linux/n72-linux) are a useful
-reference for peripherals. The [installation guide](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/installation.md)
-targets the MC revision. Board identity alone cannot establish flash compatibility.
+[Startup](../../arch/arm/n72ap/start.S) passes a pixel count, since Blood takes the
+slice length in elements. The [boot test](../../tests/boot.gdb) checks the handoff,
+including bad arguments, without adding emulator calls to the image. QEMU maps
+enough flat RAM to cover the physical addresses. It cannot confirm that a real
+loader leaves that RAM free or that the panel scans it.

@@ -1,0 +1,12 @@
+test "quadrants meet at the center" {
+    assert(color(159, 240) == 0xff0000)
+    assert(color(160, 239) == 0x00ff00)
+    assert(color(160, 240) == 0x0000ff)
+}
+
+test "wrong size leaves the caller's buffer untouched" {
+    let pixels: Vec<u32> = [42, 43]
+    assert(paint(mut pixels.items.slice_mut(0, 2)) == 1)
+    assert(pixels[0] == 42)
+    assert(pixels[1] == 43)
+}
