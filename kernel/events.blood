@@ -41,7 +41,7 @@ priv fn take_event(mut queue: [u32]) -> Event {
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
-    now: u32, bank9: u32, bank12: u32,
+    mut remote: [u32], now: u32, bank9: u32, bank12: u32,
 ) -> u32 {
     let elapsed = advance_clock(mut state, now)
     let keys = poll_controls(mut state, bank9, bank12, now)
@@ -52,6 +52,15 @@ priv fn dispatch(
     let controls = previous & 15
     let view = previous & VIEW_MASK
     let key_change = false
+    let held = remote[1]
+    let sample = remote_sample(mut remote, state, touch, now)
+    if held != 0 && remote[3] != 0 {
+        view = route(view, Input { kind: CANCEL, value: 0 })
+        state[7] = 0
+        controls = 0
+        if held & CONTACT != 0 { touch[8] = 0 }
+    }
+    if sample != 0 && sample & CONTACT == 0 { keys = sample }
     // The modal button path stays usable even with a full foreground FIFO.
     if controls != keys && view & PROMPT != 0 {
         view = route_buttons(mut state, view, controls, keys, now)
@@ -66,6 +75,13 @@ priv fn dispatch(
     }
     if keys != controls { let _ = post(mut queue, BUTTON_EVENT, keys) }
     let contact = touch_value(mut touch, keys, now)
+    if sample & CONTACT != 0 {
+        if held == 0 { touch[8] = 0 }
+        contact = sample
+    } else if held & CONTACT != 0 && remote[3] == 0 {
+        // USB has a definite lift. Skip the physical pressure filter.
+        contact = 0
+    }
     if contact != touch[8] { let _ = post(mut queue, TOUCH_EVENT, contact) }
 
     let pending = queue[1]
@@ -90,7 +106,7 @@ priv fn dispatch(
         if view == REBOOT { return 2 }
     }
     state[5] = controls | view
-    if before != touch[8] && previous & view & CONSOLE != 0 {
+    if before != touch[8] && previous & view & CONSOLE != 0 && touch[0] != 0 {
         paint_touch(mut frame, before, touch[8])
     }
     if state[4] != old_phase || state[5] != previous { action | 1 } else { action }
@@ -100,11 +116,11 @@ priv fn dispatch(
 @export("event_turn")
 pub fn event_turn(
     mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
-    now: u32,
+    now: u32, mut remote: [u32],
 ) -> u32 {
     provide { Board } {
         let bank9 = Board.read(GPIO + 0x124)
         let bank12 = Board.read(GPIO + 0x184)
-        dispatch(mut state, mut queue, mut touch, mut frame, now, bank9, bank12)
+        dispatch(mut state, mut queue, mut touch, mut frame, mut remote, now, bank9, bank12)
     }
 }

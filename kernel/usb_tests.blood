@@ -1,5 +1,7 @@
+priv fn empty_log() -> [u32; 800] { [0u32; 800] }
+
 test "EP0 honors descriptor lengths and rejects unknown descriptors" {
-    let log: [u32; 795] = [0; 795]
+    let log = empty_log()
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x01000680, 8 << 16, 0) == 8)
@@ -11,7 +13,7 @@ test "EP0 honors descriptor lengths and rejects unknown descriptors" {
 }
 
 test "restart requires configured USB and the exact no-data request" {
-    let log: [u32; 795] = [0; 795]
+    let log = empty_log()
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505340, 0x7253, 0) == 0xffffffff)
@@ -25,7 +27,7 @@ test "restart requires configured USB and the exact no-data request" {
 }
 
 test "log reads reject overwritten and future sequences across wrap" {
-    let log: [u32; 795] = [0; 795]
+    let log = empty_log()
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     log[0] = 1
@@ -39,7 +41,7 @@ test "log reads reject overwritten and future sequences across wrap" {
 }
 
 test "idle length failure retains raw bytes, data-ready samples and recovery" {
-    let log: [u32; 795] = [0; 795]
+    let log = empty_log()
     let s: [u32; 10] = [18, 0, 0, 128, 0x1eb, 0, 0, 0, 0, 0]
     let p: [u32; 16] = [0; 16]
     assert(traced_touch(mut s[..], mut p[..], [], mut log[..], 0xfffffff0, 0) == 0xc0010)
@@ -55,7 +57,7 @@ test "idle length failure retains raw bytes, data-ready samples and recovery" {
 }
 
 test "timer and memory snapshots require configuration and the exact request size" {
-    let log: [u32; 795] = [0; 795]
+    let log = empty_log()
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425054c0, 0x140000, 7) == 0xffffffff)
@@ -74,7 +76,7 @@ test "timer and memory snapshots require configuration and the exact request siz
 }
 
 test "capture packs exact RGB runs and never reads stale or oversized packets" {
-    let log = [0u32; 795]
+    let log = empty_log()
     let tx = [0u32; 16]
     let frame = Vec.filled(320 * 480, 0x00123456u32)
     let shot = Vec.filled(320 * 480 + 2, 0u32)

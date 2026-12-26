@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run BloodPod's USB diagnostics or explicitly request a restart."""
+"""Drive BloodPod inputs, run USB diagnostics or explicitly request a restart."""
 import argparse
 import ctypes
 import errno
@@ -187,18 +187,110 @@ def screenshot(fd):
             png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b""))
 
 
+BUTTONS = {"home": 8, "power": 4, "volume-up": 1, "volume-down": 2}
+
+
+def input_state(fd):
+    try:
+        held, result, view = struct.unpack("<3I", control(fd, 0x5f, 0x4250, 0, 12))
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support USB input.")
+        raise
+    screen = {0: "Home", 0x100: "Console", 0x200: "System"}.get(view & ~0x400)
+    if not screen or result > 2:
+        sys.exit("Invalid BloodPod input state")
+    return held, result, screen + (" (restart prompt)" if view & 0x400 else "")
+
+
+def drive(fd, options):
+    status(fd)
+    held, _, screen = input_state(fd)
+    if options.command == "screen":
+        return screen
+    if held:
+        sys.exit("Another USB gesture is active")
+    if options.command == "press":
+        start = BUTTONS[options.button]
+        control(fd, 0x5c, start, 0, 0)
+    else:
+        start = 0x80000000 | (options.x << 16) | options.y
+        control(fd, 0x5a, options.x, options.y, 0)
+    active = True
+    try:
+        held, result, _ = input_state(fd)
+        if held != start or result:
+            active = False
+            sys.exit("USB input interrupted by local input or startup")
+        if options.command == "drag":
+            steps = (options.ms + 15) // 16
+            begin = time.monotonic()
+            for step in range(1, steps + 1):
+                target = begin + options.ms * step / (1000 * steps)
+                time.sleep(max(0, target - time.monotonic()))
+                x = options.x + (options.end_x - options.x) * step // steps
+                y = options.y + (options.end_y - options.y) * step // steps
+                control(fd, 0x5b, x, y, 0)
+        else:
+            time.sleep(options.ms / 1000)
+        control(fd, 0x5d, 0x4250, 0, 0)
+        active = False
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("USB input interrupted or expired")
+        raise
+    finally:
+        if active:
+            try:
+                control(fd, 0x5e, 0x4250, 0, 0)
+            except OSError:
+                pass  # A lost connection also expires on the device.
+    held, result, screen = input_state(fd)
+    if result == 2:
+        sys.exit("USB input cannot confirm a restart. Use the restart command.")
+    if held or result:
+        sys.exit("USB gesture did not complete")
+    return screen
+
+
+def bounded(low, high):
+    def parse(value):
+        number = int(value)
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f"expected {low} to {high}")
+        return number
+    return parse
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
+        commands.add_parser(name)
+    commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
+    commands.add_parser("screen", help="print the current screen and restart prompt state")
+    tap = commands.add_parser("tap", help="tap a portrait pixel")
+    drag = commands.add_parser("drag", help="drag between two portrait pixels")
+    press = commands.add_parser("press", help="press and release a button")
+    press.add_argument("button", choices=BUTTONS)
+    for command in (tap, drag):
+        command.add_argument("x", type=bounded(0, 319))
+        command.add_argument("y", type=bounded(0, 479))
+    drag.add_argument("end_x", type=bounded(0, 319))
+    drag.add_argument("end_y", type=bounded(0, 479))
+    for command in (tap, press):
+        command.add_argument("--ms", type=bounded(1, 1500), default=80, help="hold time (1–1500 ms)")
+    drag.add_argument("--ms", type=bounded(1, 10000), default=350, help="duration (1–10000 ms)")
+    return parser.parse_args(argv)
+
+
 def main():
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=("log", "follow", "timer", "memory", "screenshot", "user-test", "restart"))
-    args.add_argument("output", nargs="?", help="screenshot PNG path, or - for stdout")
-    options = args.parse_args()
+    options = arguments()
     command = options.command
-    if command == "screenshot" and not options.output:
-        args.error("screenshot requires an output path or - for stdout")
-    if command != "screenshot" and options.output:
-        args.error("only screenshot takes an output path")
     with device().open("r+b", buffering=0) as handle:
-        if command == "timer":
+        if command in ("tap", "drag", "press", "screen"):
+            print(drive(handle, options))
+        elif command == "timer":
             status(handle)
             now, mode, ticks, waits, latch = struct.unpack("<5I", control(handle, 0x54, 0x4250, 0, 20))
             names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")

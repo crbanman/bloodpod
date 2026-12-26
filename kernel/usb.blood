@@ -62,6 +62,7 @@ pub fn usb_setup(
     if op == 0x0500 && value < 128 && params == 0 && log[0] == 0 { return 0x10000 | value }
     if op == 0x0900 && value <= 1 && params == 0 {
         shot[1] = 0
+        if log[REMOTE + 1] != 0 { log[REMOTE] = ABANDON }
         log[0] = value
         return 0
     }
@@ -102,7 +103,7 @@ pub fn usb_setup(
         return read_capture(shot, mut tx, value, index, size)
     }
     if request == 0x42505840 && params == 0x7573 {
-        if log[USER_REPORT] == RUNNING { return stall }
+        if log[USER_REPORT] == RUNNING || log[REMOTE + 1] != 0 || log[REMOTE] != 0 { return stall }
         for i in 1u32..7 { log[USER_REPORT + i] = 0 }
         log[USER_REPORT] = if log[16] == 1 { RUNNING } else { NO_TICK }
         return 0
@@ -110,6 +111,15 @@ pub fn usb_setup(
     if request == 0x425059c0 && params == 0x1c0000 {
         for i in 0u32..7 { tx[i] = log[USER_REPORT + i] }
         return 28
+    }
+    if op >= 0x5a40 && op <= 0x5e40 && size == 0 {
+        return remote_request(mut log, op, value, index)
+    }
+    if request == 0x42505fc0 && params == 0xc0000 {
+        tx[0] = log[REMOTE + 1]
+        tx[1] = log[REMOTE + 3]
+        tx[2] = log[REMOTE + 4] & (SCREEN | PROMPT)
+        return 12
     }
     if request == 0x425057c0 && params == 0x380000 { return 0x30000 }
     if op == 0x52c0 && size == 48 {

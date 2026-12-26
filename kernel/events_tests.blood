@@ -21,52 +21,55 @@ test "full FIFO keeps older events and wraps after a partial drain" {
 test "one turn handles a tick, stable button and contact together without a second paint" {
     let s = [0u32; 15]
     let q = [0u32; 10]
+    let remote = [0u32; 5]
     let touch = [0u32; 10]
     let frame = Vec.filled(320 * 480, 0u32)
     let start = 0xfff80000u32
     s[8] = start
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), start, 0, 1) == 0)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), mut remote[..], start, 0, 1) == 0)
     touch[1] = 0x80a000ef
     assert(post(mut q[..], TICK_EVENT, 0))
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 320 * 480), 0, 0, 1) == 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 320 * 480), mut remote[..], 0, 0, 1) == 1)
     assert(q[1] == 0 && s[4] == 1 && s[5] == VOLUME_UP && touch[8] == touch[1])
     // With no new input the next tick must not even access the framebuffer.
     assert(post(mut q[..], TICK_EVENT, 0))
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), 1000, 0, 1) == 0)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame.items.slice_mut(0, 0), mut remote[..], 1000, 0, 1) == 0)
     assert(q[1] == 0)
 }
 
 test "a stable restart release bypasses even a full queue" {
     let s = [0u32; 15]
     let q = [0u32; 10]
+    let remote = [0u32; 5]
     let touch = [0u32; 10]
     let frame = [0u32; 1]
     s[3] = CONTROLS_READY
     s[5] = CONSOLE | PROMPT
-    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 0, 0, 1)
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 50000, 0, 1) == 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 0, 0, 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 50000, 0, 1) == 1)
     assert(s[5] == CONSOLE | PROMPT | CONFIRM | VOLUME_UP)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 100000, 4, 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 100000, 4, 1)
     for i in 0u32..EVENT_CAPACITY { assert(post(mut q[..], TOUCH_EVENT, i)) }
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 150000, 4, 1) == 2)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 150000, 4, 1) == 2)
     assert(q[1] == EVENT_CAPACITY)
 }
 
 test "a button interrupts a confirmation tap even on the turn the finger lifts" {
     let s = [0u32; 15]
     let q = [0u32; 10]
+    let remote = [0u32; 5]
     let touch = [0u32; 10]
     let frame = [0u32; 1]
     s[3] = CONTROLS_READY
     s[5] = PROMPT
     touch[1] = 0x80e001b8
-    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 0, 4, 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 0, 4, 1)
     assert(s[5] == PROMPT | CONFIRM)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 10000, 0, 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 10000, 0, 1)
     touch[1] = 0
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 70000, 0, 1) == 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 70000, 0, 1) == 1)
     assert(s[5] == PROMPT | VOLUME_UP)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 80000, 4, 1)
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], 130000, 4, 1) == 1)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 80000, 4, 1)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 130000, 4, 1) == 1)
     assert(s[5] == PROMPT)
 }

@@ -1,0 +1,56 @@
+// Tail of diagnostics, shared between EP0 and the following foreground
+// turn. Pending sample, held sample, last update, result and display word.
+// Samples hold one debounced key or one portrait contact.
+priv const REMOTE: u32 = USER_REPORT + 7
+priv const CONTACT: u32 = 0x80000000
+priv const RELEASE: u32 = 0x100
+priv const ABANDON: u32 = 0x200
+priv const INTERRUPTED: u32 = 1
+priv const RESTART_BLOCKED: u32 = 2
+
+priv fn remote_request(mut log: [u32], op: u32, value: u32, index: u32) -> u32 {
+    let stall = 0xffffffffu32
+    let held = log[REMOTE + 1]
+    if log[REMOTE] != 0 || log[USER_REPORT] == RUNNING { return stall }
+    if op == 0x5a40 || op == 0x5b40 {
+        if value >= 320 || index >= 480 { return stall }
+        if op == 0x5a40 && held != 0 { return stall }
+        if op == 0x5b40 && held & CONTACT == 0 { return stall }
+        log[REMOTE] = CONTACT | (value << 16) | index
+    } else if op == 0x5c40 {
+        if held != 0 || index != 0 { return stall }
+        if value != HOME && value != POWER && value != VOLUME_UP && value != VOLUME_DOWN { return stall }
+        log[REMOTE] = value
+    } else {
+        if held == 0 || value != 0x4250 || index != 0 { return stall }
+        if op != 0x5d40 && op != 0x5e40 { return stall }
+        log[REMOTE] = if op == 0x5d40 { RELEASE } else { ABANDON }
+    }
+    0
+}
+
+// Physical input wins, including a button that's still being debounced.
+// A lost host must cancel a press, never synthesize a successful release.
+@overflow(wrap)
+priv fn remote_sample(mut remote: [u32], state: [u32], touch: [u32], now: u32) -> u32 {
+    let pending = remote[0]
+    let held = remote[1]
+    if pending == 0 && held == 0 { return 0 }
+    remote[0] = 0
+    let busy = state[0] != 0 || state[2] != 0 || !controls_ready(state) || touch[1] & CONTACT != 0
+    let occupied = held == 0 && (state[7] != 0 || state[5] & 15 != 0 || touch[8] & CONTACT != 0)
+    let expired = held != 0 && now - remote[2] >= 2_000_000
+    if busy || occupied || expired || pending == ABANDON {
+        remote[1] = 0
+        remote[3] = INTERRUPTED
+    } else if pending == RELEASE {
+        remote[1] = 0
+        // The dedicated USB restart waits for its status handshake.
+        remote[3] = if state[5] & CONFIRM != 0 { RESTART_BLOCKED } else { 0 }
+    } else if pending != 0 {
+        remote[1] = pending
+        remote[2] = now
+        remote[3] = 0
+    }
+    remote[1]
+}

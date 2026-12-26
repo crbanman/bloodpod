@@ -1,5 +1,5 @@
 test "only configured hosts can start the built-in program and it needs the tick" {
-    let log = [0u32; 795]
+    let log = empty_log()
     let tx = [0u32; 16]
     let shot = [0u32; 2]
     let start = 0x42505840u32

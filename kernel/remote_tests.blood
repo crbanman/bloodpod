@@ -1,0 +1,74 @@
+test "USB input requires configuration, a single valid control and ordered packets" {
+    let log = empty_log()
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    let stall = 0xffffffffu32
+    let down = 0x013f5a40u32
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], down, 479, 0) == stall)
+    log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], down, 480, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x01405a40, 0, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], down, 0x10000, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x55c40, 0, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x5b40, 0, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505d40, 0, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], down, 479, 0) == 0)
+    assert(log[REMOTE] == 0x813f01df)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], down, 479, 0) == stall)
+    log[REMOTE + 1] = log[REMOTE]
+    log[REMOTE] = 0
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x85c40, 0, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42505840, 0x7573, 0) == stall)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x5b40, 0, 0) == 0)
+    assert(log[REMOTE] == CONTACT)
+}
+
+test "USB drags use normal hit testing and a real finger takes priority" {
+    let state = [0u32; 15]
+    state[3] = CONTROLS_READY
+    let q = [0u32; 10]
+    let touch = [0u32; 10]
+    let frame = [0u32; 1]
+    let remote = [0u32; 5]
+    let system = 0x80a000e4u32
+    let console = 0x80a0011cu32
+    for sample in [system, console, system, RELEASE] {
+        remote[0] = sample
+        dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 1, 4, 1)
+        assert(touch[1] == 0)
+    }
+    assert(state[5] == 0 && touch[8] == 0)
+    remote[0] = system
+    dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 2, 4, 1)
+    assert(state[5] == PRESS_SYSTEM)
+    touch[1] = console
+    remote[0] = RELEASE
+    dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 3, 4, 1)
+    assert(remote[3] == INTERRUPTED && state[5] == PRESS_CONSOLE)
+    touch[1] = 0
+    dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 60003, 4, 1)
+    assert(state[5] == CONSOLE)
+}
+
+test "an expired USB hold cancels across timer wrap and cannot confirm a restart" {
+    let state = [0u32; 15]
+    state[3] = CONTROLS_READY
+    let q = [0u32; 10]
+    let touch = [0u32; 10]
+    let frame = [0u32; 1]
+    let remote = [0u32; 5]
+    remote[0] = POWER
+    dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 0xffffffff, 4, 1)
+    assert(state[5] == POWER | RESTART)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 1999999, 4, 1)
+    assert(remote[3] == INTERRUPTED && state[5] == 0)
+    state[5] = PROMPT
+    for sample in [VOLUME_UP, 0x80e001b8u32] {
+        remote[0] = sample
+        dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 2000000, 4, 1)
+        assert(state[5] & CONFIRM != 0)
+        remote[0] = RELEASE
+        assert(dispatch(mut state[..], mut q[..], mut touch[..], mut frame[..], mut remote[..], 2010000, 4, 1) == 1)
+        assert(remote[3] == RESTART_BLOCKED && state[5] == PROMPT)
+    }
+}

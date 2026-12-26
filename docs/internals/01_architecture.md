@@ -239,6 +239,19 @@ stalls. Request 0x59 returns seven words after the log ring containing the
 result, preemptions, iteration count, exception, PC, fault address and fault
 status. The host supplies no code, address or register values.
 
+[USB input](../../kernel/remote.blood) uses one pending sample and one held
+sample. Requests 0x5a and 0x5b start and move a contact with x and y in
+wValue and wIndex. Request 0x5c presses one button by mask. Requests 0x5d
+and 0x5e release and cancel. The foreground consumes each sample after
+physical debounce and before dispatch. It handles one SETUP per turn,
+so the next request sees the result. Request 0x5f returns three words
+for the held sample, result and visible screen with its restart prompt.
+
+Local input, bus reset, reconfiguration or two seconds without an input
+update cancel the gesture. The host cannot confirm a watchdog reset via
+input. That operation uses the acknowledged restart request. USB samples
+leave the GPIO readings, touch report counters and driver log untouched.
+
 [The log](../../kernel/diagnostics.blood) stores 64 fixed-size records in BSS.
 The host reads by sequence number. Reads never consume an entry. The device
 stalls requests outside the retained window so an overwritten slot cannot

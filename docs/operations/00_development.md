@@ -130,6 +130,32 @@ runs from the start of the query to the event. `len_reply` is the full
 16-byte length response. The log omits coordinates and calibration data.
 A screenshot includes anything visible, including live touch coordinates.
 
+### Drive the shell over USB
+
+Use a trusted host while BloodPod is running. Each gesture prints the
+resulting screen, including any open restart prompt. Starting from Home,
+the drag below cancels when it leaves System. The tap opens Console.
+
+```sh
+python3 tools/bloodpod.py screen
+python3 tools/bloodpod.py drag 160 228 160 292 --ms 350
+python3 tools/bloodpod.py tap 160 292
+python3 tools/bloodpod.py press home
+python3 tools/bloodpod.py press volume-up
+python3 tools/bloodpod.py screenshot build/system.png
+```
+
+Coordinates use screenshot pixels from (0, 0) through (319, 479).
+Buttons are `home`, `power`, `volume-up` and `volume-down`. Taps and
+presses default to 80 ms and accept `--ms` from 1 to 1500. Drags default
+to 350 ms and accept up to 10000 ms. Only one gesture can run at once.
+Physical input takes priority. A lost host cancels the gesture within
+two seconds. Use `restart` for a reset. USB input can open or cancel the
+prompt but cannot confirm it.
+
+These commands exercise the shell on either FIT. Use physical controls
+to test button debounce or the touchscreen controller.
+
 ### Touchscreen RAM test
 
 For the test iPod, keep its [Z2F53,1 firmware and calibration](https://github.com/n72-linux/n72-linux/blob/main/docs/hardware/display-and-touch.md#multitouch-zephyr2)

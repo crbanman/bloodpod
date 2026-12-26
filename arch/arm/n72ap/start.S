@@ -112,6 +112,8 @@ write_control:
     mov r7, #0
     mvn r10, #0          @ No previous frame
 draw:
+    ldr r0, =remote_input
+    str r7, [r0, #16]          @ Visible screen for USB input feedback
     ldr r0, =diagnostics
     ldr r1, =DIAG_WORDS
     ldr r2, =uptime_seconds
@@ -145,15 +147,17 @@ poll_usb:
     ldr r1, =STATE_WORDS
     ldr r2, =event_queue
     mov r3, #EVENT_WORDS
+    ldr r10, =remote_input
+    ldr r11, =REMOTE_WORDS
+    push {r8, r10-r12}         @ Timer F, USB input slice, alignment padding
     ldr r10, =framebuffer
     ldr r11, =frame_pixels
-    push {r8, r10}             @ Current Timer F sample and alignment padding
     push {r10, r11}
     ldr r10, =touch_state
     mov r11, #10
     push {r10, r11}
     bl event_turn
-    add sp, sp, #24
+    add sp, sp, #32
     mov r5, r0
     tst r5, #2
     bne restart

@@ -3,7 +3,9 @@
 
 .equ OTG, 0x38400000
 .global DIAG_WORDS
-.equ DIAG_WORDS, 20 + 64 * 12 + 7
+.global REMOTE_WORDS
+.equ REMOTE_WORDS, 5
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -23,6 +25,9 @@ timer_stats:
 .global user_report
 user_report:
     .space 7 * 4
+.global remote_input
+remote_input:
+    .space REMOTE_WORDS * 4
 
 .section .text.usb, "ax"
 .global usb_poll
@@ -134,6 +139,9 @@ bus_reset:
     ldr r1, =diagnostics
     mov r0, #0
     str r0, [r1]               @ forget configuration, preserve log
+    ldr r1, =remote_input
+    mov r2, #0x200             @ ABANDON any pending or held USB input
+    str r2, [r1]
     ldr r1, =snapshot
     str r0, [r1, #4]           @ invalidate runs, preserve capture ID
     mov r0, #0x40000

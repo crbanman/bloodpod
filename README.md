@@ -13,8 +13,9 @@ On the configured test iPod this returns to the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 
 [USB diagnostics](docs/operations/00_development.md#live-usb-diagnostics)
-let a Linux host capture PNG screenshots, follow the kernel log, check timer
-wakeups and restart a responsive iPod. The `user-test` command runs a built-in
+let a Linux host [drive the shell](docs/operations/00_development.md#drive-the-shell-over-usb),
+capture PNG screenshots, follow the kernel log, check timer wakeups and
+restart a responsive iPod. The `user-test` command runs a built-in
 Blood program in user mode and checks preemption and recovery from a protected read.
 The USB ID is for private testing only.
 

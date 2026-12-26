@@ -70,3 +70,36 @@ with patch.dict(user_test.__globals__, control=user_packet), contextlib.redirect
         assert "timer interrupt" in str(exc)
     else:
         raise AssertionError("Accepted a user test without timer interrupts")
+
+
+# Check the actual CLI parser, packet order and drag endpoint without USB.
+drive = reader["drive"]
+arguments = reader["arguments"]
+packets = []
+
+
+def gesture_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if request == 0x5f:
+        assert (value, index, size) == (0x4250, 0, 12)
+        return struct.pack("<3I", next(samples), 0, 0x500)
+    assert size == 0
+    packets.append((request, value, index))
+    return b""
+
+
+with patch.dict(drive.__globals__, control=gesture_packet):
+    samples = iter([0, 0x813f01df, 0])
+    with patch("time.sleep"):
+        assert drive(None, arguments("drag 319 479 0 0 --ms 32".split())) == "Console (restart prompt)"
+    assert packets == [(0x5a, 319, 479), (0x5b, 159, 239), (0x5b, 0, 0), (0x5d, 0x4250, 0)]
+    samples = iter([0, 4])
+    with patch("time.sleep", side_effect=KeyboardInterrupt):
+        try:
+            drive(None, arguments(["press", "power"]))
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("Interrupted button hold completed")
+    assert packets[-2:] == [(0x5c, 4, 0), (0x5e, 0x4250, 0)]
