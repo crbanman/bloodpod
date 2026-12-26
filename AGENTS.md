@@ -24,8 +24,9 @@ ARM image short. The project owner decides product direction and device operatio
   The kernel has no host runtime, allocator or OS services. Keep traps fatal and
   let missing symbols fail the link. Never replace a missing service with a success stub.
 - Keep ordinary development host-only. The owner authorizes RAM-only BloodPod uploads
-  and boots on the test iPod through the verified U-Boot `payload` target. Obtain
-  explicit authorization for other physical boots, resets or writes. Keep firmware,
+  and boots through the verified U-Boot `payload` target, including test iPod
+  restarts and volatile touchscreen setup during this loop. Obtain explicit
+  authorization for other physical boots, resets or writes. Keep firmware,
   device IDs, pairing records and dumps outside the repository.
 - Give each concept one owner. Change its tests and callers together. Delete superseded
   paths. Record cross-component constraints in docs and local reasons beside the code.

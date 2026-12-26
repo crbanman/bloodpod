@@ -1,0 +1,9 @@
+// Only board code supplies addresses. All offsets are in bytes.
+priv extern service Board {
+    fn read(address: u32) -> u32 = "n72_read32"
+    fn write(address: u32, value: u32) = "n72_write32"
+    fn delay(us: u32) = "delay_us"
+}
+
+priv const CLOCK: u32 = 0x3c500000
+priv const TIMER_F: u32 = 0x3c7000b4

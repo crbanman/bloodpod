@@ -1,0 +1,64 @@
+priv const OTG: u32 = 0x38400000
+priv const PHY: u32 = 0x3c400000
+priv const USB_UNAVAILABLE: u32 = 0xffffffff
+
+priv fn power_usb() needs { Board } {
+    Board.write(CLOCK + 0x48, Board.read(CLOCK + 0x48) & 0xfffffffb)
+    Board.write(CLOCK + 0x4c, Board.read(CLOCK + 0x4c) & 0xfffffff7)
+    Board.delay(10000)
+
+    // Exit partial power-down in this order before the PLL can lock.
+    let gate = Board.read(OTG + 0xe00)
+    Board.write(OTG + 0xe00, gate & 0xfffffffe)
+    Board.delay(5)
+    Board.write(OTG + 0xe00, gate & 0xfffffffa)
+    Board.delay(5)
+    Board.write(OTG + 0xe00, gate & 0xfffffff2)
+    Board.write(OTG + 0xe00, gate & 0xfffffff0)
+    Board.delay(100)
+
+    Board.write(PHY, 0)
+    Board.write(PHY + 0x1c, 6)
+    Board.write(PHY + 0x44, 0xe3f)
+    Board.delay(10)
+    Board.write(PHY + 4, (Board.read(PHY + 4) & 0xfffffffc) | 1)
+    Board.write(PHY + 8, 1)
+    Board.delay(20)
+    Board.write(PHY + 8, 0)
+    Board.delay(1000)
+}
+
+priv fn reset_command(command: u32, busy: u32) -> bool needs { Board } {
+    Board.write(OTG + 0x10, command)
+    for _ in 0..200_000 {
+        if Board.read(OTG + 0x10) & busy == 0 { return true }
+    }
+    false
+}
+
+priv fn start_usb() -> u32 needs { Board } {
+    power_usb()
+    if Board.read(OTG + 0x40) >> 16 != 0x4f54 { return USB_UNAVAILABLE }
+    if !reset_command(1, 1) { return USB_UNAVAILABLE }
+    Board.delay(100)
+    Board.write(OTG + 0xc, 0x1708) // UTMI+ 16-bit, turnaround 5
+    Board.write(OTG + 0x804, 2) // Soft disconnect during setup
+    Board.write(OTG + 0x800, 0x40000)
+    Board.write(OTG + 0x24, 1024)
+    Board.write(OTG + 0x28, 0x04000400)
+    if !reset_command(0x10, 0x10) || !reset_command(0x420, 0x20) { return USB_UNAVAILABLE }
+    Board.write(OTG + 0x810, 13)
+    Board.write(OTG + 0x814, 13)
+    Board.write(OTG + 0x81c, 0x10001)
+    Board.write(OTG + 0x14, 0xffffffff)
+    Board.write(OTG + 0x18, 0xc3000)
+    Board.write(OTG + 8, 0x27) // DMA, INCR4. CPU IRQs remain masked.
+    Board.delay(10000)
+    Board.write(OTG + 0x804, 0)
+    1
+}
+
+@export("usb_init")
+pub fn usb_init() -> u32 {
+    provide { Board } { start_usb() }
+}

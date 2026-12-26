@@ -159,7 +159,7 @@ test "bad length 00 11 backs off and recovers on a fresh interrupt" {
     command_packet(mut p[..], 0xeb, 16)
     assert(touch_step(mut s[..], mut p[..], []) == 0)
     assert(s[1] == 0x80a000ef && s[4] == 0x1eb && s[6] == 0)
-    assert(touch_value(mut s[..], home(), 123) == 0x40140011)
+    assert(touch_value(mut s[..], HOME, 123) == 0x40140011)
     assert(touch_value(mut s[..], 0, 124) == 0x80a000ef)
 }
 

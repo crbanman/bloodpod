@@ -21,7 +21,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
 | Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
-| Exercise the compiler target tables | `make toolchain-test` |
+| Check compiler target tables and export frame requirements | `make toolchain-test` |
 | Run kernel checks, boot test, lint and whitespace checks | `make verify` |
 
 The [boot test](../../tests/boot.gdb) uses a local Unix socket. It requires no
@@ -135,9 +135,9 @@ requires a hardware restart.
 
 ## Diagnose a failure
 
-- Inspect the target triple and layout in `build/ir/`. The kernel compiles without
-  std. A missing runtime symbol needs a real board implementation or a change in
-  the calling code.
+- Inspect the target triple and layout in `build/ir/`. Only unsigned integer
+  casts from std are available to the kernel. A missing runtime symbol needs
+  a real board implementation or a change in the calling code.
 - Check `readelf -A -l build/bloodpod.elf` for architecture and load ranges.
 - On a checksum mismatch inspect `build/frame.xrgb`, `build/marker.xrgb`,
   `build/controls.xrgb` and `build/release.xrgb`. With FFmpeg installed, run

@@ -87,7 +87,7 @@ priv fn letter(mut frame: [u32], left: u64, top: u64, ch: u8, ink: u32, paper: u
 // A 24 x 22 grid with 12 x 20 cells and a 16-pixel side margin.
 priv fn put_char(mut frame: [u32], col: u64, row: u64, ch: u8, ink: u32) {
     if col >= 24 || row >= 22 { return }
-    letter(mut frame, 16 + col * 12, 22 + row * 20, ch, ink, background())
+    letter(mut frame, 16 + col * 12, 22 + row * 20, ch, ink, BACKGROUND)
 }
 
 // Fixed-width literals stay as byte arrays. Coercing a literal to a slice
@@ -111,8 +111,8 @@ priv fn hex_word(mut frame: [u32], row: u64, value: u32, ink: u32) {
 priv fn stamp(mut frame: [u32], row: u64, cells: [u8; 24], count: u64) {
     if row >= 22 || count > 24 { return }
     let top = 22 + 20 * row
-    rect(mut frame, 12, top - 4, count * 12 + 6, 22, accent())
+    rect(mut frame, 12, top - 4, count * 12 + 6, 22, ACCENT)
     for i in 0..count {
-        letter(mut frame, 16 + 12 * i, top, cells[i], background(), accent())
+        letter(mut frame, 16 + 12 * i, top, cells[i], BACKGROUND, ACCENT)
     }
 }

@@ -1,18 +1,18 @@
 test "button wiring ignores the other GPIO pins" {
     assert(buttons(4, 1) == 0)
-    assert(buttons(0, 1) == volume_up())
-    assert(buttons(4, 0) == volume_down())
-    assert(buttons(4, 3) == home())
-    assert(buttons(4, 5) == power())
-    assert(buttons(0xfffffffb, 0xfffffffe) == (volume_up() | volume_down() | home() | power()))
+    assert(buttons(0, 1) == VOLUME_UP)
+    assert(buttons(4, 0) == VOLUME_DOWN)
+    assert(buttons(4, 3) == HOME)
+    assert(buttons(4, 5) == POWER)
+    assert(buttons(0xfffffffb, 0xfffffffe) == (VOLUME_UP | VOLUME_DOWN | HOME | POWER))
 }
 
 test "debounce and hold ignore keys held across startup" {
     let s = [0u32; 4]
     assert(poll_controls(mut s[..], 0, 5, 100_000) == 0)
     assert(poll_controls(mut s[..], 0, 5, 149_999) == 0)
-    assert(poll_controls(mut s[..], 0, 5, 150_000) == (volume_up() | power()))
-    assert(poll_controls(mut s[..], 0, 5, 4_000_000) == (volume_up() | power()))
+    assert(poll_controls(mut s[..], 0, 5, 150_000) == (VOLUME_UP | POWER))
+    assert(poll_controls(mut s[..], 0, 5, 4_000_000) == (VOLUME_UP | POWER))
     poll_controls(mut s[..], 4, 1, 4_100_000)
     assert(poll_controls(mut s[..], 4, 1, 4_150_000) == 0)
 }

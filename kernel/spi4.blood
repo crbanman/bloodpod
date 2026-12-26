@@ -1,0 +1,92 @@
+priv const SPI4: u32 = 0x3e100000
+priv const FSEL: u32 = 0x3cf001e0
+priv const MODE3: u32 = 0x401e
+priv const STATUS_CLEAR: u32 = 0x0040000f
+priv const FIFO_DEPTH: u32 = 16
+
+@derive(Copy)
+priv struct Transfer {
+    priv count: u32
+    priv divider: u32
+    priv stream: bool
+}
+
+priv fn init_spi() needs { Board } {
+    Board.write(FSEL, 0xa070f) // GPIO 87 chip select high
+    Board.write(FSEL, 0xa060f) // GPIO 86 reset high
+    Board.write(FSEL, 0xa0500) // GPIO 85 data-ready, active low
+    Board.write(CLOCK + 0x58, Board.read(CLOCK + 0x58) & 0xffffffef)
+    Board.write(CLOCK + 0x6c, Board.read(CLOCK + 0x6c) & 0xffefffff)
+}
+
+priv fn select_spi(t: Transfer) needs { Board } {
+    Board.write(SPI4 + 4, MODE3)
+    Board.write(SPI4 + 12, 2)
+    Board.write(SPI4 + 8, STATUS_CLEAR)
+    Board.write(SPI4, 1)
+    Board.write(FSEL, 0xa070e)
+    Board.delay(10)
+    Board.write(SPI4 + 0x30, t.divider)
+    Board.write(SPI4 + 0x38, 0)
+    Board.write(SPI4, 13) // Enable and reset both FIFOs
+    Board.write(SPI4 + 0x34, t.count)
+    Board.write(SPI4 + 0x4c, t.count)
+    Board.write(SPI4 + 4, MODE3 | 0x20)
+}
+
+@overflow(wrap)
+priv fn wait_rx() -> u32 needs { Board } {
+    let start = Board.read(TIMER_F)
+    for _ in 0..2_000_000 {
+        let ready = (Board.read(SPI4 + 8) >> 11) & 31
+        if ready != 0 { return ready }
+        if Board.read(TIMER_F) - start >= 0x4000 { break }
+    }
+    0
+}
+
+// Only overwrite words already sent. The firmware stream is packed and read-only.
+priv fn exchange(mut packet: [u32], firmware: [u8], t: Transfer) -> u32 needs { Board } {
+    let sent = 0u32
+    let received = 0u32
+    while received < t.count {
+        while sent < t.count && sent - received < FIFO_DEPTH {
+            let word = if t.stream { firmware[sent].to_u32() } else { packet[sent] }
+            Board.write(SPI4 + 0x10, word)
+            sent += 1
+        }
+        if received == 0 { Board.write(SPI4 + 4, 0x2041be) }
+        let ready = wait_rx()
+        if ready == 0 || ready > sent - received { return 1 }
+        for _ in 0u32..ready {
+            let word = Board.read(SPI4 + 0x20)
+            if !t.stream { packet[received] = word & 255 }
+            received += 1
+        }
+    }
+    0
+}
+
+priv fn run_spi(mut packet: [u32], firmware: [u8], request: u32) -> u32 needs { Board } {
+    if request == 1 { init_spi(); return 0 }
+    if request == 2 { Board.write(FSEL, 0xa060e); return 0 }
+    let t = if request == 3 {
+        Transfer { count: firmware.len.to_u32(), divider: 6, stream: true }
+    } else {
+        Transfer { count: request & 0xffff, divider: request >> 16, stream: false }
+    }
+    if t.count == 0 || t.divider == 0 || (!t.stream && t.count > packet.len) { return 1 }
+    select_spi(t)
+    let status = exchange(mut packet, firmware, t)
+    Board.write(SPI4 + 4, MODE3)
+    Board.write(SPI4 + 8, STATUS_CLEAR)
+    Board.delay(if t.divider <= 12 { 10 } else { 10010 })
+    Board.write(FSEL, 0xa070f)
+    Board.write(SPI4, 0)
+    status
+}
+
+@export("spi_action")
+pub fn spi_action(mut packet: [u32], firmware: [u8], request: u32) -> u32 {
+    provide { Board } { run_spi(mut packet, firmware, request) }
+}

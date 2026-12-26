@@ -5,7 +5,43 @@ set $usbbase = 0x38400000
 set $rx = (unsigned int)&usb_rx
 set $tx = (unsigned int)&usb_tx
 set $state = (unsigned int)&usb_state
-set {unsigned int}$state = 1
+# Missing core and a stuck soft reset must both leave polling disabled.
+if *(unsigned int*)$state != 0xffffffff
+    echo USB started without a matching controller\n
+    quit 1
+end
+set {unsigned int}($usbbase + 0x40) = 0x4f540000
+set {unsigned int}0x3c500048 = 0xffffffff
+set {unsigned int}0x3c50004c = 0xffffffff
+set {unsigned int}($usbbase + 0xe00) = 0xffffffff
+set {unsigned int}$state = 0
+check_frame
+if *(unsigned int*)$state != 0xffffffff || *(unsigned int*)($usbbase + 0x10) != 1
+    echo Stalled USB reset failed to return to the button loop\n
+    quit 1
+end
+if *(unsigned int*)0x3c500048 != 0xfffffffb || *(unsigned int*)0x3c50004c != 0xfffffff7 || *(unsigned int*)($usbbase + 0xe00) != 0xfffffff0
+    echo USB clock gates changed unrelated bits\n
+    quit 1
+end
+
+# Let each reset/flush complete on its first read.
+set $commands = 0
+hbreak *n72_read32 if $r0 == $usbbase + 0x10
+set $reset_break = $bpnum
+commands
+    silent
+    set $commands = ($commands << 12) | *(unsigned int*)$r0
+    set {unsigned int}$r0 = 0
+    continue
+end
+set {unsigned int}$state = 0
+continue
+disable $reset_break
+if $pc != (unsigned int)&poll_timer || $commands != ((1 << 24) | (0x10 << 12) | 0x420) || *(unsigned int*)$state != 1 || *(unsigned int*)($usbbase + 8) != 0x27 || *(unsigned int*)($usbbase + 0x804) != 0
+    echo Incorrect USB reset, FIFO flush or connect sequence\n
+    quit 1
+end
 set {unsigned int}$wdt = 0
 define usb_reset
     set {unsigned int}($usbbase + 0x14) = 0x1000

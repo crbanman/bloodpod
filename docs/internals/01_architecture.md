@@ -5,12 +5,22 @@
 The [local patch](../../toolchain/armv6.patch) adds a freestanding ARM1176 target to
 Blood 0.0.22. Blood emits 32-bit little-endian ARM IR. Clang must accept the target
 without overriding it. The build asks Blood for library exports so the board owns
-the entry point. No host runtime, standard library or unwinding support is linked.
+the entry point. The target sysroot contains only unsigned integer cast
+intrinsics from the pinned source. No host runtime or unwinding support is linked.
 
 Keep the C boundary to integer scalars and slices. The patch refuses by-value C
 aggregates. Blood 0.0.22 shares its last OS selection bit between freestanding code
 and Wasm. Avoid OS-conditional declarations in the kernel. Host tests can use std
 and live in separate `*_tests.blood` files so they stay out of target compilation.
+
+On ARMv6, scalar constants and local structs with a known, non-owning layout
+can be used across helpers without an export frame. The compiler treats plain
+`u32` calls returning `u32` or void as board functions. They must never enter
+Blood, allocate or unwind. Calls with callbacks, variadic arguments or errno
+handling still require a runtime. [Board](../../kernel/mmio.blood) binds the
+word loads, stores and bounded delay in [startup](../../arch/arm/n72ap/start.S).
+Each load or store is a separate opaque call. Drivers supply fixed register
+addresses and keep device-supplied data out of address calculations.
 
 ## Board handoff
 
@@ -64,9 +74,10 @@ replaces that word with the firmware size and appends 256 calibration words and
 the firmware stream in a linker-reserved range below BSS. The FIT covers the
 combined bytes with its kernel hash.
 
-[Board code](../../arch/arm/n72ap/spi4.S) relies on U-Boot for the touch power
-rail. It ungates SPI4, controls reset and chip select on pins 86 and 87 and polls
-active-low GPIO 85 after the first frame. The device tree gives interrupt
+[The polling loop](../../arch/arm/n72ap/spi4.S) relies on U-Boot for the touch
+power rail and polls active-low GPIO 85 after the first frame. The
+[SPI4 driver](../../kernel/spi4.blood) ungates the controller and controls
+reset and chip select on pins 86 and 87. The device tree gives interrupt
 109. The [pin controller](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/pinctrl/pinctrl-s5l8720.c#L417-L432)
 subtracts 24 to obtain the GPIO number. Polling pin 109 reads a different
 line and can cause repeated all-zero replies while the panel is idle. The [mode 3 FIFO](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/spi/spi-s5l8720.c#L207-L280)
@@ -87,9 +98,10 @@ or idle response arrives.
 
 ## USB diagnostics
 
-After touch startup, [the board driver](../../arch/arm/n72ap/usb.S) brings up
+After touch startup, [Blood](../../kernel/usb_init.blood) brings up
 the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-otg-phy.c)
-and polls DWC2 endpoint zero. Only two fixed 64-byte buffers are used for
+and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
+endpoint zero. Only two fixed 64-byte buffers are used for
 DMA. This assumes identity mapping and disabled caches. Clock and controller
 setup waits are bounded so the button loop can still run without a host.
 

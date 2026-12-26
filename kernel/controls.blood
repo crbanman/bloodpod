@@ -1,17 +1,15 @@
-// Blood 0.0.22 requires runtime export frames for module constants and structs.
-// Use scalar helpers and a four-word state slice at the freestanding boundary.
-priv fn volume_up() -> u32 { 1 }
-priv fn volume_down() -> u32 { 2 }
-priv fn power() -> u32 { 4 }
-priv fn home() -> u32 { 8 }
+priv const VOLUME_UP: u32 = 1
+priv const VOLUME_DOWN: u32 = 2
+priv const POWER: u32 = 4
+priv const HOME: u32 = 8
 
 // N72 GPIO 74 and 96 are active low. Home (97) and Power (98) are active high.
 priv fn buttons(bank9: u32, bank12: u32) -> u32 {
     let keys = 0u32
-    if bank9 & 4 == 0 { keys |= volume_up() }
-    if bank12 & 1 == 0 { keys |= volume_down() }
-    if bank12 & 2 != 0 { keys |= home() }
-    if bank12 & 4 != 0 { keys |= power() }
+    if bank9 & 4 == 0 { keys |= VOLUME_UP }
+    if bank12 & 1 == 0 { keys |= VOLUME_DOWN }
+    if bank12 & 2 != 0 { keys |= HOME }
+    if bank12 & 4 != 0 { keys |= POWER }
     keys
 }
 
@@ -46,7 +44,7 @@ pub fn poll_controls(mut state: [u32], bank9: u32, bank12: u32, now: u32) -> u32
         }
     }
     if state[mode] == wait_release { return state[stable] | (8 << 4) }
-    if state[mode] == ready && keys == (power() | volume_up()) && elapsed >= 50_000 {
+    if state[mode] == ready && keys == (POWER | VOLUME_UP) && elapsed >= 50_000 {
         // Eight quarter-second steps on Timer F. Any raw break restarts the hold.
         if elapsed >= 2_000_000 {
             state[mode] = wait_release

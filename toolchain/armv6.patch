@@ -291,6 +291,110 @@ index d5f26dc..40f96ac 100644
 -        compiler.TargetArch.Wasm32 => return Option<NativeCpuSpec>.None,
 +        compiler.TargetArch.Armv6 | compiler.TargetArch.Wasm32 => return Option<NativeCpuSpec>.None,
      }
+diff --git a/compiler/emit/shard/plan/scan.blood b/compiler/emit/shard/plan/scan.blood
+index c15506f..f923e99 100644
+--- a/compiler/emit/shard/plan/scan.blood
++++ b/compiler/emit/shard/plan/scan.blood
+@@ -474,4 +474,4 @@ priv fn emit_scan_flags(prog: blood.query.ClosedBundle, const_by_hash: Map<blood
+         emit_cache_resolved_from_dec(prog, cu, dec, mut cache)?
+-        let local = blood.link.unit_local_cones(dec.function, dec.types)
+         let alloc_tags = blood.link.unit_refs_alloc_tags(dec.refs.view_of(), key_deps.nom_reach, key_deps.nom_im, key_deps.static_text)
++        let local = blood.link.unit_target_cones(dec.function, dec.types, target_opt, dec.refs.view_of(), alloc_tags.view_of())
+         let alloc_facts = blood.link.unit_local_alloc_facts(dec.function, dec.types.view_of(), dec.refs.view_of(), alloc_tags.view_of())
+diff --git a/compiler/emit/unit_ir_cache.blood b/compiler/emit/unit_ir_cache.blood
+index bbb0332..8f09f1b 100644
+--- a/compiler/emit/unit_ir_cache.blood
++++ b/compiler/emit/unit_ir_cache.blood
+@@ -232,3 +232,7 @@ priv fn emit_scan_key_one(
+     blood.link.unit_refs_alloc_tags_into(rview, deps.nom_reach, deps.nom_im, deps.static_text, mut alloc_tags)
+-    let key = emit_unit_scan_key_into(cu, refs, rt_view, need_resolved, collect_leaves, em_view, consts.view_of(), alloc_tags.view_of(), mut buf, mut hasher, emit_target_os_key_byte(prog.target))
++    // ARM and Wasm share an OS bit, but only ARM has freestanding word calls.
++    let scan_tag = if compiler.target_from_triple(prog.target) is Option.Some(compiler.LlvmTarget.Armv6Eabi) {
++        254u8
++    } else { emit_target_os_key_byte(prog.target) }
++    let key = emit_unit_scan_key_into(cu, refs, rt_view, need_resolved, collect_leaves, em_view, consts.view_of(), alloc_tags.view_of(), mut buf, mut hasher, scan_tag)
+     ScanKeyed { refs, key, sig, need_resolved }
+diff --git a/compiler/emit/unit_ir_cache/scan.blood b/compiler/emit/unit_ir_cache/scan.blood
+index 2635777..e7658d7 100644
+--- a/compiler/emit/unit_ir_cache/scan.blood
++++ b/compiler/emit/unit_ir_cache/scan.blood
+@@ -41,3 +41,3 @@ priv fn emit_scan_decode_one(
+     let target_reach = emit_target_reach_scan(dec.function, dec.types, dec.refs, target)
+-    let local = blood.link.unit_local_cones(dec.function, dec.types)
++    let local = blood.link.unit_target_cones(dec.function, dec.types, target, dec.refs.view_of(), alloc_tags)
+     let alloc_facts = blood.link.unit_local_alloc_facts(dec.function, dec.types.view_of(), dec.refs.view_of(), alloc_tags)
+diff --git a/compiler/link/prepare.blood b/compiler/link/prepare.blood
+index 3ffdeba..be108ae 100644
+--- a/compiler/link/prepare.blood
++++ b/compiler/link/prepare.blood
+@@ -220,5 +220,11 @@ pub fn step_cone_ids(edges: Map<UnitId, UnitEdges>) -> Set<UnitId> {
+ /// `export_ty_needs_frame` over the unit's own type table; a nominal row has no field table here,
+-/// so any nominal stays conservatively in the frame cone.
+-priv fn cone_type_owns_frame(types: [compiler.BirTypeNode], ty: u32) -> bool {
++/// so nominal rows stay conservative without closed-bundle layout facts.
++priv fn cone_type_owns_frame(types: [compiler.BirTypeNode], ty: u32, arm: bool, refs: [Option<DefRef>], tags: [(u32, u8)]) -> bool {
+     if ty.to_u64() >= types.len { return true }
++    // ARM can use a local value struct when the closed bundle proves its
++    // layout owns no storage and has no interior mutability.
++    if arm && types[ty.to_u64()] is compiler.BirTypeNode.Struct { def } {
++        return def.to_u64() >= refs.len || !(refs[def.to_u64()] is Option.Some(DefRef.Layout))
++            || alloc_tag_lookup(tags, def) != 0u8
++    }
+     let work: Vec<u32> = match types[ty.to_u64()] {
+@@ -265,8 +271,34 @@ pub struct UnitCones { pub arena: bool, pub frame: bool }
+ pub fn unit_local_cones(f: compiler.BirFunction, types: Vec<compiler.BirTypeNode>) -> UnitCones {
++    let refs: Vec<Option<DefRef>> = []
++    let tags: Vec<(u32, u8)> = []
++    unit_target_cones(f, types, Option.None, refs.view_of(), tags.view_of())
++}
++
++/// The freestanding board supplies non-reentrant leaves. Only plain word calls
++/// need no runtime frame. Their memory side effects remain visible to LLVM.
++priv fn arm_word_call(sig: compiler.CSignature) -> bool {
++    if !(sig.kind is compiler.FfiKind.Plain) || sig.errno || sig.variadic_from is Option.Some
++        || sig.callbacks.len() != 0 || sig.ctx_params.len() != 0 { return false }
++    for param in sig.params {
++        let compiler.CParam.Int { scalar } = param else { return false }
++        if !(scalar is compiler.BirScalar.U32) { return false }
++    }
++    match sig.ret {
++        compiler.CRet.Void => true
++        compiler.CRet.Int { scalar } => scalar is compiler.BirScalar.U32
++        _ => false
++    }
++}
++
++pub fn unit_target_cones(
++    f: compiler.BirFunction, types: Vec<compiler.BirTypeNode>, target: Option<compiler.LlvmTarget>,
++    refs: [Option<DefRef>], tags: [(u32, u8)],
++) -> UnitCones {
++    let arm = target is Option.Some(compiler.LlvmTarget.Armv6Eabi)
+     let arena = f.uses_arena
+     let frame = arena || (f.budget is Option.Some)
+-    if !frame && cone_type_owns_frame(types.view_of(), f.return_type) { frame = true }
++    if !frame && cone_type_owns_frame(types.view_of(), f.return_type, arm, refs, tags) { frame = true }
+     if !frame {
+         for pi in 0..f.params.len() {
+-            if cone_type_owns_frame(types.view_of(), f.params[pi].ty) { frame = true; break }
++            if cone_type_owns_frame(types.view_of(), f.params[pi].ty, arm, refs, tags) { frame = true; break }
+         }
+@@ -275,3 +307,3 @@ pub fn unit_local_cones(f: compiler.BirFunction, types: Vec<compiler.BirTypeNode
+         for si in 0..f.slots.len() {
+-            if cone_type_owns_frame(types.view_of(), f.slots[si].ty) { frame = true; break }
++            if cone_type_owns_frame(types.view_of(), f.slots[si].ty, arm, refs, tags) { frame = true; break }
+         }
+@@ -280,3 +312,3 @@ pub fn unit_local_cones(f: compiler.BirFunction, types: Vec<compiler.BirTypeNode
+         for ri in 0..f.reg_types.len() {
+-            if cone_type_owns_frame(types.view_of(), f.reg_types[ri]) { frame = true; break }
++            if cone_type_owns_frame(types.view_of(), f.reg_types[ri], arm, refs, tags) { frame = true; break }
+         }
+@@ -287,2 +319,6 @@ pub fn unit_local_cones(f: compiler.BirFunction, types: Vec<compiler.BirTypeNode
+             match f.blocks[bi].insts[ii].op {
++                compiler.BirOp.CCall { sig, errno, .. } if arm && errno is Option.None && arm_word_call(sig) => ()
++                compiler.BirOp.LoadConstDef { dst, .. } if arm && dst.to_u64() < f.reg_types.len()
++                    && f.reg_types[dst.to_u64()].to_u64() < types.len()
++                    && types[f.reg_types[dst.to_u64()].to_u64()] is compiler.BirTypeNode.Scalar => ()
+                 compiler.BirOp.ArenaSave { .. } | compiler.BirOp.ArenaRestore { .. }
 diff --git a/compiler/llvm/crypto/sha256.blood b/compiler/llvm/crypto/sha256.blood
 index 788c50d..8731deb 100644
 --- a/compiler/llvm/crypto/sha256.blood
@@ -362,6 +466,40 @@ index 29a2bd4..67da425 100644
 -                TargetArch.Aarch64 => 4
 +                TargetArch.Armv6 | TargetArch.Aarch64 => 4
                  TargetArch.X86_64 | TargetArch.Wasm32 => 1
+diff --git a/compiler/llvm/llvm_p0_tls_cone_tests.blood b/compiler/llvm/llvm_p0_tls_cone_tests.blood
+index ca396ee..36ba16a 100644
+--- a/compiler/llvm/llvm_p0_tls_cone_tests.blood
++++ b/compiler/llvm/llvm_p0_tls_cone_tests.blood
+@@ -254,2 +254,29 @@ priv fn cone_test_wire_ids(w: BirWire) -> (Set<blood.link.UnitId>, Set<blood.lin
+
++test "ARMv6 export cones admit scalar constants and plain board calls only" {
++    let types: Vec<BirTypeNode> = [BirTypeNode.Unit, BirTypeNode.Scalar { scalar: BirScalar.U32 }]
++    let refs: Vec<Option<blood.link.DefRef>> = []
++    let tags: Vec<(u32, u8)> = []
++    let arm = Option.Some(LlvmTarget.Armv6Eabi)
++    let sig = CSignature {
++        symbol: "board_read", kind: FfiKind.Plain, params: [CParam.Int { scalar: BirScalar.U32 }],
++        ret: CRet.Int { scalar: BirScalar.U32 }, errno: false, variadic_from: Option.None, callbacks: [],
++    }
++    let args: Vec<BirCallArg> = [BirCallArg.ByValue { reg: 0, convention: ParamConvention.Read }]
++    let f = tls_cone_fn(1, [
++        quiet_inst(BirOp.LoadConstDef { dst: 0, def_hash: 0 }),
++        quiet_inst(BirOp.CCall { dst: 1, errno: Option.None, sig: sig.clone(), args: args.clone() }),
++    ], Option.None)
++    f.reg_types = [1, 1]
++    let bare = blood.link.unit_target_cones(f, types, arm, refs.view_of(), tags.view_of())
++    assert !bare.arena && !bare.frame
++    for target in [LlvmTarget.X86_64Linux, LlvmTarget.Wasm32Unknown] {
++        let c = blood.link.unit_target_cones(f, types, Option.Some(target), refs.view_of(), tags.view_of())
++        assert c.arena && c.frame
++    }
++    sig.variadic_from = Option.Some(1u8)
++    f.blocks[0].insts[1].op = BirOp.CCall { dst: 1, errno: Option.None, sig, args }
++    let guarded = blood.link.unit_target_cones(f, types, arm, refs.view_of(), tags.view_of())
++    assert guarded.arena && guarded.frame
++}
++
+ test "closed-bundle cones keep fails-only values outside both cones and propagate arena, frame, indirect and unknown uses" {
 diff --git a/compiler/llvm/llvm_unit_rt.blood b/compiler/llvm/llvm_unit_rt.blood
 index b8b2a59..c91a28f 100644
 --- a/compiler/llvm/llvm_unit_rt.blood

@@ -3,5 +3,6 @@ Package {
     toolchain: "0.0.22"
     src: "kernel"
     caps: []
-    ffi: Ffi { symbols: ["paint", "marker_phase", "poll_controls", "traced_touch", "spi_timeout", "paint_touch", "usb_setup"] }
+    ffi: Ffi { symbols: ["paint", "marker_phase", "poll_controls", "traced_touch", "spi_timeout", "paint_touch", "usb_setup",
+        "spi_action", "usb_init", "n72_read32", "n72_write32", "delay_us"] }
 }

@@ -5,13 +5,40 @@ if *(unsigned int*)$blob != 0
     echo Unexpected firmware in the ordinary kernel\n
     quit 1
 end
+# A bogus RX count must stop a packed upload before byte 17. Exercise the
+# actual ARM slice ABI and check that the last transmitted byte zero-extends.
+set $spi = 0x3e100000
+set $gpio = 0x3cf001e0
+set $sp = (unsigned int)&stack_top - 8
+set {unsigned int}$sp = 3
+set $r0 = (unsigned int)&packet
+set $r1 = 1024
+set $r2 = $blob + 1028
+set $r3 = 17
+set {unsigned char}($r2 + 15) = 0xfe
+set {unsigned char}($r2 + 16) = 0x55
+set $lr = (unsigned int)&halt
+set $pc = (unsigned int)&spi_action
+hbreak *n72_read32 if $r0 == $spi + 8
+set $fifo_break = $bpnum
+continue
+disable $fifo_break
+if $pc != (unsigned int)&n72_read32 || *(unsigned int*)($spi + 0x10) != 0xfe || *(unsigned int*)($spi + 0x34) != 17
+    echo Wrong packed firmware byte or FIFO depth\n
+    quit 1
+end
+set {unsigned int}($spi + 8) = 17 << 11
+continue
+if $pc != (unsigned int)&halt || $r0 != 1 || *(unsigned int*)$spi != 0 || *(unsigned int*)$gpio != 0xa070f
+    echo Impossible RX count did not release SPI4\n
+    quit 1
+end
+
 set {unsigned int}$blob = 48612
 set $pc = (unsigned int)&_start
 continue
 check_frame
 set $s = (unsigned int)&touch_state
-set $spi = 0x3e100000
-set $gpio = 0x3cf001e0
 set {unsigned int}0x3c500058 = 0xffffffff
 set {unsigned int}0x3c50006c = 0xffffffff
 check_frame
@@ -39,7 +66,7 @@ if *(unsigned int*)$s != 18
 end
 set {unsigned int}0x3cf00144 = 0
 set $index = 0
-hbreak *rx_poll
+hbreak *n72_read32 if $r0 == $spi + 8
 set $rx_break = $bpnum
 commands
     silent

@@ -40,13 +40,23 @@ endif
 
 toolchain-test: $(ARM_BLOOD)
 	cd build/arm/src && blood test compiler/codegen/target_spec_tests.blood compiler/codegen/target_profile_tests.blood compiler/drive_core/target_tests.blood
+	cd build/arm/src && blood test compiler/llvm/llvm_p0_tls_cone_tests.blood -k "ARMv6 export cones" -k "closed-bundle cones"
 
-kernel: $(ARM_BLOOD)
-	# Only the host tests have access to std. Build the exports without any hosted entry.
+# Seal just the intrinsic declarations from the pinned checkout. The full
+# hosted sysroot brings runtime code and has a different compiler identity.
+build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
+	rm -rf build/arm/casts build/arm/intrinsics
+	mkdir -p build/arm/intrinsics/std
+	echo 'Workspace { members: ["std"] }' > build/arm/intrinsics/workspace.blood
+	echo 'Package { name: "std", trust: .Std, batches: [ Batch { name: "std", include: ["std/*.blood"] } ] }' > build/arm/intrinsics/std/package.blood
+	grep -E '^pub fn std\.u[0-9]+\.to_u[0-9]+\(.* = @intrinsic\("cast"\);$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
+	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
+
+kernel: build/arm/casts/sysroot.k2
 	rm -rf build/pkg build/ir build/obj
 	mkdir -p build/pkg build/obj
 	tar --exclude='*_tests.blood' -cf - package.blood kernel | tar -xf - -C build/pkg
-	cd build/pkg && BLOOD_STD_STORE=0 ../arm/blood --db ../arm/kernel-store build bloodpod \
+	cd build/pkg && BLOOD_STD_STORE=$(abspath build/arm/casts) ../arm/blood --db ../arm/kernel-store build bloodpod \
 	    --target armv6-none-eabi --cdylib --emit-ir -o ../ir
 	grep -Fxq 'target: armv6kz-unknown-none-eabi' build/ir/MANIFEST.txt
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll

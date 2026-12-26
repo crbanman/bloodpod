@@ -12,7 +12,7 @@ priv fn title_letter(mut frame: [u32], x: u64, ch: u8) {
         let bits = rows[row]
         for col in 0..8 {
             if bits & 0x80 != 0 {
-                rect(mut frame, x + 2 * col, 18 + 2 * row, 2, 2, brand())
+                rect(mut frame, x + 2 * col, 18 + 2 * row, 2, 2, BRAND)
             }
             bits = bits << 1
         }
@@ -23,7 +23,7 @@ priv fn wordmark(mut frame: [u32]) {
     // Half-widths of the drop, from its tip to its rounded base.
     let widths: [u64; 16] = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 11, 11, 10, 9, 7, 4]
     for i in 0..16 {
-        rect(mut frame, 27 - widths[i], 18 + 2 * i, widths[i] * 2, 2, brand())
+        rect(mut frame, 27 - widths[i], 18 + 2 * i, widths[i] * 2, 2, BRAND)
     }
     let name = b"BLOODPOD"
     for i in 0..8 { title_letter(mut frame, 46 + i * 19, name[i]) }

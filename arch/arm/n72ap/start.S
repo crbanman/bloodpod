@@ -168,3 +168,19 @@ delay_us:
     subs r12, r12, #1
     bne 1b
     bx lr
+
+@ Opaque to the optimizer. Each call performs exactly one register access.
+.section .text.mmio, "ax"
+.global n72_read32
+.type n72_read32, %function
+n72_read32:
+    ldr r0, [r0]
+    bx lr
+.size n72_read32, . - n72_read32
+
+.global n72_write32
+.type n72_write32, %function
+n72_write32:
+    str r1, [r0]
+    bx lr
+.size n72_write32, . - n72_write32
