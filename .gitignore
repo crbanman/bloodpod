@@ -1,0 +1,15 @@
+/.blood/
+/.local/
+/build/
+/scratch/
+/.env*
+*.pem
+*.key
+*.ipsw
+*.img
+*.dmg
+*.bin
+*.plist
+*.shsh*
+*.log
+*.core

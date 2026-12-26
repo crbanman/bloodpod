@@ -1,0 +1,7 @@
+Package {
+    name: "bloodpod"
+    toolchain: "0.0.22"
+    src: "kernel"
+    caps: []
+    ffi: Ffi { symbols: ["paint"] }
+}

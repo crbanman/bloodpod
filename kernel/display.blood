@@ -1,0 +1,34 @@
+priv fn color(x: u32, y: u32) -> u32 {
+    if x < 160 { return 0xff0000 }
+    if y < 240 { return 0x00ff00 }
+    0x0000ff
+}
+
+/// Fill one tightly packed 320 × 480 XRGB8888 surface. Reject other sizes before writing.
+@export("paint")
+pub fn paint(mut frame: [u32]) -> u32 {
+    if frame.len() != 320 * 480 { return 1 }
+    for i in 0..frame.len() {
+        frame[i] = color((i % 320).to_u32(), (i / 320).to_u32())
+    }
+    0
+}
+
+// The IR emitter follows calls from main. The ARM entry calls paint directly.
+pub fn main() -> u8 {
+    let empty: Vec<u32> = []
+    paint(mut empty.items.slice_mut(0, 0)).to_u8()
+}
+
+test "quadrants meet at the center" {
+    assert(color(159, 240) == 0xff0000)
+    assert(color(160, 239) == 0x00ff00)
+    assert(color(160, 240) == 0x0000ff)
+}
+
+test "wrong size leaves the caller's buffer untouched" {
+    let pixels: Vec<u32> = [42, 43]
+    assert(paint(mut pixels.items.slice_mut(0, 2)) == 1)
+    assert(pixels[0] == 42)
+    assert(pixels[1] == 43)
+}

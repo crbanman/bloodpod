@@ -1,0 +1,38 @@
+# BloodPod
+
+Build a freestanding Blood kernel for N72AP. Keep the path from an edit to a verified
+ARM image short. The project owner decides product direction and device operations.
+
+## Route
+
+- Read [the architecture](docs/internals/01_architecture.md) before changing the
+  ABI, compiler bridge or board startup. See the [glossary](docs/internals/00_glossary.md)
+  for hardware terms.
+- Write kernel logic in [kernel/](kernel/). Use the Blood skill matching
+  [the toolchain pin](package.blood), or [read it upstream](https://github.com/anomalyco/blood/blob/v0.0.22/skills/blood/SKILL.md).
+  Ask `blood map --sig`, `blood show` and `blood guide ffi` about the current code and ABI.
+- [arch/arm/qemu/](arch/arm/qemu/) owns the emulator memory map, startup and exit.
+  [Makefile](Makefile) owns build and verification. Keep CI a thin caller.
+  [Setup and diagnostics](docs/operations/00_development.md) cover local tools.
+
+## Invariants
+
+- Keep hardware access explicit. The emulator has no Apple peripherals. A passing
+  frame test supports a claim about RAM on an emulated CPU only.
+- Use assembly for machine state and ABI handoff. Keep algorithms in Blood.
+  The kernel has no host runtime, allocator or OS services. Keep traps fatal and
+  let missing symbols fail the link. Never replace a missing service with a success stub.
+- Keep the device untouched during ordinary development. Obtain explicit authorization
+  before a physical boot, reset or write. Keep firmware, device IDs, pairing records
+  and dumps outside the repository.
+- Give each concept one owner. Change its tests and callers together. Delete superseded
+  paths. Record cross-component constraints in docs and local reasons beside the code.
+
+## Workflow
+
+Run `blood test` while editing and `make smoke` for target changes. Finish with
+`make verify`. For a bug, show a failing case and its fix. For a changed frame,
+review the actual output against the intended pixels before updating the expected hash.
+
+Report the checks run and remaining limits. Use conventional commit titles. Keep
+plans and session logs out of the tree. Push or open a PR only on request.
