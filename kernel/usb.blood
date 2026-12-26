@@ -89,6 +89,13 @@ pub fn usb_setup(
     if op == 0x60c0 || op == 0x6340 || op == 0x64c0 { return TRANSFER }
     if request == 0x425066c0 && params == 0x100000 {
         for i in 0u32..4 { tx[i] = log[LIGHT + i] }
+        // Only advertise sleep once control readback confirms it.
+        if log[LIGHT + 8] == LIGHT_OFF {
+            tx[1] = 0
+            tx[2] = if tx[2] == ASLEEP { ASLEEP } else { 4 }
+        } else if tx[2] == ASLEEP {
+            tx[2] = 3
+        }
         return 16
     }
     if request == 0x425065c0 && params == 0x140000 {

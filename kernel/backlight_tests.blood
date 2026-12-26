@@ -10,40 +10,40 @@ test "only a completed System tap changes brightness within the lit range" {
     assert(route_touch(mut state[..], SYSTEM | PRESS_MORE, more, 0) == SYSTEM | MORE)
     assert(navigation_target(CONSOLE, less & 0x01ff01ff, 0) == 0)
     assert(route_touch(mut state[..], SYSTEM | PROMPT, 0, less) == SYSTEM | PROMPT | DISMISS)
-    let s = [0u32; 8]
+    let s = [0u32; 10]
     light_reply(mut s[..], 0, 96, 0)
-    for _ in 0..12 { light_input(mut s[..], 1, true, LESS) }
+    for _ in 0..12 { light_adjust(mut s[..], LESS) }
     assert(s[0] == 24)
-    for _ in 0..12 { light_input(mut s[..], 2, true, MORE) }
+    for _ in 0..12 { light_adjust(mut s[..], MORE) }
     assert(s[0] == 240)
 }
 
 test "a hold postpones dimming across wrap and wake during a write restores the preference" {
-    let s = [0u32; 8]
+    let s = [0u32; 10]
     light_reply(mut s[..], 0, 96, 0xf0000000)
-    light_input(mut s[..], 0xffffffff, true, 0)
-    light_input(mut s[..], DIM_AFTER - 2, false, 0)
+    light_input(mut s[..], 0xffffffff, true)
+    light_input(mut s[..], DIM_AFTER - 2, false)
     assert(light_request(s[..], DIM_AFTER - 2) == LIGHT_WAIT)
-    light_input(mut s[..], DIM_AFTER - 1, false, 0)
+    light_input(mut s[..], DIM_AFTER - 1, false)
     assert(light_request(s[..], DIM_AFTER) == 24)
     light_reply(mut s[..], 24, 0, DIM_AFTER)
-    light_input(mut s[..], DIM_AFTER + 1, true, 0)
+    light_input(mut s[..], DIM_AFTER + 1, true)
     assert(light_request(s[..], DIM_AFTER + 1) == 0 && s[1] == 96)
     light_reply(mut s[..], 0, 24, DIM_AFTER + 2)
     assert(light_request(s[..], DIM_AFTER + 3) == 96)
 }
 
 test "bad boot levels and failed readback require a delayed fresh read" {
-    let s = [0u32; 8]
+    let s = [0u32; 10]
     for bad in [0u32, 246, PMU_ERROR | 3] {
         light_reply(mut s[..], 0, bad, 10)
-        light_input(mut s[..], 20, true, MORE)
+        light_adjust(mut s[..], MORE)
         assert(s[0] == 0 && s[3] != 0)
         assert(light_request(s[..], 20) == LIGHT_WAIT)
         assert(light_request(s[..], 2_000_010) == 0)
     }
     light_reply(mut s[..], 0, 96, 2_000_010)
-    light_input(mut s[..], 2_000_020, true, MORE)
+    light_adjust(mut s[..], MORE)
     light_reply(mut s[..], 120, 0, 2_000_030)
     light_reply(mut s[..], 0, 96, 2_000_040)
     assert(s[3] == 2 && s[1] == 96 && s[0] == 120)
@@ -65,4 +65,48 @@ test "slight drift at the bottom edge preserves a tap but a slide cancels it" {
     assert(route_touch(mut state[..], press, down, edge + 12) == SYSTEM)
     assert(route_touch(mut state[..], SYSTEM, edge + 12, down) == SYSTEM)
     assert(route_touch(mut state[..], SYSTEM, down, 0) == SYSTEM)
+}
+
+test "minimum brightness still sleeps across timer wrap and USB waits for readback" {
+    let log = empty_log()
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    log[0] = 1
+    light_reply(mut log[LIGHT..], 0, LIGHT_STEP, 0xffffffff)
+    light_input(mut log[LIGHT..], SLEEP_AFTER - 2, false)
+    assert(light_request(log[LIGHT..], SLEEP_AFTER - 2) == LIGHT_WAIT)
+    light_input(mut log[LIGHT..], SLEEP_AFTER - 1, false)
+    assert(light_request(log[LIGHT..], SLEEP_AFTER) == READ_CONTROL)
+    light_reply(mut log[LIGHT..], READ_CONTROL, 5, SLEEP_AFTER)
+    assert(light_request(log[LIGHT..], SLEEP_AFTER) == LIGHT_OFF)
+    light_reply(mut log[LIGHT..], LIGHT_OFF, 0, SLEEP_AFTER)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425066c0, 0x100000, 0) == 16)
+    assert(tx[2] == 3 && tx[1] == LIGHT_STEP)
+    light_reply(mut log[LIGHT..], READ_CONTROL, 0, SLEEP_AFTER)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425066c0, 0x100000, 0) == 16)
+    assert(tx[2] == ASLEEP && tx[1] == 0 && tx[0] == LIGHT_STEP)
+    light_input(mut log[LIGHT..], 1, false)
+    assert(light_request(log[LIGHT..], 1) == LIGHT_WAIT)
+    assert(light_input(mut log[LIGHT..], 2, true))
+    assert(light_request(log[LIGHT..], 2) == LIGHT_ON)
+}
+
+test "a wake during an uncertain off write checks control before re-enabling" {
+    let s = [0u32; 10]
+    light_reply(mut s[..], 0, 96, 0)
+    light_input(mut s[..], SLEEP_AFTER, false)
+    light_reply(mut s[..], READ_CONTROL, 5, SLEEP_AFTER)
+    light_reply(mut s[..], LIGHT_OFF, PMU_ERROR | 8, SLEEP_AFTER)
+    assert(light_input(mut s[..], SLEEP_AFTER + 1, true))
+    assert(light_request(s[..], SLEEP_AFTER + 1000) == LIGHT_WAIT)
+    let retry = SLEEP_AFTER + 2_000_000
+    assert(light_request(s[..], retry) == READ_CONTROL)
+    light_reply(mut s[..], READ_CONTROL, 0, retry)
+    assert(light_request(s[..], retry) == LIGHT_ON)
+    light_reply(mut s[..], LIGHT_ON, 0, retry)
+    light_reply(mut s[..], READ_CONTROL, 0, retry)
+    assert(s[3] == 2 && s[8] == LIGHT_OFF)
+    assert(light_request(s[..], retry + 2_000_000) == READ_CONTROL)
+    light_reply(mut s[..], READ_CONTROL, 5, retry + 2_000_000)
+    assert(s[3] == 0 && light_request(s[..], retry + 2_000_000) == LIGHT_WAIT)
 }

@@ -1,54 +1,98 @@
-// The first four words are public: preferred level, last verified level,
-// idle dim request and fault. The rest hold last input, last PMU STOP,
-// outstanding readback and the time of the last failed transaction.
+// Preferred level, verified level, requested mode, fault, last input,
+// last PMU STOP, outstanding readback, fault time, verified control and
+// whether the current gesture belongs to wake.
 priv const LIGHT: u32 = BATTERY + 16
 priv const LIGHT_STEP: u32 = 24
 priv const LIGHT_MAX: u32 = 245
-priv const LIGHT_WAIT: u32 = 0x100
 priv const DIM_AFTER: u32 = 30_000_000
+priv const SLEEP_AFTER: u32 = 60_000_000
+priv const DIMMED: u32 = 1
+priv const ASLEEP: u32 = 2
 
+// Zero reads the level. Tagged control writes carry the wire byte in
+// their low byte, so switching off is distinct from a level read.
+priv const LIGHT_WAIT: u32 = 0x100
+priv const LIGHT_OFF: u32 = 0x200
+priv const LIGHT_ON: u32 = 0x205
+priv const READ_CONTROL: u32 = 0x300
+
+priv fn light_dark(s: [u32]) -> bool {
+    s[2] == ASLEEP || s[8] == LIGHT_OFF || s[6] == LIGHT_OFF || s[6] == LIGHT_ON
+}
+
+// Hold capture through drags, overlapping keys and delayed PMU readback.
+// A dim screen still accepts the first action normally.
 @overflow(wrap)
-priv fn light_input(mut s: [u32], now: u32, active: bool, action: u32) {
-    if s[0] == 0 { return }
+priv fn light_input(mut s: [u32], now: u32, active: bool) -> bool {
+    if s[0] == 0 { return false }
     if active {
         s[4] = now
+        if light_dark(s) { s[9] = 1 }
         s[2] = 0
-        if s[3] != 0 { return }
-        if action == LESS && s[0] > LIGHT_STEP {
-            s[0] = (s[0] - 1) / LIGHT_STEP * LIGHT_STEP
+    } else {
+        s[9] = 0
+        if now - s[4] >= SLEEP_AFTER {
+            s[2] = ASLEEP
+        } else if s[2] == 0 && now - s[4] >= DIM_AFTER && s[0] > LIGHT_STEP {
+            s[2] = DIMMED
         }
-        if action == MORE && s[0] < 10 * LIGHT_STEP {
-            s[0] = (s[0] / LIGHT_STEP + 1) * LIGHT_STEP
-        }
-    } else if now - s[4] >= DIM_AFTER && s[0] > LIGHT_STEP {
-        s[2] = 1
+    }
+    s[9] != 0
+}
+
+priv fn light_adjust(mut s: [u32], action: u32) {
+    if s[0] == 0 || s[3] != 0 { return }
+    if action == LESS && s[0] > LIGHT_STEP {
+        s[0] = (s[0] - 1) / LIGHT_STEP * LIGHT_STEP
+    }
+    if action == MORE && s[0] < 10 * LIGHT_STEP {
+        s[0] = (s[0] / LIGHT_STEP + 1) * LIGHT_STEP
     }
 }
 
-// Zero asks for a read. Never write until the boot level is known.
-// After a fault, re-read the register before deciding to write again.
+// Verify writes before reconciling a changed target. Restore the selected
+// level while dark, then enable the light. Never write an unknown control.
 @overflow(wrap)
 priv fn light_request(s: [u32], now: u32) -> u32 {
-    if s[3] != 0 {
-        if now - s[7] < 2_000_000 { return LIGHT_WAIT }
-        return 0
+    if s[3] != 0 && now - s[7] < 2_000_000 { return LIGHT_WAIT }
+    if s[6] >= LIGHT_OFF { return READ_CONTROL }
+    if s[3] != 0 || s[0] == 0 || s[6] != 0 { return 0 }
+    if s[2] == ASLEEP {
+        if s[8] == 0 { return READ_CONTROL }
+        if s[8] == LIGHT_OFF { return LIGHT_WAIT }
+        return LIGHT_OFF
     }
-    if s[0] == 0 || s[6] != 0 { return 0 }
-    let target = if s[2] == 1 { LIGHT_STEP } else { s[0] }
-    if target == s[1] { LIGHT_WAIT } else { target }
+    let target = if s[2] == DIMMED { LIGHT_STEP } else { s[0] }
+    if target != s[1] { return target }
+    if s[8] == LIGHT_OFF { return LIGHT_ON }
+    LIGHT_WAIT
 }
 
 priv fn light_reply(mut s: [u32], request: u32, reply: u32, now: u32) {
     let expected = s[6]
-    s[6] = 0
+    if request != 0 && request != READ_CONTROL {
+        // A failed STOP can follow a successful write. Read the same
+        // register before retrying, even if input arrived in between.
+        s[6] = request
+        if reply < PMU_ERROR { return }
+    }
+    if request == READ_CONTROL && expected == 0 { s[6] = READ_CONTROL }
     if reply >= PMU_ERROR {
         s[3] = reply
-    } else if request != 0 {
-        s[6] = request
-        return
+    } else if request == READ_CONTROL {
+        let control = LIGHT_OFF | reply
+        if control != LIGHT_ON && control != LIGHT_OFF {
+            s[3] = 1
+        } else {
+            s[8] = control
+            let mismatch = (expected == LIGHT_OFF || expected == LIGHT_ON) && control != expected
+            s[3] = if mismatch { 2 } else { 0 }
+            s[6] = if mismatch { READ_CONTROL } else { 0 }
+        }
     } else if reply == 0 || reply > LIGHT_MAX {
         s[3] = 1
     } else {
+        s[6] = 0
         s[1] = reply
         if s[0] == 0 {
             s[0] = reply

@@ -51,22 +51,33 @@ priv fn pmu_read_byte() -> u32 needs { Board } {
     Board.read(I2C0 + 12) & 255
 }
 
-// Phase 9 reads the backlight level when level is zero. Only the
-// backlight level and ADC control registers can receive data.
+// Only the ADC and backlight can receive data. Reject unknown commands
+// before accessing I2C.
 priv const LIGHT_PHASE: u32 = 9
-priv fn pmu_step(phase: u32, level: u32) -> u32 needs { Board } {
-    if level > LIGHT_MAX { return PMU_ERROR | 9 }
+priv fn pmu_step(phase: u32, request: u32) -> u32 needs { Board } {
+    let registers = [4u32, 5, 2, 0x40, 2, 0x41, 0x42, 0x40, 0x31, 0x30]
+    let reg = registers[phase]
+    let data = PMU_ERROR
+    if phase == LIGHT_PHASE {
+        if request == READ_CONTROL || request == LIGHT_OFF || request == LIGHT_ON {
+            reg = 0x31
+            if request != READ_CONTROL { data = request & 255 }
+        } else if request > LIGHT_MAX {
+            return PMU_ERROR | 9
+        } else if request != 0 {
+            data = request
+        }
+    } else if reg == 0x40 {
+        data = if phase == 3 { 0x14 } else { 0 }
+    }
     if Board.read(CLOCK + 0x4c) & 0x10 != 0 || Board.read(CLOCK + 0x6c) & 0x800 != 0 { return PMU_ERROR | 1 }
     // U-Boot enables bus-hold events. The controller's own slave
     // address has no bearing on a master transaction.
     if Board.read(I2C0) & 0x100 == 0 { return PMU_ERROR | 2 }
-    let registers = [4u32, 5, 2, 0x40, 2, 0x41, 0x42, 0x40, 0x31, 0x30]
-    let reg = registers[phase]
     let result = PMU_ERROR | 3
     if pmu_address(reg) {
-        if reg == 0x40 || (phase == LIGHT_PHASE && level != 0) {
-            let control = if phase == 3 { 0x14u32 } else if phase == LIGHT_PHASE { level } else { 0u32 }
-            result = if i2c_send(control) { 0 } else { PMU_ERROR | 7 }
+        if data < PMU_ERROR {
+            result = if i2c_send(data) { 0 } else { PMU_ERROR | 7 }
         } else {
             result = pmu_read_byte()
         }

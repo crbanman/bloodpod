@@ -78,11 +78,24 @@ if $light[0] != 96 || $light[1] != 24 || $light[2] != 1 || $light[3] != 0
     echo Idle dimming lost the preferred level\n
     quit 1
 end
-set {unsigned int}($s + 4) = 0x80a0012c
+# Sleep reads the inherited control, writes off and verifies the result.
+set $light[4] = *(unsigned int*)$timer - 60000000
+continue
+pmu_reply 5 0xe631e7
+pmu_reply 0 0xe63100
+pmu_reply 0 0xe631e7
+if $light[8] != 0x200 || $light[2] != 2 || $light[3] != 0
+    echo Unexpected backlight sleep state\n
+    quit 1
+end
+# A tap on Restart restores brightness before enable and must not arm it.
+set {unsigned int}($s + 4) = 0x80a00180
 continue
 pmu_reply 0 0xe63060
 pmu_reply 96 0xe630e7
-if $light[0] != 96 || $light[1] != 96 || $light[2] != 0 || $light[3] != 0
+pmu_reply 0 0xe63105
+pmu_reply 5 0xe631e7
+if $r7 != 0x200 || $light[8] != 0x205 || $light[0] != 96 || $light[1] != 96 || $light[2] != 0 || $light[3] != 0
     echo Touch did not restore the backlight\n
     quit 1
 end

@@ -9,6 +9,9 @@ Volume Down opens the
 [diagnostics console](docs/operations/00_development.md#expected-display).
 Briefly press Home to return. The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
 uses the iPod’s own firmware and calibration for navigation and live coordinates.
+After a minute without input the backlight turns off. Touch the screen or
+press a button to wake it, then release before using a control.
+
 Tap **Restart** and confirm, or press and release Power followed by Volume Up.
 On the configured test iPod this returns to the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).

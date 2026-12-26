@@ -160,16 +160,16 @@ def brightness(fd):
         if exc.errno == errno.EPIPE:
             sys.exit("The running kernel does not support backlight diagnostics.")
         raise
-    preferred, actual, dim, fault = struct.unpack("<4I", packet)
-    if preferred > 245 or actual > 245 or dim > 1:
+    preferred, actual, mode, fault = struct.unpack("<4I", packet)
+    modes = ("active", "idle", "asleep", "sleep pending", "waking")
+    if preferred > 245 or actual > 245 or mode >= len(modes):
         sys.exit("Invalid BloodPod backlight report")
     if fault:
         sys.exit(f"Backlight unavailable (fault {fault:#x})")
     if not preferred:
         print("Backlight sampling")
         return
-    mode = "idle" if dim else "active"
-    print(f"Backlight {mode}  preferred {preferred}  last verified {actual}")
+    print(f"Backlight {modes[mode]}  preferred {preferred}  last verified {actual}")
 
 
 def battery(fd):

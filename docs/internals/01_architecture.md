@@ -224,12 +224,23 @@ the next two bytes of the result identify the I²C step and sampling phase.
 [Backlight control](../../kernel/backlight.blood) runs between ADC sequences.
 Read the level inherited from [U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/display.c#L574-L576)
 before changing it. Accept levels 1 through 245, following the [N72 driver](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/video/backlight/apple-n72-pmu-backlight.c).
-Write only the level (0x30), leaving the enable register (0x31) alone.
-Verify each write on the next available turn. A fault or mismatch delays
-the next read by two seconds. Request 0x66 returns four little-endian words
-for preferred level, last verified level, idle dim request and fault
-(0 for success, 1 for range, 2 for mismatch, 0x100 plus the I²C step for
-a bus error).
+Dim after 30 seconds without input. At 60 seconds switch off the backlight.
+Read [control register 0x31](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/include/linux/mfd/apple-n72-pmu.h#L15-L16)
+before the first switch. Accept only 0 (off) and 5 (on). On wake restore
+the selected level (0x30) before enabling the light. Verify each write
+on the next available turn. A fault or mismatch delays the next read by
+two seconds. A failed STOP can follow a successful write, so check the
+affected register even if the requested state has changed.
+
+Screen sleep leaves scanning, touch, interrupt waits and USB running.
+Capture wake input before routing, including the restart prompt shortcuts.
+Wait for all contacts and buttons to clear before accepting another gesture.
+
+Request 0x66 returns four little-endian words for preferred level, last
+verified level (zero while off), mode and fault. Modes 0–4 mean active,
+dimmed, asleep, sleep pending and waking. Report asleep only after verifying
+control. Faults are 0 for success, 1 for range, 2 for mismatch or 0x100
+plus the I²C step for a bus error.
 
 ## Touch input
 
@@ -345,7 +356,7 @@ FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb
 The tests observe the watchdog write in RAM. The direct boot also injects
 a stalled SPI transfer and a synthetic touch through the FIFO registers.
 It checks the resulting error and contact frames. [Simulated PMU replies](../../tests/battery.gdb)
-check ADC control, the System reading, idle dimming and touch wakeup. [Synthetic USB events](../../tests/usb.gdb)
+check ADC control, the System reading, dimming, sleep and touch wakeup. [Synthetic USB events](../../tests/usb.gdb)
 check the endpoint buffers, [interrupted transfers](../../tests/transfer.gdb),
 log access and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,

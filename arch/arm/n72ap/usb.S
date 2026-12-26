@@ -8,7 +8,7 @@
 .global BATTERY_WORDS
 .equ BATTERY_WORDS, 16
 .global LIGHT_WORDS
-.equ LIGHT_WORDS, 8
+.equ LIGHT_WORDS, 10
 .equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS
 
 .section .bss, "aw", %nobits

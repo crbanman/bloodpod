@@ -5,7 +5,7 @@ constraints in the architecture notes.
 
 ## Handheld hardware
 
-- **Power.** Implement sleep and wake and verify both on the iPod.
+- **Power.** Investigate deeper CPU sleep, peripheral power management and wake sources. Measure power savings on the iPod.
 - **Display.** Support efficient full-frame and partial updates.
 - **Storage.** Identify the storage hardware and layout using read-only probes.
 - **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.
