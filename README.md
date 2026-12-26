@@ -3,9 +3,9 @@
 An experimental bare-metal operating system in [Blood](https://github.com/anomalyco/blood)
 for the second-generation iPod touch (N72AP).
 
-The ARM1176 image runs under QEMU at the proposed N72AP load address. Assembly
-sets up the stack and hands Blood a framebuffer for a 320 × 480 test pattern. The test
-compares every byte with a known frame. Physical boot and display support are still open.
+The kernel draws a 320 × 480 test pattern with a blinking white square. We package
+it for N72 U-Boot and run the extracted ARM1176 code in QEMU with simulated display
+and timer registers. The physical boot and panel are still unverified.
 
 ## Run locally
 

@@ -6,9 +6,8 @@ constraints in the architecture notes.
 ## Next
 
 ### First frame on the iPod
-- Confirm which RAM the loader leaves free, the CPU state at entry and the active display address, stride and format on the early board.
-- With approval for a RAM-only boot and a way back to iOS, compare the test pattern on the panel with the emulator frame.
-- Use the hardware timer to change the pattern so a stale frame cannot pass as a running kernel.
+- Confirm a compatible N72 U-Boot setup and a reliable return to iOS on the early board.
+- During an approved RAM-only boot, check the loader handoff and compare the panel with both emulator frames. Confirm the square keeps blinking and return to iOS.
 
 ## Deferred
 

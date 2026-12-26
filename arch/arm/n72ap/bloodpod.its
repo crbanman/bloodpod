@@ -1,0 +1,37 @@
+/dts-v1/;
+
+/ {
+    description = "BloodPod for N72AP";
+    #address-cells = <1>;
+
+    images {
+        kernel {
+            description = "BloodPod ARM1176";
+            data = /incbin/("bloodpod.bin");
+            type = "kernel";
+            arch = "arm";
+            os = "linux";  /* Select bootm's 32-bit ARM Linux handoff. */
+            compression = "none";
+            load = <0x08010000>;
+            entry = <0x08010000>;
+            hash { algo = "sha256"; };
+        };
+
+        board {
+            description = "N72AP memory map";
+            data = /incbin/("n72ap.dtb");
+            type = "flat_dt";
+            arch = "arm";
+            compression = "none";
+            hash { algo = "sha256"; };
+        };
+    };
+
+    configurations {
+        default = "n72ap";
+        n72ap {
+            kernel = "kernel";
+            fdt = "board";
+        };
+    };
+};

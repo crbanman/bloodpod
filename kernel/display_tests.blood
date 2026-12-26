@@ -1,12 +1,31 @@
 test "quadrants meet at the center" {
-    assert(color(159, 240) == 0xff0000)
-    assert(color(160, 239) == 0x00ff00)
-    assert(color(160, 240) == 0x0000ff)
+    assert(color(159, 240, 0) == 0xff0000)
+    assert(color(160, 239, 0) == 0x00ff00)
+    assert(color(160, 240, 0) == 0x0000ff)
 }
 
 test "wrong size leaves the caller's buffer untouched" {
     let pixels: Vec<u32> = [42, 43]
-    assert(paint(mut pixels.items.slice_mut(0, 2)) == 1)
+    assert(paint(mut pixels.items.slice_mut(0, 2), 0) == 1)
     assert(pixels[0] == 42)
     assert(pixels[1] == 43)
+}
+
+test "timer phase starts dark and toggles across counter wrap" {
+    let start = 0xfff80000u32
+    assert(marker_phase(start, start) == 0)
+    assert(marker_phase(start, 0xffffffff) == 0)
+    assert(marker_phase(start, 0) == 1)
+    assert(marker_phase(start, 0x7ffff) == 1)
+    assert(marker_phase(start, 0x80000) == 0)
+}
+
+test "only the inset square turns white" {
+    assert(color(16, 16, 0) == 0xff0000)
+    assert(color(16, 16, 1) == 0xffffff)
+    assert(color(47, 47, 1) == 0xffffff)
+    assert(color(15, 16, 1) == 0xff0000)
+    assert(color(16, 15, 1) == 0xff0000)
+    assert(color(48, 47, 1) == 0xff0000)
+    assert(color(47, 48, 1) == 0xff0000)
 }

@@ -1,4 +1,12 @@
-priv fn color(x: u64, y: u64) -> u32 {
+/// Timer F runs at 1 MHz. A power-of-two period keeps the blink continuous across wrap.
+@export("marker_phase")
+@overflow(wrap)
+pub fn marker_phase(start: u32, now: u32) -> u32 {
+    ((now - start) >> 19) & 1
+}
+
+priv fn color(x: u64, y: u64, phase: u32) -> u32 {
+    if phase != 0 && x >= 16 && x < 48 && y >= 16 && y < 48 { return 0xffffff }
     if x < 160 { return 0xff0000 }
     if y < 240 { return 0x00ff00 }
     0x0000ff
@@ -6,10 +14,10 @@ priv fn color(x: u64, y: u64) -> u32 {
 
 /// Fill one tightly packed 320 × 480 XRGB8888 surface. Reject other sizes before writing.
 @export("paint")
-pub fn paint(mut frame: [u32]) -> u32 {
+pub fn paint(mut frame: [u32], phase: u32) -> u32 {
     if frame.len != 320 * 480 { return 1 }
     for i in 0..frame.len {
-        frame[i] = color(i % 320, i / 320)
+        frame[i] = color(i % 320, i / 320, phase)
     }
     0
 }

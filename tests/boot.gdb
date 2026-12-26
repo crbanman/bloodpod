@@ -3,6 +3,10 @@ set confirm off
 set architecture arm
 set endian little
 target remote build/qemu.sock
+if $pc != (unsigned int)&_start
+    echo Raw kernel loaded at the wrong address\n
+    quit 1
+end
 set $fb = 0x0fc00000
 set $end = $fb + 320 * 480 * 4
 set {unsigned int}($fb - 4) = 0xabcde001
@@ -10,6 +14,52 @@ set {unsigned int}$end = 0xabcde002
 set {unsigned int}&boot_status = 0xdeadbeef
 hbreak *paint
 hbreak *halt
+hbreak *poll_timer
+hbreak *bad_entry
+
+define reject_entry
+    continue
+    if $pc != (unsigned int)&bad_entry || *(unsigned int*)&boot_status != 0xdeadbeef
+        echo Invalid CPU entry reached RAM initialization\n
+        quit 1
+    end
+    set $pc = (unsigned int)&_start
+end
+
+# Reject System mode and big-endian data access before touching RAM.
+set $svc = $cpsr
+set $cpsr = $svc | 0x1f
+reject_entry
+set $cpsr = $svc | 0x200
+reject_entry
+set $cpsr = $svc
+
+# QEMU exposes SCTLR read-only to GDB. Inject each flag just after MRC.
+define reject_control
+    thbreak *check_sctlr
+    continue
+    if $pc != (unsigned int)&check_sctlr
+        echo Missing control register check\n
+        quit 1
+    end
+    set $r0 = $r0 | $arg0
+    reject_entry
+end
+reject_control 1
+reject_control 4
+reject_control 0x1000
+
+# QEMU has RAM at these addresses. Supply the values left by N72 U-Boot.
+set $clcd = 0x38900000
+set {unsigned int}$clcd = 1
+set {unsigned int}($clcd + 0x1b10) = 1
+set {unsigned int}($clcd + 0x20) = 0x200700
+set {unsigned int}($clcd + 0x24) = $fb
+set {unsigned int}($clcd + 0x28) = 320
+set {unsigned int}($clcd + 0x2c) = 0
+set {unsigned int}($clcd + 0x30) = 0x014001e0
+set $timer = 0x3c7000b4
+set {unsigned int}$timer = 0xfff80000
 continue
 if $pc != (unsigned int)&paint || ($cpsr & 0xe0) != 0xc0
     echo Expected ARM state with IRQ and FIQ masked\n
@@ -19,20 +69,45 @@ if $sp != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned
     echo Stack or BSS initialization failed\n
     quit 1
 end
-if $r0 != $fb || $r1 != 320 * 480
-    echo Invalid framebuffer pointer or pixel count\n
+if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0
+    echo Invalid framebuffer pointer, pixel count or initial phase\n
     quit 1
 end
-continue
-if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 0
-    echo Kernel failed before halt\n
-    quit 1
+
+define check_frame
+    continue
+    if $pc != (unsigned int)&poll_timer || *(unsigned int*)&boot_status != 0
+        echo Kernel failed before timer poll\n
+        quit 1
+    end
+    if *(unsigned int*)($fb - 4) != 0xabcde001 || *(unsigned int*)$end != 0xabcde002
+        echo Framebuffer boundary overwritten\n
+        quit 1
+    end
 end
-if *(unsigned int*)($fb - 4) != 0xabcde001 || *(unsigned int*)$end != 0xabcde002
-    echo Framebuffer boundary overwritten\n
-    quit 1
-end
+check_frame
 dump binary memory build/frame.xrgb $fb $end
+
+# A stopped or early timer must not trigger another paint.
+check_frame
+set {unsigned int}$timer = 0xffffffff
+check_frame
+set {unsigned int}$timer = 0
+continue
+if $pc != (unsigned int)&paint || $r2 != 1
+    echo Missing marker after counter wrap\n
+    quit 1
+end
+check_frame
+dump binary memory build/marker.xrgb $fb $end
+set {unsigned int}$timer = 0x80000
+continue
+if $pc != (unsigned int)&paint || $r2 != 0
+    echo Marker did not switch off\n
+    quit 1
+end
+check_frame
+dump binary memory build/restored.xrgb $fb $end
 
 # Re-enter the same image and inject invalid arguments at the ABI boundary.
 set $pc = (unsigned int)&_start
@@ -51,4 +126,25 @@ if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 2
     echo Null slice failed to reach the fatal trap\n
     quit 1
 end
+
+define reject_display
+    set $reg = $clcd + $arg0
+    set $saved = *(unsigned int*)$reg
+    set {unsigned int}$reg = $saved ^ 1
+    set $pc = (unsigned int)&_start
+    continue
+    if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 3 || *(unsigned int*)$fb != 42
+        echo Incompatible display was accepted\n
+        quit 1
+    end
+    set {unsigned int}$reg = $saved
+end
+set {unsigned int}$fb = 42
+reject_display 0
+reject_display 0x1b10
+reject_display 0x20
+reject_display 0x24
+reject_display 0x28
+reject_display 0x2c
+reject_display 0x30
 disconnect

@@ -14,15 +14,25 @@ and live in separate `*_tests.blood` files so they stay out of target compilatio
 
 ## Board handoff
 
-The [linker](../../arch/arm/n72ap/kernel.ld) uses the [N72 project’s DRAM map](https://github.com/n72-linux/n72-linux/blob/main/docs/architecture/boot-chain.md).
-The kernel window is our choice inside that map. A loader must reserve it, load the ELF
-segments at their linked addresses and enter in privileged little-endian ARM state
-with the MMU and caches off. It must leave the panel scanning the specified packed
-XRGB8888 buffer. The framebuffer stays outside ELF load segments so loading cannot
-clear the live display.
+The [N72 U-Boot configuration](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/configs/apple_n72_defconfig)
+uses `bootm` at 0x09000000. The [FIT image](../../arch/arm/n72ap/bloodpod.its)
+pairs the raw kernel with a minimal [device tree](../../arch/arm/n72ap/n72ap.dts).
+The Linux OS tag selects the ARM calling convention. BloodPod ignores the incoming
+register arguments and uses a fixed board layout.
 
-[Startup](../../arch/arm/n72ap/start.S) passes a pixel count, since Blood takes the
-slice length in elements. The [boot test](../../tests/boot.gdb) checks the handoff,
-including bad arguments, without adding emulator calls to the image. QEMU maps
-enough flat RAM to cover the physical addresses. It cannot confirm that a real
-loader leaves that RAM free or that the panel scans it.
+The [linker](../../arch/arm/n72ap/kernel.ld) places the kernel and stack in a 2 MiB
+window at 0x08010000, clear of the low page, initial loader stack and staged FIT.
+The loader must leave that window free and enter in little-endian ARM supervisor
+mode with MMU and caches off. [Startup](../../arch/arm/n72ap/start.S) parks on a
+mode, endian or control register mismatch before initializing RAM.
+
+The loader owns [panel setup](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/display.c).
+Before painting, startup checks both display enable bits and the window settings
+for a packed 320 × 480 XRGB8888 buffer at 0x0fc00000. Blood receives a slice
+length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-timer.c)
+at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds changes. It never
+writes display or timer registers.
+
+The [boot test](../../tests/boot.gdb) loads the extracted kernel into flat RAM
+and supplies register values there. It bypasses U-Boot. Only a hardware test
+can confirm RAM availability, register readback, clock rate and panel scanout.
