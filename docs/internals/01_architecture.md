@@ -39,23 +39,41 @@ mode, endian or control register mismatch before initializing RAM.
 The loader owns [panel setup](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/display.c).
 Before painting, startup checks both display enable bits and the window settings
 for a packed 320 × 480 XRGB8888 buffer at 0x0fc00000. Blood receives a slice
-length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-timer.c)
-at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds or the button
-indicators change. The kernel leaves that counter and the display registers alone.
+length in pixels. [Timer F](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-timer.c)
+at 0x3c7000b4 measures elapsed microseconds.
 
-The stack arguments to `paint` are the Timer F sample, previous display word,
-read-only touch and diagnostics slices and uptime in seconds. The
+## Display
+
+The first draw uses the loader page. After observing two distinct active
+[scanlines](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/tiny/n72-clcd.c#L37-L47),
+[scanout](../../kernel/scanout.blood) alternates it with a private page.
+Drain writes before submitting a complete page to CLCD + 0x24. Leave timing
+and interrupt registers alone. Screenshots and panic output use the latest
+submitted page. USB input reports the logical screen immediately.
+
+Keep polling inputs and USB while waiting for VIDCON1 bits 17–9 to wrap.
+Coalesce redraw requests until the old page is free. A submission in the
+[last six lines](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/tiny/n72-clcd.c#L448-L463)
+can miss the latch, so wait through the next active scan. After 50 ms
+without observing a wrap, stop switching and draw on the submitted page.
+
+The stack arguments to `paint` are Timer F, the destination's mutable
+history, read-only touch and diagnostics slices and uptime in seconds. The
 [shell](../../kernel/shell.blood) keeps debounced keys in bits 0–3, the pressed
 navigation target in bits 4–6, the foreground screen in bits 8–9 and the
-restart prompt and its controls in bits 10–13. The first draw uses 0xffffffff
-for the previous word. [System](../../kernel/system.blood) samples the same
-counters as USB diagnostics at paint time with IRQs masked.
-Screen changes preserve the wordmark and restart panel and use the last
-dispatched touch value so the console can open without a new touch report.
-The panel reads from the same buffer throughout, so subsequent draws replace
-the marker, counter and changed controls in place. Clearing the display on each
-tick briefly exposes a blank screen. Startup supplies the ARM EABI byte fill
-that Clang uses for padded console rows.
+restart prompt and its controls in bits 10–13. Each page remembers
+its own display word plus one (zero means unpainted), touch value and
+[System](../../kernel/system.blood) readings. Compare with that page's
+last draw so skipped updates cannot leave stale rows. Startup supplies
+the ARM EABI byte fill that Clang uses for padded console rows.
+
+USB request 0x68 returns ten little-endian words. These are paint count,
+last and peak paint time, last layout and partial times, observed flips,
+last wait, mode (0 single, 1 double, 2 stalled), submitted bank and Timer F.
+Times are microseconds. Request 0x69 returns one elapsed time for a full
+fill, full copy or centered 64 × 64 fill (index 0, 1 or 2). The destination
+is screenshot RAM. This invalidates the capture but leaves its ID counter
+and the visible pixels untouched.
 
 ## RAM and stacks
 
@@ -64,8 +82,9 @@ including a reserved low page and framebuffer. Only unused space above
 `stack_top` in the kernel window is available for growth. Leave the rest
 unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
-reserve the full touch buffer. BSS includes the screenshot buffer, two
-256 KiB RAM transfer buffers and 32 KiB of translation tables.
+reserve the full touch buffer. BSS includes a 600 KiB back buffer, a
+separate 600 KiB screenshot, two 256 KiB RAM transfer buffers and 32 KiB
+of translation tables.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build an identity
@@ -75,11 +94,12 @@ One contains read-only program text. The other holds a counter, stop flag
 and descending stack in writable, non-executable RAM. All other mappings
 require privilege. Only text is executable. Text, constants, touch data and
 the tables are read-only.
-RAM and scanout stay uncached. Only the register pages used after startup
-are mapped, with strongly ordered accesses. DMA still uses physical
-addresses and is outside CPU protection.
+Invalidate the instruction cache before enabling it for immutable text.
+Data caching stays off, including for scanout and USB DMA. Only the
+register pages used after startup are mapped, with strongly ordered
+accesses. DMA still uses physical addresses and is outside CPU protection.
 
-Startup checks that translation and extended descriptors are enabled
+Startup checks translation, instruction caching and extended descriptors
 before starting the timer. A rejected map parks with status 6. Each
 descending stack has an unmapped 4 KiB page below it. Accessing one
 raises a data abort with the faulting PC and address. A large stack
@@ -311,7 +331,7 @@ the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38
 and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
 control endpoint zero and bulk OUT endpoint two. DMA is confined to two
 64-byte control buffers and a separate 512-byte bulk buffer. This assumes
-identity mapping and disabled caches. Clock and controller
+identity mapping and uncached data. Clock and controller
 setup waits are bounded so the button loop can still run without a host.
 
 [Blood](../../kernel/usb.blood) handles one-packet control requests. The
@@ -381,7 +401,8 @@ a stalled SPI transfer and a synthetic touch through the FIFO registers.
 It checks the resulting error and contact frames. [Simulated PMU replies](../../tests/battery.gdb)
 check ADC control, the System reading, dimming, sleep and touch wakeup. [Synthetic USB events](../../tests/usb.gdb)
 check the endpoint buffers, [interrupted transfers](../../tests/transfer.gdb),
-log access and restart acknowledgement.
+log access, [page reuse after a simulated scanline wrap](../../tests/display.gdb)
+and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,
 stack use, return from idle and fallback on a stuck level.
 The [user test](../../tests/user.gdb) interrupts the running loop, checks

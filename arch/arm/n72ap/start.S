@@ -1,5 +1,6 @@
 .syntax unified
 .arm
+.equ HISTORY_WORDS, 16
 .equ EVENT_WORDS, 2 + 4 * 2   @ FIFO header and four events
 .section .text.boot, "ax"
 .global _start
@@ -74,7 +75,7 @@ check_sctlr:
     beq bad_mapping
 
     @ TTBR0 covers the whole address space. Domain 0 is a client so
-    @ AP and XN apply even to privileged accesses. Keep caches off.
+    @ AP and XN apply even to privileged accesses. Keep data uncached.
     mov r1, #0
     mcr p15, 0, r1, c7, c10, 4     @ drain table writes
     mcr p15, 0, r1, c13, c0, 0     @ no FCSE relocation
@@ -83,18 +84,21 @@ check_sctlr:
     mcr p15, 0, r0, c2, c0, 0
     mov r0, #1
     mcr p15, 0, r0, c3, c0, 0
+    mcr p15, 0, r1, c7, c5, 0      @ discard loader instructions before enabling I-cache
     mcr p15, 0, r1, c8, c7, 0      @ invalidate unified TLB
     mcr p15, 0, r1, c7, c10, 4
     mrc p15, 0, r0, c1, c0, 0
     bic r0, r0, #(3 << 28)         @ no access flags or TEX remapping
     bic r0, r0, #(1 << 25)         @ little-endian exception entry
     orr r0, r0, #(1 << 23)         @ extended small pages
+    orr r0, r0, #0x1000            @ cache only immutable instruction pages
     orr r0, r0, #1
 write_control:
     mcr p15, 0, r0, c1, c0, 0
     mcr p15, 0, r1, c7, c5, 4      @ flush prefetch buffer
     mrc p15, 0, r0, c1, c0, 0
     tst r0, #1
+    tstne r0, #0x1000
     tstne r0, #(1 << 23)
     beq bad_mapping
     bl irq_init
@@ -110,28 +114,41 @@ write_control:
     movne r9, #0
     mov r6, #0
     mov r7, #0
-    mvn r10, #0          @ No previous frame
+    mov r0, #1                 @ First draw uses the loader page
 draw:
-    ldr r0, =remote_input
-    str r7, [r0, #16]          @ Visible screen for USB input feedback
-    ldr r0, =diagnostics
-    ldr r1, =DIAG_WORDS
-    ldr r2, =uptime_seconds
-    ldr r2, [r2]
-    push {r0-r3}         @ Read-only diagnostics, uptime and alignment padding
+    cmp r0, #2
+    ldreq r10, =backbuffer
+    ldrne r10, =framebuffer
+    ldreq r11, =back_history
+    ldrne r11, =boot_history
+    ldr r0, =touch_state
+    ldr r1, =diagnostics
+    ldr r2, =DIAG_WORDS
+    ldr r3, =uptime_seconds
+    ldr r3, [r3]
+    mov r12, #10
+    push {r1-r3}               @ Diagnostics and uptime
+    push {r0, r12}             @ Touch state
+    mov r12, #HISTORY_WORDS
+    push {r8, r11, r12}        @ Timer sample and per-page history
+    mov r0, r10
+    ldr r1, =frame_pixels
     mov r2, r6
     mov r3, r7
-    ldr r0, =touch_state
-    mov r1, #10
-    push {r0, r1}
-    ldr r0, =framebuffer
-    ldr r1, =frame_pixels
-    push {r8, r10}       @ Timer F sample and previous display word
+    ldr r11, [r4]
     bl paint
     add sp, sp, #32
-    cmp r0, #0
-    bne finish
+    cmp r0, #1
+    beq finish
     mcr p15, 0, r0, c7, c10, 4
+    ldr r2, [r4]
+    sub r2, r2, r11
+    push {r0, r1}              @ Paint kind and alignment padding
+    ldr r0, =display_state
+    ldr r1, =DISPLAY_WORDS
+    mov r3, r10
+    bl display_present
+    add sp, sp, #8
 poll_timer:
     ldr r8, [r4]
     tst r5, #4                 @ Don't start SPI before its deadline
@@ -161,24 +178,26 @@ poll_usb:
     ldr r10, =remote_input
     ldr r11, =REMOTE_WORDS
     push {r8, r10, r11}        @ Timer F and USB input slice
-    ldr r10, =framebuffer
-    ldr r11, =frame_pixels
-    push {r10, r11}
     ldr r10, =touch_state
     mov r11, #10
     push {r10, r11}
     bl event_turn
-    add sp, sp, #40
+    add sp, sp, #32
     mov r5, r0
     tst r5, #2
     bne restart
-    tst r5, #1
-    beq idle
 redraw:
-    mov r10, r7
     ldr r0, =console_state
     ldm r0, {r6, r7}
-    b draw
+    ldr r0, =remote_input
+    str r7, [r0, #16]          @ Logical screen, even while waiting for scanout
+    ldr r0, =display_state
+    ldr r1, =DISPLAY_WORDS
+    mov r2, r8
+    mov r3, r5
+    bl display_poll
+    cmp r0, #0
+    bne draw
 
 idle:
     tst r5, #8                 @ A touch deadline just expired
@@ -207,6 +226,7 @@ check_user:
 run_user:
     bl user_slice
     cmp r0, #0
+    orrne r5, r5, #1
     bne redraw
     b poll_timer
 
@@ -239,6 +259,10 @@ halt:
 
 .section .bss, "aw", %nobits
 .balign 4
+boot_history:
+    .space HISTORY_WORDS * 4
+back_history:
+    .space HISTORY_WORDS * 4
 .global boot_status
 boot_status:
     .space 4
@@ -288,6 +312,16 @@ delay_us:
     bxhs lr
     subs r12, r12, #1
     bne 1b
+    bx lr
+
+@ The latest complete page is also the screenshot and panic destination.
+.global submitted_frame
+submitted_frame:
+    ldr r0, =display_state
+    ldr r0, [r0, #32]
+    cmp r0, #1
+    ldreq r0, =backbuffer
+    ldrne r0, =framebuffer
     bx lr
 
 @ Opaque to the optimizer. Each call performs exactly one register access.

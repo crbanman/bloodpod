@@ -210,3 +210,30 @@ with patch.dict(idle.__globals__, control=idle_packet), patch("time.sleep"), con
         assert "Clock readback failed" in str(exc)
     else:
         raise AssertionError("Ignored an idle clock fault")
+
+
+def display_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if request == 0x68:
+        assert (value, index, size) == (0x4250, 0, 40)
+        return struct.pack("<10I", *next(displays))
+    assert (request, value, size) == (0x69, 0x4250, 4) and index < 3
+    return struct.pack("<I", next(timings) + index)
+
+
+start = reader["DisplaySample"](0xfffffff1, 200, 8000, 7800, 200, 0xfffffff0, 9200, 1, 0, 0xfffffff0)
+displays = iter((start, start._replace(paints=45, flips=44, time_us=999984), start._replace(bank=2)))
+timings = iter([600, 400, 100, 200, 800] * 3)
+display = reader["display"]
+output = io.StringIO()
+with patch.dict(display.__globals__, control=display_packet), patch("time.sleep"), contextlib.redirect_stdout(output):
+    display(None, 1, True)
+    assert "60.0 paints/s  60.0 flips/s" in output.getvalue()
+    assert "320x480 copy  401 us median" in output.getvalue() and "64x64 fill  402 us" in output.getvalue()
+    try:
+        display(None, None, False)
+    except SystemExit as exc:
+        assert "Invalid BloodPod display" in str(exc)
+    else:
+        raise AssertionError("Printed an invalid display page")

@@ -152,6 +152,58 @@ def write_output(path, data):
         Path(path).write_bytes(data)
 
 
+class DisplaySample(NamedTuple):
+    paints: int
+    last: int
+    peak: int
+    layout: int
+    partial: int
+    flips: int
+    wait: int
+    mode: int
+    bank: int
+    time_us: int
+
+
+def display_sample(fd):
+    try:
+        packet = control(fd, 0x68, 0x4250, 0, 40)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support display diagnostics.")
+        raise
+    sample = DisplaySample(*struct.unpack("<10I", packet))
+    if (sample.mode > 2 or sample.bank > 1
+            or max(sample.last, sample.layout, sample.partial) > sample.peak):
+        sys.exit("Invalid BloodPod display report")
+    return sample
+
+
+def display(fd, seconds, bench):
+    status(fd)
+    current = display_sample(fd)
+    if seconds:
+        start = current
+        time.sleep(seconds)
+        current = display_sample(fd)
+        elapsed = (current.time_us - start.time_us) & 0xffffffff
+        if not elapsed:
+            sys.exit("Display timer did not advance")
+        paints = (current.paints - start.paints) & 0xffffffff
+        flips = (current.flips - start.flips) & 0xffffffff
+        print(f"{elapsed / 1e6:.2f} s  {paints * 1e6 / elapsed:.1f} paints/s  "
+              f"{flips * 1e6 / elapsed:.1f} flips/s")
+    mode = ("single buffer", "double buffer", "scan stalled, single buffer")[current.mode]
+    print(f"{mode}  page {current.bank}  {current.paints} paints  {current.flips} flips  "
+          f"last wait {current.wait} us")
+    print(f"Paint time (us)  last {current.last}  peak {current.peak}  "
+          f"last layout {current.layout}  last partial {current.partial}")
+    if bench:
+        for op, label in enumerate(("320x480 fill", "320x480 copy", "64x64 fill")):
+            times = [struct.unpack("<I", control(fd, 0x69, 0x4250, op, 4))[0] for _ in range(5)]
+            print(f"{label}  {sorted(times)[2]} us median")
+
+
 class IdleSample(NamedTuple):
     time_us: int
     mode: int
@@ -484,6 +536,9 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
+    render = commands.add_parser("display", help="show paint timings and buffer switches")
+    render.add_argument("--seconds", type=bounded(1, 60), help="measure live paints and flips per second")
+    render.add_argument("--bench", action="store_true", help="time fills and copies in screenshot RAM")
     measure = commands.add_parser("idle", help="sample interrupt rate and time in the wait loop")
     measure.add_argument("--seconds", type=bounded(1, 60), default=5)
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
@@ -516,6 +571,8 @@ def main():
             print(drive(handle, options))
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
+        elif command == "display":
+            display(handle, options.seconds, options.bench)
         elif command == "idle":
             idle(handle, options.seconds)
         elif command == "brightness":

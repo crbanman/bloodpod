@@ -87,6 +87,8 @@ one matching product named BloodPod and checks its protocol signature.
 | --- | --- |
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
+| `python3 tools/bloodpod.py display --seconds 5` | Measure paints and observed page flips while interacting |
+| `python3 tools/bloodpod.py display --bench` | Time full-frame fills, copies and a 64 × 64 patch offscreen |
 | `python3 tools/bloodpod.py idle --seconds 5` | Measure interrupt rate, time around WFI and use of the system clock divider |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |
@@ -112,12 +114,19 @@ to write the PNG as your user. The screen keeps updating during transfer.
 A new capture replaces the previous one, so run one at a time. Screenshots
 require a responsive kernel. Photograph a halted panic screen instead.
 
+Use `display` alone for the latest paint timings. Paint time excludes the
+wait for the panel. The flip rate counts new images, so an untouched Home
+screen should average about two flips per second. Drag on Console to
+measure sustained updates. The benchmark reports medians of five runs
+and reuses screenshot memory. Finish any screenshot download first.
+
 `memory` reports bytes. Available space is inside the 2 MiB kernel window.
 SVC is the foreground stack. Peaks estimate the deepest word written since
 boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
-includes 32 KiB for page tables and 512 KiB for USB transfer buffers.
+includes 32 KiB for page tables, 512 KiB for USB transfers and separate
+600 KiB buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.
 After screen sleep the base rate drops to 125 per second. Brief periods

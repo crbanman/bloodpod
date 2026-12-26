@@ -34,15 +34,16 @@ pub fn build_pages(mut tables: [u32], layout: [u32]) -> u32 {
     if tables.len < 4096 || layout.len != 12 { return 0 }
     let base = layout[3]
     let ro = RAM_PAGE | READ_ONLY
+    let text = ro | 12 // TEX=001, C=B=1 for the instruction cache only.
     let data = RAM_PAGE | XN
     // APX:AP=110 is read-only at both levels. Only the user stack
     // and counter page has AP=11 (user RW), always execute-never.
     let code = layout[10]
     let scratch = layout[11]
     if code <= layout[0] || code >= layout[1] || scratch <= layout[2] || scratch >= base || base - scratch != PAGE { return 0 }
-    let next = map_pages(mut tables, base, 4096, layout[0], code, ro)
-    next = map_pages(mut tables, base, next, code, code + PAGE, 0x262)
-    next = map_pages(mut tables, base, next, code + PAGE, layout[1], ro)
+    let next = map_pages(mut tables, base, 4096, layout[0], code, text)
+    next = map_pages(mut tables, base, next, code, code + PAGE, 0x26e)
+    next = map_pages(mut tables, base, next, code + PAGE, layout[1], text)
     next = map_pages(mut tables, base, next, layout[1], layout[2], ro | XN)
     next = map_pages(mut tables, base, next, layout[2], scratch, data)
     next = map_pages(mut tables, base, next, scratch, base, 0x73)
@@ -52,9 +53,8 @@ pub fn build_pages(mut tables: [u32], layout: [u32]) -> u32 {
     }
     next = map_pages(mut tables, base, next, layout[8], layout[9], data)
 
-    // Strongly ordered, privileged RW, never executable. The display
-    // registers are used only before translation starts.
-    let devices = [OTG, VIC0, VIC1, PHY, CLOCK, I2C0, TIMER_F, 0x3c800000, GPIO, SPI4]
+    // Strongly ordered, privileged RW, never executable.
+    let devices = [OTG, VIC0, VIC1, PHY, CLOCK, I2C0, TIMER_F, 0x3c800000, GPIO, SPI4, CLCD, CLCD + 0x1000]
     for i in 0..devices.len {
         let page = devices[i] & 0xfffff000
         next = map_pages(mut tables, base, next, page, page + PAGE, 0x12 | XN)

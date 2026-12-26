@@ -26,7 +26,7 @@ dump binary memory assertion.xrgb $fb $end
 reenter
 continue
 set $r3 = 0x100
-set {unsigned int}($sp + 12) = 0
+set {unsigned int}($sp + 16) = 0
 thbreak *__blood_trap_bounds_check
 continue
 set $trap_site = $r0

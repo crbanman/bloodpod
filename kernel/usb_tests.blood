@@ -1,4 +1,4 @@
-priv fn empty_log() -> [u32; 838] { [0u32; 838] }
+priv fn empty_log() -> [u32; 850] { [0u32; 850] }
 
 test "EP0 honors descriptor lengths and rejects unknown descriptors" {
     let log = empty_log()
@@ -61,7 +61,7 @@ test "idle length failure retains raw bytes, data-ready samples and recovery" {
     assert(log[1] == 2 && log[46] == 3 && log[52] == 0xeb)
 }
 
-test "timer and memory snapshots require configuration and the exact request size" {
+test "diagnostics and benchmarks require configuration and the exact request size" {
     let log = empty_log()
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
@@ -71,6 +71,8 @@ test "timer and memory snapshots require configuration and the exact request siz
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x380001, 7) == 0xffffffff)
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x300000, 7) == 0xffffffff)
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425057c0, 0x380000, 7) == 0x30000)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425069c0, 0x40003, 7) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425069c0, 0x80000, 7) == 0xffffffff)
     log[16] = 1
     log[17] = 0xffffffff
     log[18] = 42

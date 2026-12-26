@@ -40,7 +40,7 @@ priv fn take_event(mut queue: [u32]) -> Event {
 // Debounce, phase, display word, Home press time, gesture owner and clock.
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
-    mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
+    mut state: [u32], mut queue: [u32], mut touch: [u32],
     mut remote: [u32], mut light: [u32], now: u32, bank9: u32, bank12: u32,
 ) -> u32 {
     let elapsed = advance_clock(mut state, now)
@@ -112,21 +112,19 @@ priv fn dispatch(
     }
     light_adjust(mut light, view & LIGHT_ACTIONS)
     state[5] = controls | (view & VIEW_MASK)
-    if before != touch[8] && previous & view & CONSOLE != 0 && touch[0] != 0 {
-        paint_touch(mut frame, before, touch[8])
-    }
-    if state[4] != old_phase || state[5] != previous { action | 1 } else { action }
+    let touch_changed = before != touch[8] && view & CONSOLE != 0 && touch[0] != 0
+    if touch_changed || state[4] != old_phase || state[5] != previous { action | 1 } else { action }
 }
 
 // Bit 0 requests paint, bit 1 restarts. Bits 2 and 3 defer or resume touch.
 @export("event_turn")
 pub fn event_turn(
-    mut state: [u32], mut queue: [u32], mut touch: [u32], mut frame: [u32],
+    mut state: [u32], mut queue: [u32], mut touch: [u32],
     now: u32, mut remote: [u32], mut light: [u32],
 ) -> u32 {
     provide { Board } {
         let bank9 = Board.read(GPIO + 0x124)
         let bank12 = Board.read(GPIO + 0x184)
-        dispatch(mut state, mut queue, mut touch, mut frame, mut remote, mut light, now, bank9, bank12)
+        dispatch(mut state, mut queue, mut touch, mut remote, mut light, now, bank9, bank12)
     }
 }

@@ -1,0 +1,113 @@
+// VIDCON1[17:9] counts active rows. The window address latches as
+// the controller finishes the last active line.
+priv const CLCD: u32 = 0x38900000
+priv const DISPLAY: u32 = IDLE + 12
+
+priv fn scanline() -> u32 needs { Board } {
+    (Board.read(CLCD + 0x1b14) >> 9) & 511
+}
+
+// The benchmark uses the pixel area of the screenshot buffer, which has
+// the same mapping as scanout. Never write a test pattern to a live page.
+@overflow(wrap)
+priv fn render_sample(mut dest: [u32], frame: [u32], op: u32) {
+    if op == 0 {
+        rect(mut dest, 0, 0, 320, 480, BACKGROUND)
+    } else if op == 1 {
+        let i = 0u32
+        while i < 320 * 480 {
+            dest[i + 7] = frame[i + 7]
+            dest[i] = frame[i]
+            dest[i + 1] = frame[i + 1]
+            dest[i + 2] = frame[i + 2]
+            dest[i + 3] = frame[i + 3]
+            dest[i + 4] = frame[i + 4]
+            dest[i + 5] = frame[i + 5]
+            dest[i + 6] = frame[i + 6]
+            i += 8
+        }
+    } else {
+        rect(mut dest, 128, 208, 64, 64, ACCENT)
+    }
+}
+
+@export("display_bench")
+@overflow(wrap)
+pub fn display_bench(mut tx: [u32], frame: [u32], mut dest: [u32], op: u32) -> u32 {
+    provide { Board } {
+        let start = Board.read(TIMER_F)
+        render_sample(mut dest, frame, op)
+        tx[0] = Board.read(TIMER_F) - start
+    }
+    4
+}
+
+// Display diagnostics: paint count, last/peak/layout/partial times, flips,
+// last wait, mode and submitted bank. Private words hold submission time,
+// previous scanline plus one (zero if free), and a deferred redraw bit.
+priv const FLIPPING: u32 = 1
+priv const STALLED: u32 = 2
+priv const LATE_LINE: u32 = 480 - 6
+
+// Observe a wrap after submission before reusing the old page. If a
+// request lands in the last lines it may miss that latch. In that case
+// start watching from the next active frame. Never spin in the foreground.
+@overflow(wrap)
+priv fn display_step(mut d: [u32], now: u32, line: u32, dirty: u32) -> u32 {
+    if d[7] == 0 {
+        // A stationary counter leaves the loader's single buffer in use.
+        if line > 0 && line < 480 {
+            if d[10] != 0 && d[10] != line + 1 {
+                d[7] = FLIPPING
+                d[10] = 0
+            } else {
+                d[10] = line + 1
+            }
+        }
+    } else if d[10] != 0 {
+        let elapsed = now - d[9]
+        if line < 480 && line + 1 < d[10] {
+            d[5] += 1
+            d[6] = elapsed
+        } else if elapsed >= 50_000 {
+            d[7] = STALLED
+        } else {
+            if line < 480 && (d[10] != 1 || line < LATE_LINE) { d[10] = line + 1 }
+            d[11] |= dirty
+            return 0
+        }
+        d[10] = 0
+    }
+    let redraw = dirty | d[11]
+    d[11] = 0
+    if redraw == 0 { return 0 }
+    // 1 selects the boot page, 2 the private buffer.
+    if d[7] == FLIPPING { 2 - d[8] } else { 1 + d[8] }
+}
+
+@export("display_poll")
+pub fn display_poll(mut d: [u32], now: u32, flags: u32) -> u32 {
+    let line = 0u32
+    if d[7] == 0 || d[10] != 0 {
+        provide { Board } { line = scanline() }
+    }
+    display_step(mut d, now, line, flags & 1)
+}
+
+// The caller drains the write buffer and supplies a linker-owned address.
+@export("display_present")
+@overflow(wrap)
+pub fn display_present(mut d: [u32], elapsed: u32, address: u32, kind: u32) {
+    d[0] += 1
+    d[1] = elapsed
+    if elapsed > d[2] { d[2] = elapsed }
+    if kind == 2 { d[3] = elapsed } else { d[4] = elapsed }
+    if d[7] != FLIPPING { return }
+    provide { Board } {
+        Board.write(CLCD + 0x24, address)
+        let line = scanline()
+        d[9] = Board.read(TIMER_F)
+        d[10] = if line < LATE_LINE { line + 1 } else { 1 }
+        d[8] ^= 1
+    }
+}

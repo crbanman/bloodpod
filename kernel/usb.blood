@@ -90,6 +90,15 @@ pub fn usb_setup(
         log[15] = now
         return TRANSFER
     }
+    if request == 0x425068c0 && params == 0x280000 {
+        for i in 0u32..9 { tx[i] = log[DISPLAY + i] }
+        tx[9] = now
+        return 40
+    }
+    if request == 0x425069c0 && size == 4 && index <= 2 {
+        log[15] = now
+        return 0x50000
+    }
     if request == 0x425067c0 && params == 0x3c0000 {
         tx[0] = now
         for i in 0u32..3 { tx[1 + i] = log[16 + i] }

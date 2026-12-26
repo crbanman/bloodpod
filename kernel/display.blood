@@ -1,9 +1,30 @@
+// Coordinates come from the fixed 320 x 480 layouts. Use native indices
+// and consecutive stores so the ARM loop can write a run at a time.
 @overflow(wrap)
 priv fn rect(mut frame: [u32], x: u64, y: u64, width: u64, height: u64, fill: u32) {
-    for row in y..(y + height) {
-        for col in x..(x + width) {
-            frame[row * 320 + col] = fill
+    let start = (y * 320 + x).to_u32()
+    let span = width.to_u32()
+    for _ in 0u32..height.to_u32() {
+        let end = start + span
+        let i = start
+        // Bound the index and touch the highest pixel first. This lets
+        // LLVM prove one slice check covers all eight stores on ARM.
+        while i + 8 <= end && i < 320 * 480 {
+            frame[i + 7] = fill
+            frame[i] = fill
+            frame[i + 1] = fill
+            frame[i + 2] = fill
+            frame[i + 3] = fill
+            frame[i + 4] = fill
+            frame[i + 5] = fill
+            frame[i + 6] = fill
+            i += 8
         }
+        while i < end {
+            frame[i] = fill
+            i += 1
+        }
+        start += 320
     }
 }
 
@@ -47,18 +68,20 @@ priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
     if changed & VOLUME_DOWN != 0 { key_state(mut frame, 14, controls & VOLUME_DOWN != 0) }
 }
 
-/// The panel scans this buffer continuously. Only the first call clears it.
-/// Subsequent calls replace live cells in place, without a blank intermediate frame.
+/// Each page tracks its own layout, last touch and System values. A
+/// zeroed history means the page contains no pixels we can reuse.
+/// Return 0 for an incremental paint, 1 for bad geometry, 2 for a layout.
 @export("paint")
 pub fn paint(
-    mut frame: [u32], phase: u32, controls: u32, timer: u32, previous: u32,
+    mut frame: [u32], phase: u32, controls: u32, timer: u32, mut page: [u32],
     touch: [u32], log: [u32], seconds: u32,
 ) -> u32 {
     if frame.len != 320 * 480 { return 1 }
-    let changed = controls ^ previous
-    if previous == 0xffffffff {
+    let changed = 0xffffffffu32
+    if page[0] != 0 { changed = controls ^ (page[0] - 1) }
+    page[0] = controls + 1
+    if changed == 0xffffffff {
         layout(mut frame)
-        changed = 0xffffffff
     } else if changed & SCREEN != 0 {
         rect(mut frame, 242, 13, 66, 42, BACKGROUND)
         rect(mut frame, 12, 66, 296, 272, BACKGROUND)
@@ -71,19 +94,30 @@ pub fn paint(
         } else {
             home_layout(mut frame)
         }
-        changed |= 15
+        // A reused page can have the same prompt over a different screen.
+        changed = 0xffffffff
     }
     navigation(mut frame, controls, changed)
     if controls & SYSTEM != 0 {
-        system_status(mut frame, touch, log, seconds)
+        system_status(mut frame, touch, log, seconds, mut page, changed & SCREEN != 0)
     } else if controls & CONSOLE != 0 {
+        if touch[0] != 0 && changed & SCREEN == 0 && page[1] != touch[8] {
+            paint_touch(mut frame, page[1], touch[8])
+        }
+        page[1] = touch[8]
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
     if changed & (PROMPT | PANEL_KEYS | SCREEN) != 0 { restart_panel(mut frame, controls, changed) }
-    if controls & (SYSTEM | PROMPT) == SYSTEM { brightness_panel(mut frame, controls, changed, log[LIGHT..]) }
+    if controls & (SYSTEM | PROMPT) == SYSTEM &&
+        (changed & (SCREEN | PROMPT | PRESS_LESS | PRESS_MORE) != 0 ||
+         page[13] != log[LIGHT] || page[14] != log[LIGHT + 3]) {
+        brightness_panel(mut frame, controls, changed, log[LIGHT..])
+        page[13] = log[LIGHT]
+        page[14] = log[LIGHT + 3]
+    }
     rect(mut frame, 222, 27, 14, 14, if phase == 0 { RULE } else { ACCENT })
-    0
+    if changed & SCREEN != 0 { 2 } else { 0 }
 }
 
 priv fn coordinate(mut frame: [u32], col: u64, value: u32) {

@@ -57,7 +57,7 @@ if *(unsigned int*)$s != 1 || *(unsigned int*)$timer - $reset_start != 200000 ||
     echo Expected a paint and touch resume at the reset deadline\n
     quit 1
 end
-check_frame
+expect_view 0x100
 if $r9 != 0 || *(unsigned int*)$spi != 0 || *(unsigned int*)$gpio != 0xa070f
     echo SPI timeout failed to release the bus\n
     quit 1
@@ -113,7 +113,7 @@ set {unsigned int}($p + 4*85) = 0xfd
 set {unsigned int}($p + 4*86) = 1
 continue
 disable $rx_break
-check_frame
+expect_view 0x100
 if $index != 103 || *(unsigned int*)($s + 4) != 0x80ab00dd || $r9 != 1
     echo Unexpected touch position or bad SPI receive count\n
     quit 1
@@ -127,7 +127,7 @@ define lift
     set {unsigned int}$timer = *(unsigned int*)$timer + 60000
 end
 lift
-check_frame
+expect_view 0x100
 set {unsigned int}($s + 4) = 0x81100020
 expect_view 0x140
 lift

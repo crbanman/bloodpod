@@ -80,6 +80,10 @@ SECTIONS {
         transfer_banks = .;
         . += 2 * 256K;
         transfer_words = ABSOLUTE((. - transfer_banks) / 4);
+        /* Render a complete frame before the controller can scan this page. */
+        . = ALIGN(4K);
+        backbuffer = .;
+        . += LENGTH(display);
         /* Private user data and descending stack end at the table boundary. */
         . = ALIGN(. + 4K, 16K) - 4K;
         user_data = .;

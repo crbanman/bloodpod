@@ -86,7 +86,7 @@ irq_idle:
     mov r4, r0
     ldr r5, [r4, #4]
     @ Only CLKCON0[3:0] changes. Keep the saved word and address in
-    @ registers through the settling loop. Caches are off at entry.
+    @ registers through the settling loop. Data stays uncached.
     ldr r0, =idle_stats
     ldr r1, [r0, #32]
     mov r3, #0

@@ -28,28 +28,54 @@ priv fn counter(mut frame: [u32], row: u64, value: u32) {
     }
 }
 
-priv fn system_status(mut frame: [u32], touch: [u32], log: [u32], seconds: u32) {
-    uptime(mut frame, 5, seconds)
-    if log[16] == 1 {
-        status_value(mut frame, 6, b"    IRQ idle", FOREGROUND)
-    } else {
-        status_value(mut frame, 6, b"     polling", ACCENT)
+// Compare against the last paint of this page, which may be several
+// events older than the visible frame. Always refresh a new layout.
+priv fn system_status(
+    mut frame: [u32], touch: [u32], log: [u32], seconds: u32, mut page: [u32], fresh: bool,
+) {
+    if fresh || page[2] != seconds { uptime(mut frame, 5, seconds) }
+    if fresh || page[3] != log[16] {
+        if log[16] == 1 {
+            status_value(mut frame, 6, b"    IRQ idle", FOREGROUND)
+        } else {
+            status_value(mut frame, 6, b"     polling", ACCENT)
+        }
     }
-    counter(mut frame, 7, log[17])
-    let usb = if log[0] == 1 { b"  configured" } else { b"unconfigured" }
-    status_value(mut frame, 8, usb, FOREGROUND)
-    battery_status(mut frame, log[BATTERY..])
-    if touch[0] == 0 {
-        status_value(mut frame, 12, b"         off", QUIET)
+    if fresh || page[4] != log[17] { counter(mut frame, 7, log[17]) }
+    if fresh || page[5] != log[0] {
+        let usb = if log[0] == 1 { b"  configured" } else { b"unconfigured" }
+        status_value(mut frame, 8, usb, FOREGROUND)
+    }
+    page[2] = seconds
+    page[3] = log[16]
+    page[4] = log[17]
+    page[5] = log[0]
+    let power_changed = fresh
+    for i in 0u32..4 {
+        if page[6 + i] != log[BATTERY + i] { power_changed = true }
+        page[6 + i] = log[BATTERY + i]
+    }
+    if power_changed { battery_status(mut frame, log[BATTERY..]) }
+    let status = if touch[0] == 0 {
+        0u32
     } else if touch[1] == 1 {
-        status_value(mut frame, 12, b"    starting", QUIET)
-    } else if touch[1] == 0 || touch[1] & 0x80000000 != 0 {
-        status_value(mut frame, 12, b"       ready", FOREGROUND)
-    } else {
-        status_value(mut frame, 12, b"       error", ACCENT)
+        1
+    } else if touch[1] == 0 || touch[1] & CONTACT != 0 {
+        2
+    } else { 3 }
+    if fresh || page[10] != status {
+        match status {
+            0 => status_value(mut frame, 12, b"         off", QUIET),
+            1 => status_value(mut frame, 12, b"    starting", QUIET),
+            2 => status_value(mut frame, 12, b"       ready", FOREGROUND),
+            _ => status_value(mut frame, 12, b"       error", ACCENT),
+        }
     }
-    counter(mut frame, 13, log[4])
-    counter(mut frame, 14, log[3])
+    if fresh || page[11] != log[4] { counter(mut frame, 13, log[4]) }
+    if fresh || page[12] != log[3] { counter(mut frame, 14, log[3]) }
+    page[10] = status
+    page[11] = log[4]
+    page[12] = log[3]
 }
 
 priv fn battery_status(mut frame: [u32], sample: [u32]) {

@@ -72,15 +72,16 @@ if $sp + 32 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(uns
     echo Stack or BSS initialization failed\n
     quit 1
 end
-if *(unsigned int*)($sp + 4) != 0xffffffff || *(unsigned int*)$sp != 0xfff80000
+set $page = *(unsigned int**)($sp + 4)
+if (unsigned int)$page != (unsigned int)&boot_history || *(unsigned int*)($sp + 8) != 16 || *$page != 0 || *(unsigned int*)$sp != 0xfff80000
     echo Invalid initial controls or timer sample\n
     quit 1
 end
-if *(unsigned int*)($sp + 8) != (unsigned int)&touch_state || *(unsigned int*)($sp + 12) != 10
+if *(unsigned int*)($sp + 12) != (unsigned int)&touch_state || *(unsigned int*)($sp + 16) != 10
     echo Missing touch state for screen changes\n
     quit 1
 end
-if *(unsigned int*)($sp + 16) != (unsigned int)&diagnostics || *(unsigned int*)($sp + 20) != (unsigned int)&DIAG_WORDS || *(unsigned int*)($sp + 24) != 0
+if *(unsigned int*)($sp + 20) != (unsigned int)&diagnostics || *(unsigned int*)($sp + 24) != (unsigned int)&DIAG_WORDS || *(unsigned int*)($sp + 28) != 0
     echo Missing diagnostics or nonzero initial uptime\n
     quit 1
 end
@@ -155,7 +156,7 @@ define check_controls
         echo Unexpected button indicators or stack pointer\n
         quit 1
     end
-    if *(unsigned int*)$sp != *(unsigned int*)$timer || *(unsigned int*)($sp + 4) != $arg2
+    if *(unsigned int*)$sp != *(unsigned int*)$timer || **(unsigned int**)($sp + 4) != $arg2 + 1
         echo Wrong sample or previous controls for incremental redraw\n
         quit 1
     end

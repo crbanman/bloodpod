@@ -99,7 +99,7 @@ capture:
     rev r2, r2
     str r1, [r6, #28]
     str r2, [r6, #32]
-    ldr r0, =framebuffer
+    bl submitted_frame
     ldr r1, =frame_pixels
     mov r2, r6
     mov r3, #9

@@ -10,7 +10,9 @@
 .global LIGHT_WORDS
 .equ LIGHT_WORDS, 10
 .equ IDLE_WORDS, 12
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS
+.global DISPLAY_WORDS
+.equ DISPLAY_WORDS, 12
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -44,6 +46,9 @@ backlight_state:
 .global idle_stats
 idle_stats:
     .space IDLE_WORDS * 4
+.global display_state
+display_state:
+    .space DISPLAY_WORDS * 4
 
 .section .text.usb, "ax"
 .global usb_poll
@@ -109,7 +114,7 @@ setup_received:
     ldr r6, =usb_rx
     ldm r6, {r6, r7}
     push {r6-r8, r12}          @ Request, params, timer, padding
-    ldr r0, =framebuffer
+    bl submitted_frame
     ldr r1, =frame_pixels
     ldr r2, =snapshot
     ldr r3, =snapshot_words
@@ -122,6 +127,8 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0x50000
+    beq benchmark
     cmp r0, #0x40000
     beq transfer_control
     ldr r1, =0x10900           @ SET_CONFIGURATION 1
@@ -141,6 +148,22 @@ setup_received:
     ldr r2, =memory_layout
     ldr r3, =memory_words
     bl memory_report
+    b transmit
+benchmark:
+    ldr r0, =snapshot
+    mov r1, #0
+    str r1, [r0, #4]           @ Benchmark invalidates the current screenshot
+    add r0, r0, #8
+    ldr r1, =frame_pixels
+    uxth r2, r7
+    push {r0-r3}
+    bl submitted_frame
+    mov r2, r0
+    ldr r0, =usb_tx
+    mov r1, #16
+    ldr r3, =frame_pixels
+    bl display_bench
+    add sp, sp, #16
     b transmit
 transfer_control:
     ldr r0, =usb_tx

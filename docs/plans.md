@@ -5,7 +5,6 @@ constraints in the architecture notes.
 
 ## Handheld hardware
 
-- **Display.** Support efficient full-frame and partial updates.
 - **Storage.** Identify the storage hardware and layout using read-only probes.
 - **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.
 

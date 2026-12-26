@@ -1,15 +1,18 @@
 test "wrong size leaves the caller's buffer untouched" {
+    let pixels_page = [0u32; 16]
     let pixels: Vec<u32> = [42, 43]
-    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0, 0, 0xffffffff, [], [], 0) == 1)
+    assert(paint(mut pixels.items.slice_mut(0, 2), 0, 0, 0, mut pixels_page[..], [], [], 0) == 1)
     assert(pixels[0] == 42)
     assert(pixels[1] == 43)
 }
 
 test "heartbeat toggles only its inset square for the same timer sample" {
+    let dark_page = [0u32; 16]
     let dark = Vec.filled(320 * 480, 0u32)
+    let light_page = [0u32; 16]
     let light = Vec.filled(320 * 480, 0u32)
-    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff, [], [], 0) == 0)
-    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, 0xffffffff, [], [], 0) == 0)
+    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, mut dark_page[..], [], [], 0) == 2)
+    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, mut light_page[..], [], [], 0) == 2)
     for i in 0..dark.len() {
         let x = i % 320
         let y = i / 320
@@ -18,31 +21,38 @@ test "heartbeat toggles only its inset square for the same timer sample" {
 }
 
 test "timer refresh leaves static screen contents untouched" {
+    let pixels_page = [0u32; 16]
     let pixels = Vec.filled(320 * 480, 0u32)
-    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, 0xffffffff, [], [], 0) == 0)
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, mut pixels_page[..], [], [], 0) == 2)
     pixels[0] = 42
     pixels[24 * 320 + 46] = 43
-    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, 0, [], [], 0) == 0)
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, mut pixels_page[..], [], [], 0) == 0)
     assert(pixels[0] == 42)
     assert(pixels[24 * 320 + 46] == 43)
 }
 
 test "canceling restart restores all idle screens exactly" {
+    let idle_page = [0u32; 16]
     let idle = Vec.filled(320 * 480, 0u32)
+    let live_page = [0u32; 16]
     let live = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
     let log = empty_log()
     for screen in [0u32, CONSOLE, SYSTEM] {
+        live_page[0] = 0
+        idle_page[0] = 0
         let holding = screen | PROMPT | DISMISS | HOME
-        assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, 0xffffffff, touch[..], log[..], 0) == 0)
-        assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, holding, 0xabcdef00, 0xffffffff, touch[..], log[..], 0) == 0)
-        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, holding, touch[..], log[..], 0) == 0)
+        assert(paint(mut idle.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, mut idle_page[..], touch[..], log[..], 0) == 2)
+        assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, holding, 0xabcdef00, mut live_page[..], touch[..], log[..], 0) == 2)
+        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0x12345678, mut live_page[..], touch[..], log[..], 0) == 0)
         assert(live == idle)
     }
 }
 
 test "refreshing System and switching screens leaves no stale digits or labels" {
+    let live_page = [0u32; 16]
     let live = Vec.filled(320 * 480, 0u32)
+    let expected_page = [0u32; 16]
     let expected = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
     let log = empty_log()
@@ -53,7 +63,7 @@ test "refreshing System and switching screens leaves no stale digits or labels" 
     log[BATTERY + 3] = 100
     touch[0] = 18
     touch[1] = 1
-    assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, SYSTEM, 0, 0xffffffff, touch[..], log[..], 0xffffffff) == 0)
+    assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, SYSTEM, 0, mut live_page[..], touch[..], log[..], 0xffffffff) == 2)
     log[0] = 1
     log[3] = 0
     log[4] = 123
@@ -63,9 +73,28 @@ test "refreshing System and switching screens leaves no stale digits or labels" 
     touch[1] = 0
     let previous = SYSTEM
     for screen in [SYSTEM, CONSOLE, SYSTEM, 0u32] {
-        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0, previous, touch[..], log[..], 60) == 0)
-        assert(paint(mut expected.items.slice_mut(0, 320 * 480), 0, screen, 0, 0xffffffff, touch[..], log[..], 60) == 0)
+        assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0, mut live_page[..], touch[..], log[..], 60) == (if previous != screen { 2 } else { 0 }))
+        expected_page[0] = 0
+        assert(paint(mut expected.items.slice_mut(0, 320 * 480), 0, screen, 0, mut expected_page[..], touch[..], log[..], 60) == 2)
         assert(live == expected)
         previous = screen
+    }
+}
+
+test "reusing a page across skipped states matches a fresh layout" {
+    let pixels = Vec.filled(320 * 480, 0u32)
+    let expected = Vec.filled(320 * 480, 0u32)
+    let page = [0u32; 16]
+    let touch = [0u32; 10]
+    let log = empty_log()
+    touch[0] = 18
+    for view in [SYSTEM | PROMPT, CONSOLE | PROMPT, CONSOLE, CONSOLE, SYSTEM, SYSTEM, SYSTEM | PROMPT, SYSTEM] {
+        touch[8] ^= CONTACT | (123 << 16) | 234
+        log[17] += 900
+        log[LIGHT] += 24
+        let blank = [0u32; 16]
+        let _ = paint(mut pixels.items.slice_mut(0, 320 * 480), 0, view, 0, mut page[..], touch[..], log[..], 1)
+        let _ = paint(mut expected.items.slice_mut(0, 320 * 480), 0, view, 0, mut blank[..], touch[..], log[..], 1)
+        assert(pixels == expected)
     }
 }

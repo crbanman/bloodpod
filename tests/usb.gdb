@@ -226,6 +226,8 @@ end
 ack
 check_frame
 
+source ../tests/display.gdb
+
 setup 0x42505340 0x7253 0
 if *(unsigned int*)$wdt != 0
     echo Early restart before USB acknowledgement\n

@@ -74,13 +74,20 @@ priv fn glyph(ch: u8) -> u64 {
     }
 }
 
+@overflow(wrap)
 priv fn letter(mut frame: [u32], left: u64, top: u64, ch: u8, ink: u32, paper: u32) {
     let bits = glyph(ch)
-    for y in 0..8 {
-        for x in 0..5 {
+    let pos = (top * 320 + left).to_u32()
+    for _ in 0u32..8 {
+        for x in 0u32..5 {
             let pixel = if bits & (0x1000000000000000u64 >> x) != 0 { ink } else { paper }
-            rect(mut frame, left + x * 2, top + y * 2, 2, 2, pixel)
+            let i = pos + x * 2
+            frame[i + 321] = pixel
+            frame[i + 320] = pixel
+            frame[i + 1] = pixel
+            frame[i] = pixel
         }
+        pos += 640
         bits = bits << 8
     }
 }
