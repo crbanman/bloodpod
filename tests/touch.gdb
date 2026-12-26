@@ -1,0 +1,83 @@
+# The ordinary image must have the driver disabled. Supply a synthetic length
+# and let a stalled SPI transfer return control to the button loop.
+set $blob = (unsigned int)&touch_image
+if *(unsigned int*)$blob != 0
+    echo Unexpected firmware in the ordinary kernel\n
+    quit 1
+end
+set {unsigned int}$blob = 48612
+set $pc = (unsigned int)&_start
+continue
+check_frame
+set $s = (unsigned int)&touch_state
+set $spi = 0x3e100000
+set $gpio = 0x3cf001e0
+set {unsigned int}0x3c500058 = 0xffffffff
+set {unsigned int}0x3c50006c = 0xffffffff
+check_frame
+if *(unsigned int*)$gpio != 0xd0500 || *(unsigned int*)0x3c500058 != 0xffffffef || *(unsigned int*)0x3c50006c != 0xffefffff
+    echo Incorrect SPI4 gate or input configuration\n
+    quit 1
+end
+check_frame
+if $r9 != 0 || *(unsigned int*)$spi != 0 || *(unsigned int*)$gpio != 0xa070f
+    echo SPI timeout failed to release the bus\n
+    quit 1
+end
+dump binary memory timeout.xrgb $fb $end
+
+# Start at the first length query. One byte per poll exercises FIFO refill.
+set {unsigned int}$s = 18
+set {unsigned int}($s + 12) = 128
+set {unsigned int}($s + 16) = 0x1eb
+set $r9 = 1
+set {unsigned int}0x3cf001a4 = 32
+check_frame
+if *(unsigned int*)$s != 18
+    echo Read a frame while data-ready was high\n
+    quit 1
+end
+set {unsigned int}0x3cf001a4 = 0
+set $index = 0
+hbreak *rx_poll
+set $rx_break = $bpnum
+commands
+    silent
+    set {unsigned int}($spi + 8) = 0x800
+    set {unsigned int}($spi + 32) = *(unsigned int*)($blob + 4 + 4 * $index)
+    set $index = $index + 1
+    continue
+end
+set {unsigned int}($blob + 4) = 0xeb
+set {unsigned int}($blob + 8) = 82
+set {unsigned int}($blob + 60) = 0x3d
+set {unsigned int}($blob + 64) = 1
+continue
+if $index != 16 || *(unsigned int*)($s) != 19 || *(unsigned int*)($spi + 0x30) != 12
+    echo Failed to read synthetic frame length\n
+    quit 1
+end
+set $p = $blob + 68
+set {unsigned int}$p = 0xeb
+set {unsigned int}($p + 4*2) = 82
+set {unsigned int}($p + 4*4) = 0xc3
+set {unsigned int}($p + 4*5) = 0x44
+set {unsigned int}($p + 4*7) = 24
+set {unsigned int}($p + 4*21) = 2
+set {unsigned int}($p + 4*22) = 28
+set {unsigned int}($p + 4*61) = 0xc4
+set {unsigned int}($p + 4*62) = 9
+set {unsigned int}($p + 4*63) = 0xa6
+set {unsigned int}($p + 4*64) = 14
+set {unsigned int}($p + 4*75) = 1
+set {unsigned int}($p + 4*77) = 1
+set {unsigned int}($p + 4*85) = 0xfd
+set {unsigned int}($p + 4*86) = 1
+continue
+disable $rx_break
+check_frame
+if $index != 103 || *(unsigned int*)($s + 4) != 0x80a000ef || $r9 != 1
+    echo Unexpected touch position or bad SPI receive count\n
+    quit 1
+end
+dump binary memory contact.xrgb $fb $end

@@ -208,4 +208,8 @@ reject_display 0x24
 reject_display 0x28
 reject_display 0x2c
 reject_display 0x30
+# Exercise SPI only with synthetic data, never an actual firmware image.
+if !$uboot
+    source ../tests/touch.gdb
+end
 disconnect

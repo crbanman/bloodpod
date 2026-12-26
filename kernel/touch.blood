@@ -1,17 +1,58 @@
-// Zephyr2 returns 16 bytes, packed here as four little-endian ARM words.
-// The final two bytes hold the sum of the first fourteen bytes. Zero means
-// no pending frame. Reject malformed replies before scheduling a data read.
-priv fn touch_frame_length(reply: [u32], max_payload: u32, buffer_bytes: u32) -> u32 {
-    let invalid = 0xffffffffu32
-    if reply.len != 4 || reply[0] & 0xf0 != 0xe0 { return invalid }
+// The frame command alternates its sequence byte on newer controllers.
+priv fn byte_sum(packet: [u32], start: u32, end: u32) -> u32 {
     let sum = 0u32
-    for i in 0u32..14u32 {
-        sum += (reply[i / 4] >> ((i % 4) * 8)) & 0xff
-    }
-    if sum != reply[3] >> 16 { return invalid }
-    let length = (reply[0] >> 8) & 0xffff
-    if length == 0 { return 0 }
-    // A nonempty SPI transfer also needs five framing bytes.
-    if length > max_payload || length + 5 > buffer_bytes { return invalid }
+    for i in start..end { sum += packet[i] }
+    sum & 0xffff
+}
+
+priv fn little16(packet: [u32], i: u32) -> u32 {
+    packet[i] | (packet[i + 1] << 8)
+}
+
+priv fn touch_frame_length(reply: [u32], max_payload: u32, buffer_bytes: u32) -> u32 {
+    if reply.len != 16 || reply[0] & 0xf0 != 0xe0 ||
+        byte_sum(reply, 0, 14) != little16(reply, 14) { return 0xffffffff }
+    let length = little16(reply, 1)
+    if length > max_payload || length + 5 > buffer_bytes { return 0xffffffff }
     length
+}
+
+// Signed sensor coordinates, nominal 5000 x 7500 surface with bottom-left origin.
+// Both axes have the same scale. Clamp negative and overscan samples at the edge.
+priv fn touch_axis(raw: u32, last: u32) -> u32 {
+    if raw >= 0x8000 { return 0 }
+    let scaled = raw * 8 / 125
+    if scaled > last { return last }
+    scaled
+}
+
+// Bit 31 marks a contact so the top left corner is distinct from release (zero).
+// Validate the entire record table before considering any one contact.
+priv fn touch_contact(packet: [u32], command: u32) -> u32 {
+    let invalid = 0xffffffffu32
+    if packet.len < 7 || packet.len > 1024 { return invalid }
+    if packet[0] != 0xea && !(packet[0] == 0xeb && command & 255 == 0xeb) { return invalid }
+    if byte_sum(packet, 0, 5) & 255 != 0 { return invalid }
+    let size = little16(packet, 2)
+    let tail = packet.len - 2
+    if size < 2 || size + 3 > tail || byte_sum(packet, 5, size + 3) != (packet[tail] | (packet[tail + 1] << 8)) {
+        return invalid
+    }
+    if size == 2 { return 0 }
+    if size < 26 || (packet[5] != 0x43 && packet[5] != 0x44) { return invalid }
+    let header = packet[7]
+    let count = packet[21]
+    let stride = packet[22]
+    if header < 18 || (count != 0 && stride < 28) || header + count * stride > size - 2 {
+        return invalid
+    }
+    for i in 0u32..count {
+        let p = 5 + header + i * stride
+        if little16(packet, p + 18) != 0 && little16(packet, p + 20) != 0 {
+            let x = touch_axis(little16(packet, p + 4), 319)
+            let y = 479 - touch_axis(little16(packet, p + 6), 479)
+            return 0x80000000 | (x << 16) | y
+        }
+    }
+    0
 }

@@ -11,6 +11,10 @@ SECTIONS {
     .rodata : { *(.rodata*) } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
     .data : { *(.data*) } > kernel
+    /* The private FIT replaces this final word with a length, then appends
+       calibration words and the firmware stream before the zeroed BSS. */
+    .touch : ALIGN(4) { touch_image = .; LONG(0); } > kernel
+    .touch_data (NOLOAD) : { . += 1024 + 48612; } > kernel
     .bss (NOLOAD) : ALIGN(4) {
         bss_start = .;
         *(.bss .bss.* COMMON)

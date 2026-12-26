@@ -14,7 +14,7 @@ if (( ${#targets[@]} != 1 )) || ! [[ ${targets[0]} =~ $target ]]; then
 fi
 
 status=0
-output=$(dfu-util -d "$device" -p "${BASH_REMATCH[1]}" -a payload -D build/bloodpod.itb -R 2>&1) || status=$?
+output=$(dfu-util -d "$device" -p "${BASH_REMATCH[1]}" -a payload -D "${1:-build/bloodpod.itb}" -R 2>&1) || status=$?
 printf '%s\n' "$output"
 if (( status == 251 )) && [[ $output == *"100%"*"Done!"*"Resetting USB"* ]]; then
     echo "Transfer completed. USB reset returned 251. Check the console before retrying." >&2

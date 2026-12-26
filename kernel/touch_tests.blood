@@ -1,18 +1,173 @@
 test "Zephyr2 length is little-endian and must fit with framing" {
-    // EA 23 01 00 ... 80 01 8F 01. Length 291, byte sum 399.
-    let reply: [u32; 4] = [0x000123ea, 0, 0, 0x018f0180]
+    let reply: [u32; 16] = [0xea, 0x23, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 1, 0x8f, 1]
     assert(touch_frame_length(reply[..], 291, 296) == 291)
     assert(touch_frame_length(reply[..], 290, 296) == 0xffffffff)
     assert(touch_frame_length(reply[..], 291, 295) == 0xffffffff)
 }
 
 test "Zephyr2 distinguishes idle from malformed replies" {
-    let reply: [u32; 4] = [0xeb, 0, 0, 0x00eb0000]
+    let reply: [u32; 16] = [0; 16]
+    reply[0] = 0xeb
+    reply[14] = 0xeb
     assert(touch_frame_length(reply[..], 512, 512) == 0)
-    assert(touch_frame_length(reply[0..3], 512, 512) == 0xffffffff)
-    reply[1] = 1
+    assert(touch_frame_length(reply[0..15], 512, 512) == 0xffffffff)
+    reply[4] = 1
     assert(touch_frame_length(reply[..], 512, 512) == 0xffffffff)
     reply[0] = 0
-    reply[3] = 0x00010000
+    reply[14] = 1
     assert(touch_frame_length(reply[..], 512, 512) == 0xffffffff)
+}
+
+// Two records. The first has no pressure, the second is at the center.
+priv fn sample_contact(mut p: [u32]) {
+    p[0] = 0xeb
+    p[2] = 82
+    p[4] = 0xc3
+    p[5] = 0x44
+    p[7] = 24
+    p[21] = 2
+    p[22] = 28
+    p[61] = 0xc4
+    p[62] = 9
+    p[63] = 0xa6
+    p[64] = 14
+    p[75] = 1
+    p[77] = 1
+    seal_sample(mut p)
+}
+
+priv fn seal_sample(mut p: [u32]) {
+    let sum = byte_sum(p, 5, 85)
+    p[85] = (sum & 255)
+    p[86] = (sum >> 8)
+}
+
+test "touch finds the first pressed finger and distinguishes an edge from release" {
+    let p: [u32; 87] = [0; 87]
+    sample_contact(mut p[..])
+    assert(touch_contact(p[..], 0x1eb) == 0x80a000ef)
+    p[61] = 255
+    p[62] = 255
+    p[64] = 31
+    seal_sample(mut p[..])
+    assert(touch_contact(p[..], 0x1eb) == 0x80000000)
+    p[77] = 0
+    seal_sample(mut p[..])
+    assert(touch_contact(p[..], 0x1eb) == 0)
+}
+
+test "touch rejects corrupt headers, checksums and truncated finger tables" {
+    let p: [u32; 87] = [0; 87]
+    sample_contact(mut p[..])
+    assert(touch_contact(p[0..86], 0x1eb) == 0xffffffff)
+    assert(touch_contact(p[..], 0x1ea) == 0xffffffff)
+    p[4] = 0
+    assert(touch_contact(p[..], 0x1eb) == 0xffffffff)
+    p[4] = 0xc3
+    p[61] = 0
+    assert(touch_contact(p[..], 0x1eb) == 0xffffffff)
+    p[21] = 3
+    seal_sample(mut p[..])
+    assert(touch_contact(p[..], 0x1eb) == 0xffffffff)
+    p[22] = 0
+    seal_sample(mut p[..])
+    assert(touch_contact(p[..], 0x1eb) == 0xffffffff)
+}
+
+test "controller boot checks acknowledgements and negotiates alternating frame queries" {
+    let s: [u32; 10] = [0; 10]
+    let p: [u32; 1024] = [0; 1024]
+    let cal: [u32; 256] = [0; 256]
+    cal[0] = 123
+    for phase in 0u32..14u32 {
+        assert(s[0] == phase)
+        if phase == 6 || phase == 8 {
+            p[0] = 0x4b
+            p[1] = 0xc1
+        }
+        if phase == 10 {
+            p[2] = 0
+            p[3] = 0x28
+            p[4] = 0x5a
+            p[5] = 2
+        }
+        let action = touch_step(mut s[..], mut p[..], cal[..])
+        assert(action != 0xffffffff)
+        if phase == 4 { assert(action == 3) }
+        if phase == 6 { assert(action == 0x60110 && p[13] == 123 && p[269] == 123) }
+    }
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == setup_transfer(16))
+    command_packet(mut p[..], 0x800000e2, 16)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == setup_transfer(16))
+    assert(s[3] == 128 && p[1] == 0xd3)
+    command_packet(mut p[..], 0x0500d3e3, 16)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == setup_transfer(16))
+    let saved = little16(p[..], 14)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == setup_transfer(16))
+    assert(p[2] == 1 && little16(p[..], 14) == saved)
+    clear_packet(mut p[..], 16)
+    p[7] = 0x24
+    p[14] = 0x24
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0010)
+    assert(p[0] == 0xeb && p[1] == 1 && p[14] == 0xec)
+    command_packet(mut p[..], 0x52eb, 16)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0057)
+    assert(p[2] == 1 && p[85] == 0xed)
+    clear_packet(mut p[..], 87)
+    sample_contact(mut p[..])
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0)
+    assert(s[1] == 0x80a000ef && s[4] == 0x2eb)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0010)
+    command_packet(mut p[..], 0xeb, 16)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0)
+    // An empty queue carries no evidence of a release.
+    assert(s[1] == 0x80a000ef && s[4] == 0x1eb)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0010)
+    command_packet(mut p[..], 0x52eb, 16)
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0xc0057)
+    clear_packet(mut p[..], 87)
+    sample_contact(mut p[..])
+    p[77] = 0
+    seal_sample(mut p[..])
+    assert(touch_step(mut s[..], mut p[..], cal[..]) == 0)
+    assert(s[1] == 0)
+}
+
+test "a failed firmware acknowledgement stops before calibration" {
+    let s: [u32; 10] = [0; 10]
+    let p: [u32; 16] = [0; 16]
+    s[0] = 6
+    assert(touch_step(mut s[..], mut p[..], []) == 0xffffffff)
+    assert(s[1] & 0x40000000 != 0)
+}
+
+test "bad length 00 11 backs off and recovers on a fresh interrupt" {
+    let s: [u32; 10] = [18, 0x80a000ef, 0, 128, 0x2eb, 0, 0, 0, 0, 0]
+    let p: [u32; 1024] = [0; 1024]
+    for i in 0..6 {
+        assert(touch_step(mut s[..], mut p[..], []) == 0xc0010)
+        if i != 0 { assert(touch_step(mut s[..], mut p[..], []) == 0xc0010) }
+        p[0] = 0
+        p[1] = 0x11
+        assert(touch_step(mut s[..], mut p[..], []) == 0)
+        assert(s[2] >= 2000 && s[4] == 0x2eb)
+        if i == 0 { assert(s[1] == 0x80a000ef) }
+    }
+    assert(s[1] == 0x80a000ef && s[7] == 0x40140011)
+    assert(touch_step(mut s[..], mut p[..], []) == 0xc0010)
+    assert(touch_step(mut s[..], mut p[..], []) == 0xc0010)
+    command_packet(mut p[..], 0xeb, 16)
+    assert(touch_step(mut s[..], mut p[..], []) == 0)
+    assert(s[1] == 0x80a000ef && s[4] == 0x1eb && s[6] == 0)
+    assert(touch_value(mut s[..], home(), 123) == 0x40140011)
+    assert(touch_value(mut s[..], 0, 124) == 0x80a000ef)
+}
+
+test "short pressure drops preserve the displayed contact across timer wrap" {
+    let s: [u32; 10] = [0; 10]
+    s[1] = 0x80a000ef
+    s[8] = touch_value(mut s[..], 0, 0xfffffff0)
+    s[1] = 0
+    assert(touch_value(mut s[..], 0, 59983) == 0x80a000ef)
+    assert(touch_value(mut s[..], 0, 59984) == 0)
 }

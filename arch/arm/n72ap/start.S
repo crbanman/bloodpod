@@ -50,6 +50,11 @@ check_sctlr:
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
     mov r8, r5
+    ldr r9, =touch_image
+    ldr r9, [r9]         @ Zero in the public FIT
+    ldr r0, =48612
+    cmp r9, r0
+    movne r9, #0
     mov r6, #0
     mov r7, #0
     mvn r10, #0          @ No previous frame
@@ -65,6 +70,8 @@ draw:
     bne finish
     mcr p15, 0, r0, c7, c10, 4
 poll_timer:
+    cmp r9, #0
+    blne touch_poll
     ldr r8, [r4]
     ldr r0, =controls
     ldr r3, =0x3cf00000
@@ -101,6 +108,8 @@ bad_display:
     mov r0, #3
     b finish
 
+.global __blood_trap_integer_overflow
+__blood_trap_integer_overflow:
 .global __blood_trap_bounds_check
 .type __blood_trap_bounds_check, %function
 __blood_trap_bounds_check:

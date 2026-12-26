@@ -28,7 +28,14 @@ test:
 
 # The only target that sends an image to physical hardware.
 deploy: verify
+ifdef TOUCH_DIR
+	umask 077; work=$$(mktemp -d /tmp/bloodpod-touch.XXXXXXXX); \
+	trap 'rm -rf "$$work"' EXIT; \
+	python3 tools/touch_fit.py "$(TOUCH_DIR)" "$$work"; \
+	bash tools/deploy.sh "$$work/bloodpod.itb"
+else
 	bash tools/deploy.sh
+endif
 
 toolchain-test: $(ARM_BLOOD)
 	cd build/arm/src && blood test compiler/codegen/target_spec_tests.blood compiler/codegen/target_profile_tests.blood compiler/drive_core/target_tests.blood
@@ -43,11 +50,12 @@ kernel: $(ARM_BLOOD)
 	grep -Fxq 'target: armv6kz-unknown-none-eabi' build/ir/MANIFEST.txt
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
+	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
 	ld.lld -m armelf --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
 
 ifneq ($(wildcard .local/fit-tools/usr/bin/mkimage),)
-fit: private export PATH := $(CURDIR)/.local/fit-tools/usr/bin:$(PATH)
-fit: private export LD_LIBRARY_PATH := $(CURDIR)/.local/fit-tools/usr/lib/x86_64-linux-gnu
+deploy fit: private export PATH := $(CURDIR)/.local/fit-tools/usr/bin:$(PATH)
+deploy fit: private export LD_LIBRARY_PATH := $(CURDIR)/.local/fit-tools/usr/lib/x86_64-linux-gnu
 endif
 fit: kernel
 	objcopy -I elf32-little -O binary build/bloodpod.elf build/bloodpod.bin
@@ -93,6 +101,7 @@ endef
 
 smoke: fit
 	$(call check_frames,build,$(RAW_BOOT),build/bloodpod.elf,-ex 'set $$uboot = 0')
+	cd build && sha256sum -c ../tests/touch.sha256
 
 HANDOFF = -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw)
 

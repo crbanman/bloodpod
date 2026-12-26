@@ -37,3 +37,7 @@ expect_failure() {
 STATUS=1 expect_failure
 OUTPUT='Download 64%' expect_failure
 OUTPUT='Download 100% Done!' expect_failure
+
+# The private path must reach the same checked target, even with spaces.
+STATUS=0 OUTPUT='' bash tools/deploy.sh "$tmp/private touch.itb" > /dev/null
+test "$(tail -1 "$CALLS")" = "-d 05ac:ff00 -p 1-3 -a payload -D $tmp/private touch.itb -R"

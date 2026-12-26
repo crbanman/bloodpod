@@ -3,5 +3,5 @@ Package {
     toolchain: "0.0.22"
     src: "kernel"
     caps: []
-    ffi: Ffi { symbols: ["paint", "marker_phase", "poll_controls"] }
+    ffi: Ffi { symbols: ["paint", "marker_phase", "poll_controls", "touch_step", "paint_touch"] }
 }

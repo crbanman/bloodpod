@@ -1,0 +1,207 @@
+// A transfer overwrites the outgoing bytes with the reply. The high half of
+// the request is the 24 MHz clock divisor, the low half is the byte count.
+priv fn setup_transfer(n: u32) -> u32 { (290 << 16) | n }
+
+priv fn clear_packet(mut p: [u32], n: u32) {
+    for i in 0u32..n { p[i] = 0 }
+}
+
+priv fn command_packet(mut p: [u32], command: u32, n: u32) {
+    clear_packet(mut p, n)
+    p[0] = command & 255
+    p[1] = (command >> 8) & 255
+    p[2] = (command >> 16) & 255
+    p[3] = command >> 24
+    let sum = byte_sum(p, 0, 4)
+    p[n - 2] = sum & 255
+    p[n - 1] = sum >> 8
+}
+
+priv fn ack_packet(mut p: [u32], n: u32) -> u32 {
+    for i in 0u32..n { p[i] = if i & 1 == 0 { 0x18 } else { 0xe1 } }
+    p[0] = 0x1a
+    p[1] = 0xa1
+    setup_transfer(n)
+}
+
+// Boot protocol uses big-endian halfwords, low halfword first.
+priv fn calibration_packet(mut p: [u32], cal: [u32]) {
+    let head: [u32; 12] = [0x18, 0xe1, 0x30, 0x01, 0x00, 0x40, 0x02, 0x00, 0x00, 0x40, 0x00, 0x82]
+    for i in 0..12 { p[i] = head[i] }
+    for i in 0..256 { p[12 + i] = cal[i ^ 1] }
+    let sum = byte_sum(cal, 0, 256)
+    p[268] = sum >> 8
+    p[269] = sum & 255
+    p[270] = 0
+    p[271] = 0
+}
+
+priv fn valid_report(p: [u32], kind: u32) -> bool {
+    p[0] == kind && little16(p, 14) == byte_sum(p, 0, 14)
+}
+
+// Leave a stage and the first two reply bytes visible on failure.
+priv fn error_word(stage: u32, p: [u32]) -> u32 {
+    0x40000000 | (stage << 16) | (p[0] << 8) | p[1]
+}
+
+priv fn touch_error(mut s: [u32], p: [u32]) -> u32 {
+    s[1] = error_word(s[0], p)
+    0xffffffff
+}
+
+// State words: next phase, display value, post-transfer delay in us, packet
+// limit, sequence command, pending payload length, consecutive failures,
+// last bad reply, displayed value and last time a contact was visible.
+@export("touch_step")
+pub fn touch_step(mut s: [u32], mut p: [u32], cal: [u32]) -> u32 {
+    let phase = s[0]
+    s[2] = 0
+    s[0] = phase + 1
+    match phase {
+        0 => {
+            s[1] = 1
+            s[2] = 200000
+            return 1 // assert reset
+        }
+        1 => { return ack_packet(mut p, 16) } // prime mode 3
+        2 => {
+            s[2] = 15000
+            return 2 // release reset
+        }
+        3 => { return ack_packet(mut p, 16) } // consume the boot banner
+        4 => {
+            s[2] = 300
+            return 3 // stream the private firmware
+        }
+        5 => { return ack_packet(mut p, 2) }
+        6 => {
+            if little16(p, 0) != 0xc14b { return touch_error(mut s, p) }
+            calibration_packet(mut p, cal)
+            s[2] = 300
+            return (6 << 16) | 272
+        }
+        7 => { return ack_packet(mut p, 2) }
+        8 => {
+            if little16(p, 0) != 0xc14b { return touch_error(mut s, p) }
+            // Read the controller revision at 0x10008ffc.
+            let query: [u32; 8] = [0x1c, 0x73, 0x8f, 0xfc, 0x10, 0x00, 0x01, 0x9b]
+            for i in 0..8 { p[i] = query[i] }
+            return setup_transfer(8)
+        }
+        9 => { return ack_packet(mut p, 8) }
+        10 => {
+            // Only these two revisions can skip the board-specific register patch.
+            if little16(p, 4) != 0x025a || p[2] != 0 || (p[3] != 0x28 && p[3] != 0x2a) {
+                return touch_error(mut s, p[2..6])
+            }
+            p[0] = 0x1f
+            p[1] = 1
+            s[2] = 65000
+            return setup_transfer(2)
+        }
+        11 => { return ack_packet(mut p, 8) }
+        12 => {
+            let execute: [u32; 12] = [0x1d, 0x53, 0x18, 0x00, 0x10, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x29]
+            for i in 0..12 { p[i] = execute[i] }
+            s[2] = 1000
+            return setup_transfer(12)
+        }
+        13 => {
+            command_packet(mut p, 0xe2, 16)
+            return setup_transfer(16)
+        }
+        14 => {
+            // Replies are pipelined. Discard the first and bound startup retries.
+            if s[6] == 0 || !valid_report(p, 0xe2) || little16(p, 3) == 0 {
+                if s[6] >= 10 { return touch_error(mut s, p) }
+                s[6] += 1
+                s[0] = 14
+                s[2] = 5000
+                command_packet(mut p, 0xe2, 16)
+                return setup_transfer(16)
+            }
+            s[3] = little16(p, 3)
+            s[6] = 0
+            command_packet(mut p, 0xd3e3, 16)
+            return setup_transfer(16)
+        }
+        15 => {
+            if !valid_report(p, 0xe3) || p[2] != 0 {
+                if s[6] >= 3 { return touch_error(mut s, p) }
+                s[6] += 1
+                s[0] = 15
+                command_packet(mut p, 0xd3e3, 16)
+                return setup_transfer(16)
+            }
+            let size = little16(p, 3)
+            if size < 5 || size >= 12 { return touch_error(mut s, p) }
+            s[5] = size
+            command_packet(mut p, (size << 24) | 0xd3e6, 16)
+            s[2] = 25
+            return setup_transfer(16)
+        }
+        16 => {
+            command_packet(mut p, (s[5] << 24) | 0xd3e6, 16)
+            p[2] = 1 // keep the first command's checksum
+            return setup_transfer(16)
+        }
+        17 => {
+            if little16(p, 14) != byte_sum(p, 0, 14) { return touch_error(mut s, p) }
+            s[4] = if p[6] != 0 || p[7] > 0x23 { 0x1eb } else { 0x1ea }
+            s[6] = 0
+        }
+        18 => {
+            // A failed alternating request leaves a stale reply in the pipeline.
+            if s[6] != 0 && s[4] & 255 == 0xeb {
+                command_packet(mut p, s[4], 16)
+                s[0] = 21
+                return (12 << 16) | 16
+            }
+        }
+        21 => {} // discard the stale reply and query with the same sequence
+        19 => {
+            let size = touch_frame_length(p[0..16], s[3], 1024)
+            if size == 0xffffffff { return retry_touch(mut s, p) }
+            if size == 0 {
+                // No frame queued. Only a finger report can end a contact.
+                let retained = if s[1] & 0x80000000 != 0 { s[1] } else { 0 }
+                return touch_done(mut s, retained)
+            }
+            s[5] = size
+            command_packet(mut p, s[4] | 0x10000, size + 5)
+            return (12 << 16) | (size + 5)
+        }
+        20 => {
+            let result = touch_contact(p[0..(s[5] + 5)], s[4])
+            if result == 0xffffffff { return retry_touch(mut s, p) }
+            return touch_done(mut s, result)
+        }
+        _ => { return touch_error(mut s, p) }
+    }
+    s[0] = 19
+    command_packet(mut p, s[4], 16)
+    (12 << 16) | 16
+}
+
+priv fn retry_touch(mut s: [u32], p: [u32]) -> u32 {
+    // Wait before resynchronizing and recheck data-ready. The panel can stop
+    // requesting data mid-retry, especially when a finger lifts.
+    s[7] = error_word(s[0], p)
+    // Preserve brief failures for inspection. Surface a sustained fault live
+    // after at least 250 ms of backoff, without stopping the recovery loop.
+    if s[6] < 101 { s[6] += 1 }
+    if s[6] == 101 { s[1] = s[7] }
+    s[0] = 18
+    s[2] = 2500
+    0
+}
+
+priv fn touch_done(mut s: [u32], result: u32) -> u32 {
+    s[0] = 18
+    s[1] = result
+    s[2] = 300 // let the active-low interrupt settle after chip deselect
+    s[6] = 0
+    if s[4] & 255 == 0xeb { s[4] ^= 0x300 }
+    0 // wait for data-ready
+}

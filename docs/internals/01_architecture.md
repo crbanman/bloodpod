@@ -58,11 +58,29 @@ This requires a running kernel and leaves the boot selection unchanged.
 ## Touch input
 
 The [N72 board description](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L911-L943)
-places Zephyr2 on SPI4. The [length decoder](../../kernel/touch.blood) expects
-a [16-byte reply](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/input/touchscreen/zephyr2.c#L470-L497)
-packed into four little-endian words. It distinguishes idle from invalid input
-and reserves room for five framing bytes before accepting a nonempty payload.
-Only host tests call it. Startup leaves the controller untouched.
+places Zephyr2 on SPI4. Ordinary images leave it alone. The last word of the
+raw kernel is zero. For a private RAM boot, [the packager](../../tools/touch_fit.py)
+replaces that word with the firmware size and appends 256 calibration words and
+the firmware stream in a linker-reserved range below BSS. The FIT covers the
+combined bytes with its kernel hash.
+
+[Board code](../../arch/arm/n72ap/spi4.S) relies on U-Boot for the touch power
+rail. It ungates SPI4, controls reset and chip select on pins 86 and 87 and polls
+active-low pin 109 after the first frame. The [mode 3 FIFO](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/spi/spi-s5l8720.c#L207-L280)
+holds 16 bytes. Each received byte replaces its transmitted word in a 1024-word
+scratch buffer. Only the larger firmware transfer uses packed bytes and discards
+the reply. A timeout deasserts chip select and disables touch polling.
+
+[Blood](../../kernel/zephyr.blood) sequences the [controller protocol](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/input/touchscreen/zephyr2.c)
+one transaction per poll. It checks the boot acknowledgements and interface
+limit, then validates length, framing, checksums and finger bounds. The first
+finger with pressure on both axes maps to portrait pixels using the nominal
+5000 × 7500 surface. The console replaces only the display geometry row.
+A zero length means the queue is empty. A report without pressed fingers
+clears the coordinates after a 60 ms release delay. After a malformed reply the
+driver waits 2.5 ms and checks data-ready again. For alternating reads it
+discards a stale reply and repeats the same sequence until a valid frame
+or idle response arrives.
 
 ## What the boot tests cover
 
@@ -71,7 +89,9 @@ Only host tests call it. Startup leaves the controller untouched.
 at 0x0b000000. [GDB](../../tests/n72.gdb) supplies synthetic timer, GPIO and
 panel responses in flat RAM. U-Boot programs the display window, processes the
 FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb).
-The tests observe the watchdog write in RAM. QEMU cannot confirm panel scanout,
+The tests observe the watchdog write in RAM. The direct boot also injects
+a stalled SPI transfer and a synthetic touch through the FIFO registers.
+It checks the resulting error and contact frames. QEMU cannot confirm panel scanout,
 button timing or a physical reset.
 
 The standard build boots a valid staged FIT immediately. Otherwise it offers

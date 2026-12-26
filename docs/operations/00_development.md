@@ -75,6 +75,24 @@ The [deployment script](../../tools/deploy.sh) warns on 251 only if it sees
 `100%`, `Done!` and `Resetting USB` in order. Other errors stop deployment.
 Confirm the console appears on the device before assuming a boot succeeded.
 
+### Touchscreen RAM test
+
+For the test iPod, keep its [Z2F53,1 firmware and calibration](https://github.com/n72-linux/n72-linux/blob/main/docs/hardware/display-and-touch.md#multitouch-zephyr2)
+together outside the repository as `z2-n72.bin` and `z2-n72-cal.bin`. Use the
+calibration from that same unit. With Python 3.9+ and U-Boot waiting, run
+`make deploy TOUCH_DIR=../bloodpod-device-backup/touch`. This resets the touch
+controller and loads its volatile memory. The private FIT is built under
+`/tmp` and removed after the transfer. Plain `make deploy` omits both files.
+
+The display row changes to `touch`. Look for `ready`, then move one finger
+across the panel. X should increase to the right and Y toward the bottom.
+Lift to return to `ready`. Hold Home to inspect the last bad touch reply
+even after recovery. Release Home to resume the live readout.
+A prefix of `41` indicates an SPI timeout and `40` a protocol failure.
+For `4014` the length reply was rejected. The last four digits show the first
+two response bytes. The driver retries and keeps the last error until reboot
+or another bad reply.
+
 ## Expected display
 
 The square beside BLOODPOD toggles every 0.52 seconds. TIMER F shows the raw
