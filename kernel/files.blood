@@ -1,0 +1,140 @@
+// Private browser state follows audio in diagnostics. The USB partition
+// scanner has its own cursor. Only the synchronous read buffers are shared.
+priv const FILE_LOG: u32 = AUDIO + 18
+priv const DEPTH: u32 = 14
+priv const BOOK: u32 = 15
+priv const PATH: u32 = LIST + PAGE_ROWS * ROW_WORDS
+priv const LEVEL: u32 = ROW_WORDS + 1 // folder, title and first bookmark
+priv const MARKS: u32 = PATH + 16 * LEVEL
+priv const MAX_MARKS: u32 = 512
+priv const REVISION: u32 = MARKS + 2*MAX_MARKS
+priv const FILE_UP: u32 = 7
+priv const FILE_PREV: u32 = 8
+priv const FILE_NEXT: u32 = 9
+
+priv fn file_reset(mut f: [u32]) {
+    f[REVISION] = (f[REVISION] + 1) & 0xffff
+    f[ROWS] = 0
+    f[NEXT_NODE] = 0
+    f[RECORD] = 0
+    f[LEAVES] = 0
+}
+
+// A bookmark holds the first leaf and record of a page. Zero means
+// search from the tree root. Retain each parent's page on descent.
+priv fn file_action(mut f: [u32], mut s: [u32], button: u32) -> u32 {
+    if button == 0 {
+        f[FS_STAGE] = MAPPING
+        f[FS_ERROR] = 0
+        f[DEPTH] = 0
+        f[BOOK] = 0
+        f[FOLDER] = 2
+        f[PATH] = 2
+        f[PATH + ROW_WORDS] = 0
+        f[MARKS] = 0
+        file_reset(mut f)
+        if !map_request(mut s, 0) { return 23 }
+        return 0
+    }
+    if f[FS_STAGE] != 0 || f[FS_ERROR] != 0 { return 0 }
+    let level = PATH + f[DEPTH]*LEVEL
+    let mark = f[BOOK]
+    if button == FILE_UP {
+        if f[DEPTH] == 0 { return 0 }
+        mark = f[level + ROW_WORDS] - 1
+        f[DEPTH] -= 1
+    } else if button == FILE_PREV {
+        if mark == f[level + ROW_WORDS] { return 0 }
+        mark -= 1
+    } else {
+        if button == FILE_NEXT {
+            if f[NEXT_NODE] == 0 { return 0 }
+        } else if button > f[ROWS] || f[LIST + (button - 1)*ROW_WORDS] == 0 { return 0 }
+        if mark + 1 == MAX_MARKS || (button != FILE_NEXT && f[DEPTH] == 15) { return 46 }
+        mark += 1
+        if button == FILE_NEXT {
+            f[MARKS + 2*mark] = f[NEXT_NODE]
+            f[MARKS + 2*mark + 1] = f[NEXT_RECORD]
+        } else {
+            let row = LIST + (button - 1)*ROW_WORDS
+            f[DEPTH] += 1
+            for i in 0u32..ROW_WORDS { f[level + LEVEL + i] = f[row + i] }
+            f[level + LEVEL + ROW_WORDS] = mark
+            f[MARKS + 2*mark] = 0
+        }
+    }
+    file_reset(mut f)
+    f[BOOK] = mark
+    f[FOLDER] = f[PATH + f[DEPTH]*LEVEL]
+    f[FS_STAGE] = SEARCH
+    let node = f[MARKS + 2*mark]
+    if node == 0 {
+        f[NODE] = f[TREE_ROOT]
+        f[HEIGHT] = f[TREE_DEPTH]
+    } else {
+        f[NODE] = node
+        f[HEIGHT] = 1
+        f[RECORD] = f[MARKS + 2*mark + 1]
+    }
+    logical_page(mut s, s[PARTS] + f[CATALOG] + f[NODE])
+}
+
+priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32]) -> u32 {
+    if f[FS_STAGE] == MAPPING || s[PHASE] != LOGICAL {
+        let result = map_step(mut s, tx, work)
+        if result != 0 || s[PHASE] != 0 { return result }
+        f[FS_STAGE] = VOLUME
+        return logical_page(mut s, s[PARTS])
+    }
+    if tx[0] != 0 { return tx[0] }
+    if !logical_match(s, work) { return 31 }
+    let data = work[16..NAND_STRIDE]
+    let result = match f[FS_STAGE] {
+        VOLUME => volume_header(mut f, data, s[PARTS+1]),
+        TREE => tree_header(mut f, data),
+        _ => catalog_node(mut f, data),
+    }
+    if result != 0 || f[FS_STAGE] == 0 { return result }
+    logical_page(mut s, s[PARTS] + f[CATALOG] + f[NODE])
+}
+
+// At most one verified NAND pair per foreground turn. Home immediately
+// stops work and the next visit starts with a fresh partition scan.
+@export("files_poll")
+pub fn files_poll(
+    mut state: [u32], log: [u32], mut work: [u32], seq: [u32],
+    base: u32, code: u32, mut s: [u32], mut tx: [u32], mut f: [u32],
+) -> u32 {
+    let view = state[5]
+    if view & FILES == 0 {
+        if view & HAS_FILES == 0 && read_program(seq) {
+            state[5] |= HAS_FILES
+            return 1
+        }
+        return 0
+    }
+    let busy = log[AUDIO] != 0 || log[USER_REPORT] == RUNNING
+    let result = 0u32
+    if view & FILE_ACT != 0 {
+        state[5] &= 0xffffffff ^ (FILE_ACT | FILE_KEY)
+        result = file_action(mut f, mut s, (view & FILE_KEY) >> 24)
+    }
+    if result == 0 {
+        if f[FS_STAGE] == 0 { return 0 }
+        state[5] &= 0xffffffff ^ FILE_KEY
+        if busy || view & PROMPT != 0 { return 0 }
+        if log[AUDIO + 1] == DMA_STUCK { result = 47 }
+        else if !read_program(seq) { result = 14 }
+        else {
+            provide { Board } { flash_access(mut tx, mut work, base, code, true, s[PHYSICAL]) }
+            result = file_step(mut f, mut s, tx, work)
+        }
+    }
+    if result != 0 {
+        f[FS_ERROR] = result
+        f[FS_STAGE] = 0
+    }
+    if f[FS_STAGE] != 0 { return 0 }
+    f[REVISION] = (f[REVISION] + 1) & 0xffff
+    1
+}

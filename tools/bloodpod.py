@@ -673,7 +673,7 @@ def input_state(fd):
         if exc.errno == errno.EPIPE:
             sys.exit("The running kernel does not support USB input.")
         raise
-    screen = {0: "Home", 0x100: "Console", 0x200: "System"}.get(view & ~0x400)
+    screen = {0: "Home", 0x100: "Console", 0x200: "System", 0x400000: "Files"}.get(view & ~0x400)
     if not screen or result > 2:
         sys.exit("Invalid BloodPod input state")
     return held, result, screen + (" (restart prompt)" if view & 0x400 else "")

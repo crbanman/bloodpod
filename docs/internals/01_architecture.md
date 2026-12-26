@@ -413,6 +413,25 @@ and the full entry array from LBA 2. Require both CRCs, usable bounds
 and ordered, non-overlapping System and Data partitions. A logical block
 is one 4 KiB page. USB reports only the translation summary and extents.
 
+### System directory listings
+
+[Files](../../kernel/files.blood) has its own partition cursor and advances
+one verified page pair per foreground turn. USB uses the same DMA buffers
+synchronously with a separate cursor. Leaving Files stops the scan. Opening
+it again checks the partition map from scratch.
+
+The [catalog reader](../../kernel/hfs.blood) follows
+[Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
+It requires a clean HFS+ or HFSX System volume, 4 KiB allocation blocks,
+4 KiB B-tree nodes and a catalog contained in one extent. The volume must
+match its GPT bounds. No journal replay, file data reads or link traversal.
+
+Seek the folder ID and empty name, then follow leaf links while the parent
+ID matches. A page holds six visible names. Its next bookmark points to the
+first unshown record. The path holds 16 levels including the root and shares
+512 bookmarks. Limit each page to eight leaf transitions to bound damaged
+chains. Navigation uses catalog IDs even when display names are shortened.
+
 ## USB diagnostics
 
 After touch startup, [Blood](../../kernel/usb_init.blood) brings up

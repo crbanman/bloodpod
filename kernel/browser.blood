@@ -1,0 +1,72 @@
+priv const ROW_Y: u64 = 120
+priv const ROW_PITCH: u64 = 46
+priv fn file_target(position: u32, pad: u64) -> u32 {
+    for i in 0u32..PAGE_ROWS {
+        if inside(position, 16, ROW_Y + i.to_u64()*ROW_PITCH, 288, ROW_PITCH - 8, pad) { return 1+i }
+    }
+    for i in 0u32..3 {
+        if inside(position, 16 + i.to_u64()*99, CHOICE_Y, 90, BUTTON_HEIGHT, pad) { return FILE_UP+i }
+    }
+    0
+}
+
+priv fn file_label(mut frame: [u32], f: [u32], row: u32, y: u64, ink: u32, paper: u32) {
+    for j in 0u32..20 {
+        let ch = f[row + j + 1]
+        if ch == 0 { break }
+        letter(mut frame, 54 + j.to_u64()*12, y, ch.to_u8(), ink, paper)
+    }
+}
+
+priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
+    rect(mut frame, 16, 66, 288, 414, BACKGROUND)
+    let level = PATH + f[DEPTH]*LEVEL
+    if f[DEPTH] == 0 {
+        stamp(mut frame, 3, b"FILES                   ", 5)
+        line(mut frame, 3, b"          System volume ", FOREGROUND)
+    } else {
+        letter(mut frame, 26, 82, '/', ACCENT, BACKGROUND)
+        file_label(mut frame, f, level, 82, FOREGROUND, BACKGROUND)
+    }
+    if f[FS_ERROR] != 0 {
+        line(mut frame, 6, b"read error              ", QUIET)
+        hex_word(mut frame, 6, f[FS_ERROR], ACCENT)
+        line(mut frame, 8, b"reopen Files to retry   ", FOREGROUND)
+        return
+    }
+    if f[FS_STAGE] != 0 {
+        line(mut frame, 6, b"reading catalog...      ", QUIET)
+        return
+    }
+    if f[ROWS] == 0 { line(mut frame, 6, b"empty folder            ", QUIET) }
+    for i in 0u32..f[ROWS] {
+        let top = ROW_Y + i.to_u64()*ROW_PITCH
+        let row = LIST + i*ROW_WORDS
+        let folder = f[row] != 0
+        let active = folder && pressed == i+1
+        let paper = if active { ACCENT } else if folder { SURFACE } else { BACKGROUND }
+        let ink = if active { BACKGROUND } else if folder { FOREGROUND } else { QUIET }
+        rect(mut frame, 16, top, 288, ROW_PITCH-8, paper)
+        if folder {
+            let fill = if active { BACKGROUND } else { ACCENT }
+            rect(mut frame, 26, top+12, 8, 3, fill)
+            rect(mut frame, 26, top+15, 18, 13, fill)
+        } else {
+            rect(mut frame, 28, top+12, 14, 16, QUIET)
+            rect(mut frame, 30, top+14, 10, 12, paper)
+            rect(mut frame, 32, top+18, 6, 2, QUIET)
+        }
+        file_label(mut frame, f, row, top+12, ink, paper)
+    }
+    rect(mut frame, 16, 402, 288, 1, RULE)
+    for i in 0u32..3 {
+        let left = 16 + i.to_u64()*99
+        let enabled = if i == 0 { f[DEPTH] != 0 } else if i == 1 { f[BOOK] > f[level + ROW_WORDS] } else { f[NEXT_NODE] != 0 }
+        let active = enabled && pressed == FILE_UP+i
+        let paper = if active { ACCENT } else { SURFACE }
+        let ink = if active { BACKGROUND } else if enabled { FOREGROUND } else { RULE }
+        let label = if i == 0 { b" UP " } else if i == 1 { b"PREV" } else { b"NEXT" }
+        rect(mut frame, left, CHOICE_Y, 90, BUTTON_HEIGHT, paper)
+        for j in 0..4 { letter(mut frame, left + 22 + j*12, CHOICE_Y+17, label[j], ink, paper) }
+    }
+}

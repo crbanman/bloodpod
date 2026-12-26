@@ -128,6 +128,14 @@ On the test iPod, expect 713,031,680 bytes for System and 7,334,961,152
 for Data. An interrupted scan can be started again. A dirty YAFTL record
 or invalid checksum stops the scan without attempting a repair.
 
+The same image adds **Files** to Home. Open **Applications**, tap **Next**
+then **Prev**, and tap **Up** to return to the same page of System.
+Red folders open. Gray file entries are labels only. The
+[directory browser](../internals/01_architecture.md#system-directory-listings)
+omits dot names and NUL-prefixed metadata. It shows up to 20 characters
+and substitutes a question mark for unsupported glyphs. Home cancels a
+scan. After a read error, reopen Files to start over.
+
 For a visible recovery check, open System or Console before running
 `user-test`. Look for `User read blocked` with nonzero preemptions and
 iterations. The deliberate read of a kernel word should report exception 7.

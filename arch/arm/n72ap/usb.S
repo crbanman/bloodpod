@@ -14,7 +14,8 @@
 .equ DISPLAY_WORDS, 12
 .global AUDIO_WORDS
 .equ AUDIO_WORDS, 18
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS
+.equ FILE_WORDS, 1520          @ Listing, 16 path levels and 512 bookmarks
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -31,6 +32,10 @@ nand_buffers:
 map_state:
     .space (64 + 2 * 384) * 4  @ Cursor, GPT summary and two VSVFL pools
 .equ MAP_WORDS, (. - map_state) / 4
+file_map:
+    .space MAP_WORDS * 4
+file_result:
+    .space 64
 usb_state:
     .space 4             @ 0 cold, 1 listening, 2 restart status IN, -1 unavailable
 .global diagnostics
@@ -61,8 +66,38 @@ display_state:
 .global audio_state
 audio_state:
     .space AUDIO_WORDS * 4
+file_state:
+    .space FILE_WORDS * 4
 
 .section .text.usb, "ax"
+.global files_turn
+.type files_turn, %function
+files_turn:
+    push {r4, lr}
+    ldr r2, =file_state
+    ldr r3, =FILE_WORDS
+    push {r2, r3}
+    ldr r2, =file_result
+    mov r3, #16
+    push {r2, r3}
+    ldr r2, =file_map
+    ldr r3, =MAP_WORDS
+    push {r2, r3}
+    ldr r2, =nand_buffers
+    ldr r3, =nand_read_seq
+    push {r2, r3}              @ Physical addresses
+    ldr r4, =nand_read_words
+    push {r3, r4}
+    ldr r3, =NAND_WORDS
+    push {r2, r3}
+    ldr r2, =diagnostics
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    ldr r3, =(DIAG_WORDS - FILE_WORDS)
+    bl files_poll
+    add sp, sp, #48
+    pop {r4, pc}
+
 .global usb_poll
 .type usb_poll, %function
 @ Polled DWC2 device. EP0 and EP2 OUT use fixed uncached DMA buffers.

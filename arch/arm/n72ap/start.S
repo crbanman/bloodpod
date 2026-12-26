@@ -112,8 +112,9 @@ write_control:
     ldr r0, =48612
     cmp r9, r0
     movne r9, #0
-    mov r6, #0
-    mov r7, #0
+    bl files_turn              @ Discover the optional read program before Home
+    ldr r0, =console_state
+    ldm r0, {r6, r7}
     mov r0, #1                 @ First draw uses the loader page
 draw:
     cmp r0, #2
@@ -207,6 +208,8 @@ poll_power:
     mov r5, r0
     tst r5, #2
     bne restart
+    bl files_turn
+    orr r5, r5, r0
 redraw:
     ldr r0, =console_state
     ldm r0, {r6, r7}

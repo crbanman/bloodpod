@@ -12,6 +12,10 @@ uses the iPod’s own firmware and calibration for navigation and live coordinat
 After a minute without input the backlight turns off. Touch the screen or
 press a button to wake it, then release before using a control.
 
+With the private NAND read program, **Files** browses the iPod’s System
+volume read-only. Tap a folder to open it or **Up** to go back. File
+contents and the Data volume stay closed.
+
 Tap **Restart** and confirm, or press and release Power followed by Volume Up.
 On the configured test iPod this returns to the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).

@@ -52,6 +52,10 @@ priv fn map_request(mut s: [u32], step: u32) -> bool {
     step == s[STEP] && s[PHASE] != 0
 }
 
+priv fn logical_match(s: [u32], work: [u32]) -> bool {
+    (work[10] >> 8) & 0x50 == 0x10 && work[8] == s[LPN]
+}
+
 priv fn map_step(mut s: [u32], tx: [u32], work: [u32]) -> u32 {
     let result = tx[0]
     if result != 0 && result != 21 { return result }
@@ -72,7 +76,7 @@ priv fn map_step(mut s: [u32], tx: [u32], work: [u32]) -> u32 {
         if kind & 0x44 != 4 || work[8] != range { return 30 }
         return queue_vpn(mut s, LOGICAL, data[s[LPN] % PER_INDEX])
     }
-    if kind & 0x50 != 0x10 || work[8] != s[LPN] { return 31 }
+    if !logical_match(s, work) { return 31 }
     if s[LPN] == 1 { return gpt_header(mut s, data) }
     gpt_entries(mut s, data)
 }

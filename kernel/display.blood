@@ -82,17 +82,21 @@ pub fn paint(
     page[0] = controls + 1
     if changed == 0xffffffff {
         layout(mut frame)
-    } else if changed & SCREEN != 0 {
+    } else if changed & (SCREEN | HAS_FILES) != 0 {
         rect(mut frame, 242, 13, 66, 42, BACKGROUND)
         rect(mut frame, 12, 66, 296, 272, BACKGROUND)
     }
-    if changed & SCREEN != 0 {
+    if changed & (SCREEN | HAS_FILES) != 0 {
+        if changed & FILES != 0 {
+            rect(mut frame, 16, 338, 288, 142, BACKGROUND)
+            rect(mut frame, 16, 338, 288, 1, RULE)
+        }
         if controls & SYSTEM != 0 {
             system_layout(mut frame)
         } else if controls & CONSOLE != 0 {
             console_layout(mut frame, touch)
-        } else {
-            home_layout(mut frame)
+        } else if controls & FILES == 0 {
+            home_layout(mut frame, controls & HAS_FILES != 0)
         }
         // A reused page can have the same prompt over a different screen.
         changed = 0xffffffff
@@ -108,7 +112,17 @@ pub fn paint(
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
-    if changed & (PROMPT | PANEL_KEYS | SCREEN | SOUND_MASK | PRESS_PLAY) != 0 { restart_panel(mut frame, controls, changed) }
+    if controls & FILES != 0 && controls & PROMPT != 0 && changed & (SCREEN | PROMPT) != 0 {
+        rect(mut frame, 16, 66, 288, 272, BACKGROUND)
+        rect(mut frame, 16, 338, 288, 1, RULE)
+        stamp(mut frame, 3, b"FILES                   ", 5)
+    }
+    if controls & (FILES | PROMPT) == FILES {
+        if changed & (SCREEN | PROMPT | FILE_KEY) != 0 || page[15] != log[FILE_LOG + REVISION] {
+            file_layout(mut frame, log[FILE_LOG..], (controls & FILE_KEY) >> 24)
+            page[15] = log[FILE_LOG + REVISION]
+        }
+    } else if changed & (PROMPT | PANEL_KEYS | SCREEN | SOUND_MASK | PRESS_PLAY) != 0 { restart_panel(mut frame, controls, changed) }
     if controls & (SYSTEM | PROMPT) == SYSTEM &&
         (changed & (SCREEN | PROMPT | PRESS_LESS | PRESS_MORE) != 0 ||
          page[13] != log[LIGHT] || page[14] != log[LIGHT + 3]) {

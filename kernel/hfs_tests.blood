@@ -1,0 +1,175 @@
+// Synthetic catalog pages only. Keep every on-device byte out of the fixtures.
+priv fn put_be16(mut d: [u32], offset: u32, value: u32) {
+    let shift = (offset & 2)*8
+    let word = ((value & 255) << 8) | ((value >> 8) & 255)
+    d[offset/4] = (d[offset/4] & (0xffffffff ^ (65535u32 << shift))) | (word << shift)
+}
+
+priv fn put_be32(mut d: [u32], offset: u32, value: u32) {
+    put_be16(mut d, offset, value >> 16)
+    put_be16(mut d, offset+2, value)
+}
+
+test "System catalog stays inside the clean partition and its first extent" {
+    let f = [0u32; 1520]
+    let d = [0u32; 1024]
+    put_be32(mut d[..], 1024, 0x48580005)
+    put_be32(mut d[..], 1064, 4096)
+    put_be32(mut d[..], 1068, 100)
+    put_be32(mut d[..], 1300, 40960)
+    put_be32(mut d[..], 1308, 10)
+    put_be32(mut d[..], 1312, 90)
+    put_be32(mut d[..], 1316, 10)
+    assert(volume_header(mut f[..], d[..], 100) == 38)
+    put_be32(mut d[..], 1028, 0x80000100)
+    assert(volume_header(mut f[..], d[..], 100) == 0)
+    assert(f[CATALOG] == 90 && f[NODES] == 10)
+    put_be32(mut d[..], 1312, 0xffffffff)
+    assert(volume_header(mut f[..], d[..], 100) == 39)
+    put_be16(mut d[..], 8, 0x100)
+    put_be16(mut d[..], 10, 3)
+    put_be16(mut d[..], 4094, 14)
+    put_be16(mut d[..], 14, 2)
+    put_be32(mut d[..], 16, 10)
+    put_be16(mut d[..], 32, 4096)
+    put_be16(mut d[..], 34, 516)
+    put_be32(mut d[..], 36, 10)
+    assert(tree_header(mut f[..], d[..]) == 40)
+    put_be32(mut d[..], 16, 4)
+    assert(tree_header(mut f[..], d[..]) == 0)
+    assert(f[NODE] == 4 && f[HEIGHT] == 2)
+}
+
+test "seek the folder thread before named separators and reject broken offsets" {
+    let f = [0u32; 1520]
+    let d = [0u32; 1024]
+    f[HEIGHT] = 2
+    f[FOLDER] = 16
+    f[NODES] = 10
+    f[NODE] = 4
+    put_be16(mut d[..], 8, 2)
+    put_be16(mut d[..], 10, 2)
+    put_be16(mut d[..], 4094, 14)
+    put_be16(mut d[..], 4092, 26)
+    put_be16(mut d[..], 4090, 40)
+    put_be16(mut d[..], 14, 6)
+    put_be32(mut d[..], 16, 16)
+    put_be32(mut d[..], 22, 7)
+    put_be16(mut d[..], 26, 8)
+    put_be32(mut d[..], 28, 16)
+    put_be16(mut d[..], 32, 1)
+    put_be16(mut d[..], 34, 65)
+    put_be32(mut d[..], 36, 8)
+    assert(catalog_node(mut f[..], d[..]) == 0)
+    assert(f[HEIGHT] == 1 && f[NODE] == 7)
+    put_be16(mut d[..], 8, 0xff01)
+    put_be16(mut d[..], 4092, 65535)
+    assert(catalog_node(mut f[..], d[..]) == 42)
+    put_be16(mut d[..], 4092, 26)
+    put_be16(mut d[..], 20, 65535)
+    assert(catalog_node(mut f[..], d[..]) == 43)
+}
+
+test "folder pages follow leaves and Up returns to the same page" {
+    let f = [0u32; 1520]
+    let d = [0u32; 1024]
+    let s = [0u32; 832]
+    s[CAPACITY] = 1000
+    s[SLOT] = 512
+    assert(file_action(mut f[..], mut s[..], 0) == 0)
+    f[FS_STAGE] = SEARCH
+    f[HEIGHT] = 1
+    f[TREE_DEPTH] = 1
+    f[TREE_ROOT] = 4
+    f[NODE] = 4
+    f[NODES] = 10
+    put_be32(mut d[..], 0, 5)
+    put_be16(mut d[..], 8, 0xff01)
+    put_be16(mut d[..], 10, 6)
+    for i in 0u32..6 {
+        let key = 14 + i*98
+        put_be16(mut d[..], 4094 - 2*i, key)
+        put_be16(mut d[..], key, 8)
+        put_be32(mut d[..], key+2, 2)
+        put_be16(mut d[..], key+6, 1)
+        put_be16(mut d[..], key+8, 65+i)
+        put_be16(mut d[..], key+10, 1)
+        put_be32(mut d[..], key+18, 16+i)
+    }
+    put_be16(mut d[..], 4082, 602)
+    assert(catalog_node(mut f[..], d[..]) == 0)
+    assert(f[NODE] == 5 && f[ROWS] == 6 && f[LIST+1] == 65)
+    put_be32(mut d[..], 0, 0)
+    assert(catalog_node(mut f[..], d[..]) == 0)
+    assert(f[FS_STAGE] == 0 && f[NEXT_NODE] == 5)
+    assert(file_action(mut f[..], mut s[..], FILE_NEXT) == 0)
+    assert(catalog_node(mut f[..], d[..]) == 0)
+    assert(file_action(mut f[..], mut s[..], 3) == 0)
+    assert(f[FOLDER] == 18 && f[DEPTH] == 1)
+    assert(catalog_node(mut f[..], d[..]) == 0 && f[ROWS] == 0)
+    assert(file_action(mut f[..], mut s[..], FILE_UP) == 0)
+    assert(f[NODE] == 5 && f[BOOK] == 1 && f[FOLDER] == 2)
+    assert(catalog_node(mut f[..], d[..]) == 0)
+    assert(file_action(mut f[..], mut s[..], FILE_PREV) == 0)
+    assert(f[NODE] == 4 && f[BOOK] == 0)
+}
+
+test "thread and hidden names take no slots and files cannot open" {
+    let f = [0u32; 1520]
+    let d = [0u32; 1024]
+    let s = [0u32; 832]
+    f[HEIGHT] = 1
+    f[FOLDER] = 2
+    f[FS_STAGE] = SEARCH
+    put_be16(mut d[..], 8, 0xff01)
+    put_be16(mut d[..], 10, 4)
+    put_be16(mut d[..], 4094, 14)
+    put_be16(mut d[..], 14, 6)
+    put_be32(mut d[..], 16, 2)
+    put_be16(mut d[..], 22, 3)
+    for i in 0u32..3 {
+        let key = 44 + i*258
+        put_be16(mut d[..], 4092 - 2*i, key)
+        put_be16(mut d[..], key, 8)
+        put_be32(mut d[..], key+2, 2)
+        put_be16(mut d[..], key+6, 1)
+        put_be16(mut d[..], key+8, i*46)
+        put_be16(mut d[..], key+10, 2)
+        put_be32(mut d[..], key+18, 16+i)
+    }
+    put_be16(mut d[..], 4086, 818)
+    assert(catalog_node(mut f[..], d[..]) == 0)
+    assert(f[ROWS] == 1 && f[LIST] == 0 && f[LIST+1] == 92)
+    assert(file_action(mut f[..], mut s[..], 1) == 0 && f[FS_STAGE] == 0)
+    put_be32(mut d[..], 0, 3)
+    f[NODES] = 10
+    f[NODE] = 3
+    assert(catalog_node(mut f[..], d[..]) == 45)
+}
+
+test "Files owns the lower rows and leaves the power prompt modal" {
+    let tile = Input { kind: DOWN, value: (160 << 16) | 164 }
+    assert(route(0, tile) == 0)
+    let pressed = route(HAS_FILES, tile)
+    assert(route(pressed, Input { kind: LIFT, value: 0 }) == FILES | FILE_ACT)
+    let last = route(FILES, Input { kind: DOWN, value: (160 << 16) | 370 })
+    assert(last == FILES | (6 << 24))
+    assert(route(last, Input { kind: CANCEL, value: 0 }) == FILES)
+    assert(route(FILES | PROMPT, Input { kind: DOWN, value: (50 << 16) | 440 }) == FILES | PROMPT | DISMISS)
+}
+
+test "Files refresh and restart prompt leave no stale pixels" {
+    let pixels = Vec.filled(320 * 480, 0u32)
+    let expected = Vec.filled(320 * 480, 0u32)
+    let page = [0u32; 16]
+    let log = [0u32; 2388]
+    log[FILE_LOG+ROWS] = 1
+    log[FILE_LOG+LIST] = 34
+    log[FILE_LOG+LIST+1] = 65
+    for view in [HAS_FILES, FILES, FILES | PROMPT, FILES, FILES | (1 << 24), FILES, HAS_FILES] {
+        let blank = [0u32; 16]
+        let _ = paint(mut pixels.items.slice_mut(0, 320 * 480), 0, view | HAS_FILES, 0, mut page[..], [], log[..], 1)
+        let _ = paint(mut expected.items.slice_mut(0, 320 * 480), 0, view | HAS_FILES, 0, mut blank[..], [], log[..], 1)
+        assert(pixels == expected)
+    }
+}

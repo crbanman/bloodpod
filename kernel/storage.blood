@@ -93,35 +93,37 @@ pub fn storage_report(
     let length = if page { 64u32 } else { 32u32 }
     if page && !read_program(seq) { tx[0] = 14; return length }
     if mapping && !map_request(mut scan, request >> 16) { tx[0] = 23; return length }
-    provide { Board } {
-        let gate = CLOCK + 0x48
-        let before = Board.read(gate)
-        tx[2] = before
-        if before & FMSS_GATES != FMSS_GATES {
-            tx[0] = 1
-        } else {
-            Board.write(gate, before & (0xffffffff ^ FMSS_GATES))
-            if Board.read(gate) & FMSS_GATES != 0 {
-                tx[0] = 2
-            } else {
-                let result = flash_probe(mut tx)
-                if page && result == 0 {
-                    let known = intel_pair(tx)
-                    for i in 4..8 { tx[i] = 0 }
-                    let target = if mapping { scan[PHYSICAL] } else { ((params & 31) << 16) | (request >> 16) }
-                    tx[1] = target >> 20
-                    tx[4] = target & 0xfffff
-                    result = if known { read_pair(mut tx, mut work, base, code) } else { 15 }
-                }
-                tx[0] = result
-                if result != 3 { Board.write(FMSS + 0xc0c, Board.read(FMSS + 0xc0c)) }
-            }
-            Board.write(gate, Board.read(gate) | FMSS_GATES)
-        }
-        tx[3] = Board.read(gate)
-        if tx[3] & FMSS_GATES != before & FMSS_GATES { tx[0] = 13 }
-    }
+    let target = if mapping { scan[PHYSICAL] } else { ((params & 31) << 16) | (request >> 16) }
+    provide { Board } { flash_access(mut tx, mut work, base, code, page, target) }
     if mapping { map_reply(mut scan, mut tx, work) }
     else if page && tx[0] == 0 { page_summary(mut tx, work) }
     length
+}
+
+priv fn flash_access(mut tx: [u32], mut work: [u32], base: u32, code: u32, page: bool, target: u32) needs { Board } {
+    let gate = CLOCK + 0x48
+    let before = Board.read(gate)
+    tx[2] = before
+    if before & FMSS_GATES != FMSS_GATES {
+        tx[0] = 1
+    } else {
+        Board.write(gate, before & (0xffffffff ^ FMSS_GATES))
+        if Board.read(gate) & FMSS_GATES != 0 {
+            tx[0] = 2
+        } else {
+            let result = flash_probe(mut tx)
+            if page && result == 0 {
+                let known = intel_pair(tx)
+                for i in 4..8 { tx[i] = 0 }
+                tx[1] = target >> 20
+                tx[4] = target & 0xfffff
+                result = if known { read_pair(mut tx, mut work, base, code) } else { 15 }
+            }
+            tx[0] = result
+            if result != 3 { Board.write(FMSS + 0xc0c, Board.read(FMSS + 0xc0c)) }
+        }
+        Board.write(gate, Board.read(gate) | FMSS_GATES)
+    }
+    tx[3] = Board.read(gate)
+    if tx[3] & FMSS_GATES != before & FMSS_GATES { tx[0] = 13 }
 }

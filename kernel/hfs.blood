@@ -1,0 +1,141 @@
+// TN1150. Volume, fork and catalog fields are big endian and even-aligned.
+// Only the clean System volume and its contiguous 4 KiB catalog are supported.
+priv fn be16(d: [u32], offset: u32) -> u32 {
+    let v = halfword(d, offset)
+    ((v & 255) << 8) | (v >> 8)
+}
+
+priv fn be32(d: [u32], offset: u32) -> u32 {
+    (be16(d, offset) << 16) | be16(d, offset + 2)
+}
+
+priv const FS_STAGE: u32 = 0
+priv const FS_ERROR: u32 = 1
+priv const CATALOG: u32 = 2
+priv const NODES: u32 = 3
+priv const TREE_ROOT: u32 = 4
+priv const TREE_DEPTH: u32 = 5
+priv const NODE: u32 = 6
+priv const HEIGHT: u32 = 7
+priv const RECORD: u32 = 8
+priv const FOLDER: u32 = 9
+priv const ROWS: u32 = 10
+priv const NEXT_NODE: u32 = 11
+priv const NEXT_RECORD: u32 = 12
+priv const LEAVES: u32 = 13
+priv const LIST: u32 = 16
+priv const ROW_WORDS: u32 = 21 // folder ID (zero for files) and 20 display cells
+priv const PAGE_ROWS: u32 = 6
+
+priv const MAPPING: u32 = 1
+priv const VOLUME: u32 = 2
+priv const TREE: u32 = 3
+priv const SEARCH: u32 = 4
+
+priv fn volume_header(mut f: [u32], d: [u32], blocks: u32) -> u32 {
+    let sig = be32(d, 1024)
+    if (sig != 0x48580005 && sig != 0x482b0004) || be32(d, 1028) & 0x900 != 0x100 ||
+        be32(d, 1064) != 4096 || be32(d, 1068) != blocks { return 38 }
+    let bytes = be32(d, 1300)
+    let start = be32(d, 1312)
+    let count = be32(d, 1316)
+    if be32(d, 1296) != 0 || bytes < 8192 || bytes % 4096 != 0 ||
+        start == 0 || start >= blocks || count > blocks - start ||
+        count != be32(d, 1308) || bytes / 4096 > count { return 39 }
+    f[CATALOG] = start
+    f[NODES] = bytes / 4096
+    f[FS_STAGE] = TREE
+    f[NODE] = 0
+    0
+}
+
+priv fn tree_header(mut f: [u32], d: [u32]) -> u32 {
+    let depth = be16(d, 14)
+    let root = be32(d, 16)
+    if be16(d, 8) != 0x100 || be16(d, 10) != 3 || be16(d, 4094) != 14 ||
+        be16(d, 32) != 4096 || be16(d, 34) != 516 || be32(d, 36) != f[NODES] ||
+        depth == 0 || depth > 16 || root == 0 || root >= f[NODES] { return 40 }
+    f[TREE_ROOT] = root
+    f[TREE_DEPTH] = depth
+    f[HEIGHT] = depth
+    f[NODE] = root
+    f[FS_STAGE] = SEARCH
+    0
+}
+
+priv fn catalog_name(mut f: [u32], row: u32, d: [u32], key: u32, length: u32) {
+    for i in 0u32..20 {
+        let ch = 0u32
+        if i < length {
+            ch = be16(d, key + 8 + i*2)
+            if ch < 32 || ch > 126 { ch = 63 }
+            if length > 20 && i >= 17 { ch = 46 }
+        }
+        f[row + 1 + i] = ch
+    }
+}
+
+// Seek (parent ID, empty name), the folder thread. A separator with
+// the same ID and a nonempty name is already past that key.
+priv fn catalog_node(mut f: [u32], d: [u32]) -> u32 {
+    let leaf = f[HEIGHT] == 1
+    let descriptor = if leaf { 0xff01u32 } else { f[HEIGHT] }
+    let count = be16(d, 10)
+    if be16(d, 8) != descriptor || count == 0 || count > 291 ||
+        f[RECORD] >= count || be16(d, 4094) != 14 { return 41 }
+    let child = 0u32
+    let last = 0u32
+    let start = 14u32
+    for i in 0u32..count {
+        let end = be16(d, 4092 - 2*i)
+        if end & 1 != 0 || end > 4094 - 2*count || end < start + 12 { return 42 }
+        let key = start
+        start = end
+        let parent = be32(d, key + 2)
+        let length = be16(d, key + 6)
+        let value = key + 8 + 2*length
+        if parent < last || length > 255 || be16(d, key) != 6 + 2*length || value + 4 > end { return 43 }
+        last = parent
+        if !leaf {
+            if parent < f[FOLDER] || (parent == f[FOLDER] && length == 0) {
+                child = be32(d, value)
+            }
+            continue
+        }
+        if i < f[RECORD] || parent < f[FOLDER] { continue }
+        if parent > f[FOLDER] { f[FS_STAGE] = 0; return 0 }
+        let kind = be16(d, value)
+        if length == 0 && (kind == 3 || kind == 4) { continue }
+        if length == 0 || (kind != 1 && kind != 2) ||
+            (kind == 1 && value + 88 > end) || (kind == 2 && value + 248 > end) { return 44 }
+        let id = be32(d, value + 8)
+        if id < 16 || id == f[FOLDER] { return 44 }
+        // Skip hidden names before counting rows or placing bookmarks.
+        // HFS+ also reserves a NUL-prefixed directory for hard links.
+        let first = be16(d, key + 8)
+        if first == 0 || first == 46 { continue }
+        if f[ROWS] == PAGE_ROWS {
+            f[NEXT_NODE] = f[NODE]
+            f[NEXT_RECORD] = i
+            f[FS_STAGE] = 0
+            return 0
+        }
+        let row = LIST + ROW_WORDS*f[ROWS]
+        f[row] = if kind == 1 { id } else { 0 }
+        catalog_name(mut f, row, d, key, length)
+        f[ROWS] += 1
+    }
+    if leaf {
+        child = be32(d, 0)
+        if child == 0 { f[FS_STAGE] = 0; return 0 }
+        // Bound malformed chains even when every record is skipped.
+        f[LEAVES] += 1
+        if f[LEAVES] > 8 { return 45 }
+    } else {
+        f[HEIGHT] -= 1
+    }
+    if child == 0 || child >= f[NODES] || child == f[NODE] { return 45 }
+    f[RECORD] = 0
+    f[NODE] = child
+    0
+}
