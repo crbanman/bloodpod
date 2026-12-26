@@ -106,7 +106,8 @@ require a responsive kernel. Photograph a halted panic screen instead.
 SVC is the foreground stack. Peaks estimate the deepest word written since
 boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
-USB is running.
+USB is running. The three guard pages account for 12,288 bytes. BSS
+includes 32 KiB for page tables.
 
 In `mode=idle`, expect about 1,000 waits per second on an untouched iPod.
 The two initial probe interrupts count toward `irqs` only. Both counters wrap

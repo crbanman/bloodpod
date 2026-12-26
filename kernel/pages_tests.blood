@@ -1,0 +1,12 @@
+test "identity map crosses a coarse table boundary and rejects overlaps or exhaustion" {
+    let tables = [0u32; 4608]
+    let base = 0x080c4000u32
+    let flags = RAM_PAGE | XN
+    let next = map_pages(mut tables[..], base, 4096, 0x080ff000, 0x08101000, flags)
+    assert(next == 4608)
+    assert(tables[128] == base + 0x4001 && tables[129] == base + 0x4401)
+    assert(tables[4351] == 0x080ff053 && tables[4352] == 0x08100053)
+    assert(map_pages(mut tables[..], base, next, 0x08100000, 0x08101000, 0x252) == 0)
+    assert(map_pages(mut tables[..], base, next, 0x08200000, 0x08201000, flags) == 0)
+    assert(tables[4352] == 0x08100053 && tables[130] == 0)
+}

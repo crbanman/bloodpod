@@ -1,5 +1,5 @@
 priv const SPI4: u32 = 0x3e100000
-priv const FSEL: u32 = 0x3cf001e0
+priv const FSEL: u32 = GPIO + 0x1e0
 priv const MODE3: u32 = 0x401e
 priv const STATUS_CLEAR: u32 = 0x0040000f
 priv const FIFO_DEPTH: u32 = 16

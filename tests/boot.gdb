@@ -24,6 +24,23 @@ if $pc != (unsigned int)&_start
     echo Kernel loaded at the wrong address\n
     quit 1
 end
+# Inspect physical sentinels outside the mapped framebuffer. CPU accesses
+# still go through the guest MMU.
+maintenance packet Qqemu.PhyMemMode:1
+thbreak *check_sctlr
+continue
+set $cold_control = $r0
+# Restore the entry contract between synthetic boots. QEMU exposes
+# SCTLR read-only to GDB, so use startup's write and prefetch flush.
+define reenter
+    set $r0 = $cold_control
+    set $r1 = 0
+    set $pc = (unsigned int)&write_control
+    stepi
+    stepi
+    set $pc = (unsigned int)&_start
+end
+
 # Simulate released keys and a stopped watchdog in flat RAM.
 set $bank9 = 0x3cf00124
 set $bank12 = 0x3cf00184
@@ -39,6 +56,11 @@ hbreak *paint
 hbreak *halt
 hbreak *poll_timer
 hbreak *bad_entry
+if !$_isvoid($check_fetch)
+    source ../tests/fetch.gdb
+    disconnect
+    quit
+end
 
 set {unsigned int}$timer = 0xfff80000
 continue
@@ -163,7 +185,7 @@ end
 
 # Exercise rejection paths only after checking the original entry state.
 set {unsigned int}&boot_status = 0xdeadbeef
-set $pc = (unsigned int)&_start
+reenter
 define reject_entry
     continue
     if $pc != (unsigned int)&bad_entry || *(unsigned int*)&boot_status != 0xdeadbeef
@@ -205,7 +227,7 @@ if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 1
     echo Blood did not reject a short slice\n
     quit 1
 end
-set $pc = (unsigned int)&_start
+reenter
 continue
 set $r0 = 0
 continue
@@ -222,7 +244,7 @@ define reject_display
     set $reg = $clcd + $arg0
     set $saved = *(unsigned int*)$reg
     set {unsigned int}$reg = $saved ^ 1
-    set $pc = (unsigned int)&_start
+    reenter
     continue
     if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 3 || *(unsigned int*)$fb != 42
         echo Incompatible display was accepted\n

@@ -13,6 +13,7 @@ priv fn panic_reason(reason: u32) -> [u8; 24] {
         8 => b"UNEXPECTED FIQ          ",
         10 => b"SVC STACK OVERRUN       ",
         11 => b"IRQ STACK OVERRUN       ",
+        12 => b"PANIC STACK OVERRUN     ",
         _ => b"UNEXPECTED EXCEPTION    ",
     }
 }
@@ -52,7 +53,7 @@ pub fn paint_panic(mut frame: [u32], fault: [u32]) {
     if fault[0] <= 3 {
         line(mut frame, 13, b"site          0x        ", QUIET)
         hex_word(mut frame, 13, fault[5], FOREGROUND)
-    } else if fault[0] == 7 {
+    } else if fault[0] == 7 || fault[0] >= 10 {
         line(mut frame, 13, b"far           0x        ", QUIET)
         hex_word(mut frame, 13, fault[5], FOREGROUND)
     }

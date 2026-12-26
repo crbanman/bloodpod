@@ -7,3 +7,4 @@ priv extern service Board {
 
 priv const CLOCK: u32 = 0x3c500000
 priv const TIMER_F: u32 = 0x3c7000b4
+priv const GPIO: u32 = 0x3cf00000

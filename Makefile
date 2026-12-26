@@ -94,10 +94,10 @@ fit: kernel
 	cmp build/bloodpod.bin build/kernel.raw
 	cmp build/n72ap.dtb build/board.dtb
 
-# Run one isolated ARM1176 guest. Flat RAM covers the registers simulated by GDB.
+# Run one isolated guest. Flat RAM covers the registers simulated by GDB.
 define run_qemu
 	rm -f build/$@.sock build/$@.irq
-	$(QEMU) -machine none -cpu arm1176 -m 1G -nodefaults -display none -S \
+	$(QEMU) -machine none -cpu $(or $(4),arm1176) -m 1G -nodefaults -display none -S \
 	    -chardev socket,path=build/$@.sock,server=on,wait=off,id=debug -gdb chardev:debug \
 	    $(1) & pid=$$!; \
 	trap 'kill "$$pid" 2>/dev/null || true; wait "$$pid" || true; rm -f build/$@.sock build/$@.irq' EXIT; \
@@ -123,6 +123,8 @@ smoke: fit
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb
 	python3 tests/panic.py
 	python3 tests/screenshot.py
+	# QEMU 10.2 ignores XN on ARMv6. Check the same image with an ARMv7 short-descriptor walker.
+	$(call run_qemu,$(RAW_BOOT),build/bloodpod.elf,-ex 'set $$uboot = 0' -ex 'set $$check_fetch = 1' -ex 'cd build' -x ../tests/boot.gdb,cortex-a8)
 
 HANDOFF = -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw)
 

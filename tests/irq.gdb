@@ -18,7 +18,7 @@ def irq(level):
     assert pin.recv(128).strip() == b"OK"
 end
 set {unsigned int}$blob = 0
-set $pc = (unsigned int)&_start
+reenter
 hbreak *timer_probe
 hbreak *irq_entry
 hbreak *n72_write32 if $r0 == $latch && ($cpsr & 31) == 18

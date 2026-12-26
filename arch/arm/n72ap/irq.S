@@ -28,10 +28,8 @@ irq_entry:
     pop {r0-r3, r12, lr}
     subs pc, lr, #4
 
-.global irq_init
-.type irq_init, %function
-irq_init:
-    push {r4-r6, lr}
+.global vectors_init
+vectors_init:
     cps #0x12
     ldr sp, =irq_stack_top
     cps #0x13
@@ -42,6 +40,12 @@ irq_init:
     bic r0, r0, #(1 << 24)     @ software dispatch
     mcr p15, 0, r0, c1, c0, 0
     mcr p15, 0, r0, c7, c5, 4
+    bx lr
+
+.global irq_init
+.type irq_init, %function
+irq_init:
+    push {r4-r6, lr}
     bl timer_init
     ldr r4, =timer_stats
     mov r6, #2

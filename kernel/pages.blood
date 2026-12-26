@@ -1,0 +1,56 @@
+// ARM1176 extended small pages. AP=01 denies user mode, APX removes
+// privileged writes. TEX=001, C=B=0 keeps normal RAM uncached.
+priv const PAGE: u32 = 4096
+priv const RAM_PAGE: u32 = 0x52
+priv const READ_ONLY: u32 = 1 << 9
+priv const XN: u32 = 1
+
+// Offsets are words from TTBR0. Zero signals failure and propagates
+// through the remaining ranges without installing any more entries.
+priv fn map_pages(mut tables: [u32], base: u32, next: u32, start: u32, end: u32, flags: u32) -> u32 {
+    if next == 0 || start >= end || (start | end) & (PAGE - 1) != 0 { return 0 }
+    let free = next
+    let addr = start
+    while addr < end {
+        let slot = addr >> 20
+        if tables[slot] == 0 {
+            if free + 256 > tables.len.to_u32() { return 0 }
+            tables[slot] = (base + free * 4) | 1 // Coarse table, domain zero.
+            free += 256
+        }
+        let coarse = (tables[slot] - 1 - base) >> 2
+        let index = coarse + ((addr >> 12) & 255)
+        if tables[index] != 0 { return 0 }
+        tables[index] = addr | flags
+        addr += PAGE
+    }
+    free
+}
+
+// Startup supplies a zeroed table and the linker's page boundaries.
+// Leave all unused RAM, including the three stack guards, unmapped.
+@export("build_pages")
+pub fn build_pages(mut tables: [u32], layout: [u32]) -> u32 {
+    if tables.len < 4096 || layout.len != 10 { return 0 }
+    let base = layout[3]
+    let ro = RAM_PAGE | READ_ONLY
+    let data = RAM_PAGE | XN
+    // Text, constants and touch image, writable BSS, then the tables.
+    let next = map_pages(mut tables, base, 4096, layout[0], layout[1], ro)
+    next = map_pages(mut tables, base, next, layout[1], layout[2], ro | XN)
+    next = map_pages(mut tables, base, next, layout[2], base, data)
+    next = map_pages(mut tables, base, next, base, layout[4], ro | XN)
+    for i in 4..7 {
+        next = map_pages(mut tables, base, next, layout[i] + PAGE, layout[i + 1], data)
+    }
+    next = map_pages(mut tables, base, next, layout[8], layout[9], data)
+
+    // Strongly ordered, privileged RW, never executable. The display
+    // registers are used only before translation starts.
+    let devices = [OTG, VIC0, VIC1, PHY, CLOCK, TIMER_F, 0x3c800000, GPIO, SPI4]
+    for i in 0..devices.len {
+        let page = devices[i] & 0xfffff000
+        next = map_pages(mut tables, base, next, page, page + PAGE, 0x12 | XN)
+    }
+    next
+}

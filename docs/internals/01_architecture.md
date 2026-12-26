@@ -61,14 +61,23 @@ including a reserved low page and framebuffer. Only unused space above
 `stack_top` in the kernel window is available for growth. Leave the rest
 unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
-reserve the full touch buffer. BSS includes the screenshot buffer.
+reserve the full touch buffer. BSS includes the screenshot buffer and
+32 KiB of translation tables.
 
-Startup fills the descending panic, IRQ and supervisor stacks and their
-eight-byte guards before the first call. Each foreground turn checks the
-guards without using a stack. IRQ or supervisor damage enters the fatal
-path with status 5. PC identifies the check. A damaged panic guard parks
-the CPU with status 6, including if detected during panic rendering.
-An overwrite that skips a guard can escape detection.
+After validating the display, startup fills the stacks, installs the
+vectors and calls [Blood](../../kernel/pages.blood) to build an identity
+map using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
+Domain zero checks permissions. All pages require privilege. Only text
+is executable. Text, constants, touch data and the tables are read-only.
+RAM and scanout stay uncached. Only the register pages used after startup
+are mapped, with strongly ordered accesses. DMA still uses physical
+addresses and is outside CPU protection.
+
+Startup checks that translation and extended descriptors are enabled
+before starting the timer. A rejected map parks with status 6. Each
+descending stack has an unmapped 4 KiB page below it. Accessing one
+raises a data abort with the faulting PC and address. A large stack
+adjustment can still skip the entire guard.
 
 USB request 0x57 returns 56 bytes. [Blood](../../kernel/memory.blood)
 copies the linker's byte counts and scans each stack from its low end
@@ -211,6 +220,12 @@ check the endpoint buffers, log access and restart acknowledgement.
 stack use, return from idle and fallback on a stuck level. The timer and VIC
 registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
+
+[ARM1176 fault tests](../../tests/pages.gdb) exercise read-only mappings,
+unprivileged loads, unmapped addresses and pushes into all three guards.
+[QEMU 10.2.1](https://github.com/qemu/qemu/blob/v10.2.1/target/arm/ptw.c#L1503-L1528)
+ignores execute-never on ARMv6. A second [fetch test](../../tests/fetch.gdb)
+boots the same image on a Cortex-A8 model to check prefetch aborts.
 
 The standard build boots a valid staged FIT immediately. Otherwise it offers
 [one USB DFU target](../../tests/dfu.gdb) covering 16 MiB of RAM at 0x09000000.

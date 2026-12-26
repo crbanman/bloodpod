@@ -7,9 +7,9 @@ MEMORY {
 }
 
 SECTIONS {
-    .text : { KEEP(*(.text.boot)) *(.text*) text_end = .; } > kernel
+    .text : { KEEP(*(.text.boot)) *(.text*) text_end = .; . = ALIGN(4K); } > kernel
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
-    .note.gnu.build-id : ALIGN(4) { build_id = . + 16; *(.note.gnu.build-id) } > kernel
+    .note.gnu.build-id : ALIGN(4) { ro_start = .; build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
     .rodata : {
         *(.rodata*)
@@ -31,14 +31,28 @@ SECTIONS {
         LONG(stack_top)
         LONG(stack_fill)
         memory_words = ABSOLUTE((. - memory_layout) / 4);
+        /* Page-aligned boundaries for the identity map. */
+        page_layout = .;
+        LONG(_start)
+        LONG(ro_start)
+        LONG(bss_start)
+        LONG(page_tables)
+        LONG(panic_guard)
+        LONG(irq_guard)
+        LONG(svc_guard)
+        LONG(stack_top)
+        LONG(ORIGIN(display))
+        LONG(ORIGIN(display) + LENGTH(display))
+        layout_words = ABSOLUTE((. - page_layout) / 4);
     } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
     .data : { *(.data*) } > kernel
+    ASSERT(SIZEOF(.data) == 0, "initialized writable data needs its own pages")
     /* The private FIT replaces this final word with a length, then appends
        calibration words and the firmware stream before the zeroed BSS. */
     .touch : ALIGN(4) { touch_image = .; LONG(0); } > kernel
     .touch_data (NOLOAD) : { . += 1024 + 48612; } > kernel
-    .bss (NOLOAD) : ALIGN(4) {
+    .bss (NOLOAD) : ALIGN(4K) {
         bss_start = .;
         *(.bss .bss.* COMMON)
         . = ALIGN(4);
@@ -48,10 +62,15 @@ SECTIONS {
         bss_end = .;
         . += LENGTH(display);
         snapshot_words = ABSOLUTE((. - snapshot) / 4);
+        /* One 16 KiB first-level table and up to 16 coarse tables. */
+        . = ALIGN(16K);
+        page_tables = .;
+        . += 32K;
+        table_words = ABSOLUTE((. - page_tables) / 4);
     } > kernel
     stack_fill = 0xa5a5a5a5;
-    guard_bytes = 8;
-    .stack (NOLOAD) : ALIGN(8) {
+    guard_bytes = 4K;
+    .stack (NOLOAD) : ALIGN(4K) {
         panic_guard = .;
         . += guard_bytes;
         . += 4K;

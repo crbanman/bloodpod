@@ -3,10 +3,6 @@
 Keep only unfinished work. Remove each line when it lands. Put the reasons for lasting
 constraints in the architecture notes.
 
-## Next
-
-1. **Memory protection.** Build page tables, enable the MMU and verify kernel permissions and stack guard pages.
-
 ## Handheld hardware
 
 - **Power.** Read battery level and charging state, then verify sleep and wake on the iPod.

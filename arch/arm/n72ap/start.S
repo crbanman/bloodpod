@@ -55,6 +55,48 @@ check_sctlr:
     str r1, [r0], #4
     cmp r0, sp
     blo 1b
+    bl vectors_init
+
+    @ Start with fault descriptors, even on a warm boot.
+    ldr r0, =page_tables
+    ldr r1, =panic_guard
+    mov r2, #0
+1:
+    str r2, [r0], #4
+    cmp r0, r1
+    blo 1b
+    ldr r0, =page_tables
+    ldr r1, =table_words
+    ldr r2, =page_layout
+    ldr r3, =layout_words
+    bl build_pages
+    cmp r0, #0
+    beq bad_mapping
+
+    @ TTBR0 covers the whole address space. Domain 0 is a client so
+    @ AP and XN apply even to privileged accesses. Keep caches off.
+    mov r1, #0
+    mcr p15, 0, r1, c7, c10, 4     @ drain table writes
+    mcr p15, 0, r1, c13, c0, 0     @ no FCSE relocation
+    mcr p15, 0, r1, c2, c0, 2      @ TTBCR.N = 0
+    ldr r0, =page_tables
+    mcr p15, 0, r0, c2, c0, 0
+    mov r0, #1
+    mcr p15, 0, r0, c3, c0, 0
+    mcr p15, 0, r1, c8, c7, 0      @ invalidate unified TLB
+    mcr p15, 0, r1, c7, c10, 4
+    mrc p15, 0, r0, c1, c0, 0
+    bic r0, r0, #(3 << 28)         @ no access flags or TEX remapping
+    bic r0, r0, #(1 << 25)         @ little-endian exception entry
+    orr r0, r0, #(1 << 23)         @ extended small pages
+    orr r0, r0, #1
+write_control:
+    mcr p15, 0, r0, c1, c0, 0
+    mcr p15, 0, r1, c7, c5, 4      @ flush prefetch buffer
+    mrc p15, 0, r0, c1, c0, 0
+    tst r0, #1
+    tstne r0, #(1 << 23)
+    beq bad_mapping
     bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r5, [r4]
@@ -84,7 +126,6 @@ draw:
     bne finish
     mcr p15, 0, r0, c7, c10, 4
 poll_timer:
-    bl check_stacks
     cmp r9, #0
     blne touch_poll
     bl usb_poll
@@ -127,6 +168,9 @@ restart:
 
 bad_entry:
     b bad_entry
+bad_mapping:
+    mov r0, #6
+    b finish
 bad_display:
     mov r0, #3
     b finish

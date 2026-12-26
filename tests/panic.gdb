@@ -23,7 +23,7 @@ dump binary memory assertion.bin $fault ($fault + 36)
 dump binary memory assertion.xrgb $fb $end
 
 # Open the console with an empty touch slice to force a real bounds trap.
-set $pc = (unsigned int)&_start
+reenter
 continue
 set $r3 = 0x100
 set {unsigned int}($sp + 12) = 0
@@ -42,9 +42,10 @@ dump binary memory bounds.bin $fault ($fault + 36)
 dump binary memory bounds.xrgb $fb $end
 
 # A bad instruction with an unusable SVC stack must still reach the panel.
-set $pc = (unsigned int)&_start
+reenter
 continue
-set $bad = (unsigned int)&packet
+set $bad = (unsigned int)&delay_us
+set $original = *(unsigned int*)$bad
 set {unsigned int}$bad = 0xe7f000f0
 set $sp = 0
 set $lr = 0x08012340
@@ -62,7 +63,7 @@ end
 dump binary memory undefined.xrgb $fb $end
 
 # An unaligned doubleword access must report the load itself and FAR.
-set $pc = (unsigned int)&_start
+reenter
 continue
 set {unsigned int}$bad = 0xe1c020d0
 set $r0 = $bad + 1
@@ -74,31 +75,12 @@ if $pc != (unsigned int)&halt || *(unsigned int*)$fault != 7 || *(unsigned int*)
 end
 dump binary memory abort.xrgb $fb $end
 
-# A damaged guard must be fatal on the next turn, even with no USB host.
-define break_guard
-    set $pc = (unsigned int)&_start
-    continue
-    check_frame
-    set {unsigned int}($arg0) = 0
-    continue
-    if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != $arg1 || *(unsigned int*)$fault != $arg2
-        echo Wrong response to damaged stack guard\n
-        quit 1
-    end
-end
-break_guard ((unsigned)&svc_guard+4) 5 10
-dump binary memory svc-overrun.xrgb $fb $end
-break_guard &irq_guard 5 11
-dump binary memory irq-overrun.xrgb $fb $end
-break_guard &panic_guard 6 0
-if *(unsigned int*)((unsigned int)&panic_stack_top - 4) != (unsigned int)&stack_fill
-    echo Used the damaged panic stack\n
-    quit 1
-end
+set {unsigned int}$bad = $original
+source ../tests/pages.gdb
 
 # Inject an overflow trap from IRQ mode. A second fault in the renderer
 # must park immediately without overwriting the first record.
-set $pc = (unsigned int)&_start
+reenter
 continue
 set $cpsr = ($cpsr & ~31) | 0x12
 set $sp = (unsigned int)&irq_stack_top - 24
