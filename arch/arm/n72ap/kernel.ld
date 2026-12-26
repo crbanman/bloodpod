@@ -94,9 +94,9 @@ SECTIONS {
         user_data = .;
         . += 4K;
         user_stack_top = .;
-        /* One 16 KiB first-level table and up to 16 coarse tables. */
+        /* One 16 KiB first-level table and up to 20 coarse tables. */
         page_tables = .;
-        . += 32K;
+        . += 36K;
         table_words = ABSOLUTE((. - page_tables) / 4);
     } > kernel
     stack_fill = 0xa5a5a5a5;

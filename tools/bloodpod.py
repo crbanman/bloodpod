@@ -412,13 +412,47 @@ def storage_result(result, ce, before, after):
               "FIFO timeout", "controller recovery failed", "clock restore failed",
               "missing or invalid NAND read program", "unsupported NAND geometry",
               "interrupt clear timeout", "sequencer error", "page read timeout",
-              "page decode failed", "uncorrectable ECC", "blank", "reads disagree")
+              "page decode failed", "uncorrectable ECC", "blank", "reads disagree",
+              "partition scan interrupted", "invalid VSVFL context", "invalid VSVFL reserve pool",
+              "unsupported YAFTL context", "missing or out-of-range logical mapping",
+              "no clean YAFTL slot", "wrong YAFTL directory", "wrong index page",
+              "logical page identity mismatch", "unsupported GPT header", "GPT header CRC mismatch",
+              "invalid GPT geometry", "invalid partition bounds or count", "GPT array CRC mismatch",
+              "unexpected partition name")
     if result >= len(faults) or ce > 1:
         sys.exit("Invalid BloodPod storage report")
     if before != after:
         sys.exit(f"FMSS clock gates changed ({before:08X} -> {after:08X})")
     if result:
         sys.exit(f"FMSS CE{ce}: {faults[result]}")
+
+
+def partitions(fd):
+    status(fd)
+    for step in range(1024):
+        try:
+            packet = control(fd, 0x6e, step, 0x504d, 64)
+        except OSError as exc:
+            if exc.errno == errno.EPIPE:
+                sys.exit("Partition scan rejected. Check kernel support and wait for audio or user tests to finish.")
+            raise
+        result, ce, before, after, cursor, *fields = struct.unpack("<16I", packet)
+        storage_result(result, ce, before, after)
+        if before & 0x220 != 0x220 or cursor not in (0, step + 1):
+            sys.exit("Invalid BloodPod partition scan progress")
+        if not cursor:
+            break
+    else:
+        sys.exit("Partition scan exceeded the read limit")
+    gen0, gen1, count0, count1, slot, usn, pages, system, size, data, length = fields
+    if (not min(gen0, gen1, usn, size, length) or max(count0, count1) > 384 or
+            not 1 < system < system + size <= data < data + length <= pages <= 2**21):
+        sys.exit("Invalid BloodPod partition map")
+    print(f"VSVFL generations {gen0}/{gen1}  remapped blocks {count0}/{count1}")
+    print(f"YAFTL slot {slot}  sequence {usn}  {pages:,} logical pages")
+    print("Primary GPT verified  4,096 bytes per LBA")
+    print(f"System  LBA {system:,}–{system+size-1:,}  {size*4096:,} bytes")
+    print(f"Data    LBA {data:,}–{data+length-1:,}  {length*4096:,} bytes")
 
 
 def nand_page(fd, ce, page):
@@ -710,6 +744,7 @@ def arguments(argv=None):
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
     commands.add_parser("storage", help="temporarily clock FMSS and read NAND IDs on CE0 and CE1")
+    commands.add_parser("partitions", help="resolve the read-only VSVFL and YAFTL map and check the GPT")
     page = commands.add_parser("nand-page", help="compare two ECC reads without returning raw data")
     page.add_argument("ce", type=bounded(0, 1))
     page.add_argument("page", type=bounded(0, 1048575))
@@ -770,6 +805,8 @@ def main():
             names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")
             label = names[mode] if mode < len(names) else f"unknown({mode})"
             print(f"timer={now}us mode={label} irqs={ticks} waits={waits} latch={latch:08X}")
+        elif command == "partitions":
+            partitions(handle)
         elif command == "nand-page":
             nand_page(handle, options.ce, options.page)
         elif command == "storage":

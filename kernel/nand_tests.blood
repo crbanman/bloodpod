@@ -27,19 +27,19 @@ test "separate DMA targets catch short reads and compare all data and metadata a
     assert(buf[1042] == 0x8021080 && buf[1043] == 0x8021880)
     tx[5] = 1
     tx[6] = 1
-    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    assert(compare_pages(tx[..], buf[..]) == 22)
     for i in 16u32..NAND_STRIDE { buf[i + NAND_STRIDE] = buf[i] }
-    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    assert(compare_pages(tx[..], buf[..]) == 22)
     for i in 8u32..11 { buf[i + NAND_STRIDE] = buf[i] }
     tx[5] = 4
     tx[6] = 2
-    assert(compare_pages(mut tx[..], buf[..]) == 0)
+    assert(compare_pages(tx[..], buf[..]) == 0)
     buf[2079] = 0
-    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    assert(compare_pages(tx[..], buf[..]) == 22)
     tx[5] = 0x10000000
-    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    assert(compare_pages(tx[..], buf[..]) == 22)
     tx[6] = tx[5]
-    assert(compare_pages(mut tx[..], buf[..]) == 20)
+    assert(compare_pages(tx[..], buf[..]) == 20)
     assert(nand_status(0x40000001) == 19)
     assert(nand_status(0) == 17)
     assert(nand_status(0x10001) == 0)

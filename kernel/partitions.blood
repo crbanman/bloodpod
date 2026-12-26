@@ -1,0 +1,105 @@
+// Persistent cursor for the read-only partition scan. Each step uses
+// one pair of page reads. The host can restart or advance the scan,
+// but only the kernel computes the physical target (bit 20 selects CE).
+priv const STEP: u32 = 0
+priv const PHASE: u32 = 1
+priv const PHYSICAL: u32 = 2
+priv const OWN: u32 = 3 // four VFL blocks
+priv const OWNER: u32 = 7
+priv const GEN: u32 = 8 // one generation per chip
+priv const CONTROLS: u32 = 10 // three shared YAFTL control blocks
+priv const REMAPS: u32 = 13 // one count per chip
+priv const FTL_TYPE: u32 = 15
+priv const CTRL: u32 = 16
+priv const SLOT: u32 = 17
+priv const USN: u32 = 18
+priv const CAPACITY: u32 = 19
+priv const LPN: u32 = 20
+priv const FIRST_USABLE: u32 = 21
+priv const LAST_USABLE: u32 = 22
+priv const ENTRIES: u32 = 23
+priv const ARRAY_CRC: u32 = 24
+priv const RUNNING_CRC: u32 = 25
+priv const PARTS: u32 = 26
+priv const NEWEST_ROW: u32 = 30
+
+priv const FIND_VFL: u32 = 1
+priv const VFL_GROUP: u32 = 2
+priv const LOAD_VFL: u32 = 3
+priv const FIND_CTRL: u32 = 4
+priv const SLOT_HEADER: u32 = 5
+priv const SLOT_END: u32 = 6
+priv const DIRECTORY: u32 = 7
+priv const INDEX_PAGE: u32 = 8
+priv const LOGICAL: u32 = 9
+
+priv fn map_request(mut s: [u32], step: u32) -> bool {
+    if s.len != POOL + 4 * SPARES { return false }
+    if step == 0 {
+        // Only accumulators survive between phases. Each new generation
+        // replaces the entire pool before any virtual address is used.
+        s[STEP] = 0
+        s[GEN] = 0
+        s[GEN+1] = 0
+        s[CTRL] = 0
+        s[USN] = 0
+        s[RUNNING_CRC] = 0
+        s[PARTS] = 0
+        s[PARTS+2] = 0
+        s[PHASE] = FIND_VFL
+        s[PHYSICAL] = 128
+    }
+    step == s[STEP] && s[PHASE] != 0
+}
+
+priv fn map_step(mut s: [u32], tx: [u32], work: [u32]) -> u32 {
+    let result = tx[0]
+    if result != 0 && result != 21 { return result }
+    let data = work[16..NAND_STRIDE]
+    if s[PHASE] <= LOAD_VFL {
+        let marker = if result == 0 { page_marker(data, work[10]) } else { 0u32 }
+        return vfl_step(mut s, result, marker, data)
+    }
+    let kind = (work[10] >> 8) & 255
+    if s[PHASE] <= SLOT_END { return slot_step(mut s, result, work[9], kind, data) }
+    if result != 0 { return 27 }
+    let range = s[LPN] / PER_INDEX
+    if s[PHASE] == DIRECTORY {
+        if kind != 0x20 || work[9] != s[USN] { return 29 }
+        return queue_vpn(mut s, INDEX_PAGE, data[range % PER_INDEX])
+    }
+    if s[PHASE] == INDEX_PAGE {
+        if kind & 0x44 != 4 || work[8] != range { return 30 }
+        return queue_vpn(mut s, LOGICAL, data[s[LPN] % PER_INDEX])
+    }
+    if kind & 0x50 != 0x10 || work[8] != s[LPN] { return 31 }
+    if s[LPN] == 1 { return gpt_header(mut s, data) }
+    gpt_entries(mut s, data)
+}
+
+priv fn map_reply(mut s: [u32], mut tx: [u32], work: [u32]) {
+    let phase = s[PHASE]
+    let result = map_step(mut s, tx, work)
+    tx[4] = 0
+    tx[5] = 0
+    tx[6] = 0
+    tx[0] = result
+    if result != 0 {
+        tx[5] = phase
+        tx[6] = s[PHYSICAL] & 0xfffff
+        s[PHASE] = 0
+    } else if s[PHASE] != 0 {
+        s[STEP] += 1
+        tx[4] = s[STEP]
+        tx[5] = s[PHASE]
+    } else {
+        tx[5] = s[GEN]
+        tx[6] = s[GEN+1]
+        tx[7] = s[REMAPS]
+        tx[8] = s[REMAPS+1]
+        tx[9] = s[SLOT]
+        tx[10] = s[USN]
+        tx[11] = s[CAPACITY]
+        for i in 0u32..4 { tx[12+i] = s[PARTS+i] }
+    }
+}

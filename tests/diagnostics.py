@@ -345,3 +345,29 @@ except SystemExit as exc:
     assert "Unexpected N72 NAND read program" in str(exc)
 else:
     raise AssertionError("Accepted an unknown NAND program")
+
+
+def partition_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    assert (request, index, size) == (0x6e, 0x504d, 64)
+    if value == 0:
+        return struct.pack("<5I44x", 0, 0, 0x220, 0x220, cursor)
+    assert value == 1
+    return struct.pack("<16I", 0, 0, 0x220, 0x220, 0, 17, 18, 37, 20, 851052,
+                       718362, 1964863, 6, 174080, data_start, 1790762)
+
+
+partitions = reader["partitions"]
+output = io.StringIO()
+with patch.dict(partitions.__globals__, control=partition_packet), contextlib.redirect_stdout(output):
+    cursor, data_start = 1, 174086
+    partitions(None)
+    assert "713,031,680 bytes" in output.getvalue() and "7,334,961,152 bytes" in output.getvalue()
+    for cursor, data_start in [(2, 174086), (1, 174085)]:
+        try:
+            partitions(None)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("Accepted a skipped scan step or overlapping partitions")

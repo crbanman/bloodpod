@@ -1,0 +1,118 @@
+test "Intel virtual banks alternate chips then halves and substitute the listed reserve block" {
+    let s = [0u32; 832]
+    for i in 0u32..768 { s[POOL+i] = 0xfff0 }
+    let vpn = 33u32 * STRIPE + 127 * 4
+    assert(translate(s[..], vpn) == 33 * 128 + 127)
+    assert(translate(s[..], vpn+1) == 0x100000 + 33 * 128 + 127)
+    assert(translate(s[..], vpn+2) == 0x80000 + 33 * 128 + 127)
+    assert(translate(s[..], vpn+3) == 0x180000 + 33 * 128 + 127)
+    s[POOL+1] = 33
+    s[POOL+384+193] = 4096 + 33
+    assert(translate(s[..], vpn) == 3905 * 128 + 127)
+    assert(translate(s[..], vpn+3) == 0x180000 + 3905 * 128 + 127)
+    assert(translate(s[..], FTL_BLOCKS * STRIPE) == REJECT)
+    assert(translate(s[..], REJECT) == REJECT)
+}
+
+test "YAFTL rejects a dirty last slot and bad index geometry" {
+    let s = [0u32; 832]
+    let d = [0u32; 1024]
+    d[0] = 0x31305843
+    d[1] = 12
+    d[2] = 1984712
+    d[23] = 0x107a0
+    d[24] = 1024
+    d[37] = 99
+    assert(cx_capacity(d[..]) == 1964863)
+    d[1] = 0xffffffff
+    assert(cx_capacity(d[..]) == 0)
+    s[PHASE] = SLOT_END
+    s[SLOT] = 486
+    assert(slot_step(mut s[..], 0, 43, 0x20, d[..]) == 28)
+}
+
+test "VSVFL selects a generation before applying formatted geometry" {
+    let s = [0u32; 832]
+    let d = [0u32; 1024]
+    s[PHASE] = VFL_GROUP
+    s[PHYSICAL] = 136
+    for i in 10..202 { d[i] = 0xfff0fff0 }
+    d[9] = 0xfff00000
+    d[0] = 3
+    d[0x6d8/4] = 0x00120000
+    d[0x6dc/4] = 0x11
+    d[0x694/4] = 848 << 16
+    d[0x698/4] = 3904
+    assert(vfl_step(mut s[..], 0, 4, d[..]) == 0)
+    assert(save_vfl(mut s[..], 0, d[..]) == 24)
+    d[0] = 17
+    d[0x694/4] = 3904 << 16
+    s[PHYSICAL] = 192
+    assert(vfl_step(mut s[..], 0, 4, d[..]) == 0)
+    s[OWNER] = 3
+    assert(vfl_step(mut s[..], 21, 0, d[..]) == 0)
+    assert(s[PHASE] == LOAD_VFL && s[PHYSICAL] == 192)
+    assert(vfl_step(mut s[..], 0, 4, d[..]) == 0)
+    assert(s[GEN] == 17 && s[PHASE] == FIND_VFL && s[PHYSICAL] == 0x100080)
+}
+
+test "GPT checks both CRCs and rejects overlap before publishing a map" {
+    let s = [0u32; 832]
+    s[CAPACITY] = 400
+    let header = [0x20494645u32, 0x54524150, 65536, 92, 0x6cbc651a, 0,
+                  1, 0, 399, 0, 6, 0, 393, 0, 0, 0, 0, 0, 2, 0, 32, 128, 0xae05a533]
+    let d = [0u32; 1024]
+    d[0] = 1
+    d[8] = 6
+    d[10] = 105
+    d[14] = 0x00790053
+    d[15] = 0x00740073
+    d[16] = 0x006d0065
+    d[32] = 1
+    d[40] = 106
+    d[42] = 393
+    d[46] = 0x00610044
+    d[47] = 0x00610074
+    assert(gpt_header(mut s[..], header[..]) == 0)
+    assert(gpt_entries(mut s[..], d[..]) == 0)
+    assert(s[PARTS] == 6 && s[PARTS+1] == 100 && s[PARTS+2] == 106 && s[PARTS+3] == 288)
+    assert(map_request(mut s[..], 0))
+    header[14] = 1
+    assert(gpt_header(mut s[..], header[..]) == 33)
+    header[14] = 0
+    assert(gpt_header(mut s[..], header[..]) == 0)
+    d[40] = 105
+    assert(gpt_entries(mut s[..], d[..]) == 35)
+    assert(map_request(mut s[..], 0))
+    assert(gpt_header(mut s[..], header[..]) == 0)
+    d[40] = 107
+    assert(gpt_entries(mut s[..], d[..]) == 36)
+}
+
+test "partition scan rejects stale steps and checks both YAFTL page identities" {
+    let s = [0u32; 832]
+    let tx = [0u32; 16]
+    let work = [0u32; 1040]
+    assert(!map_request(mut s[..], 1))
+    assert(map_request(mut s[..], 0))
+    assert(!map_request(mut s[..], 2))
+    s[CAPACITY] = 1964863
+    s[SLOT] = 512
+    s[USN] = 45
+    assert(logical_page(mut s[..], 1048577) == 0)
+    assert(s[PHYSICAL] == translate(s[..], 517))
+    work[9] = 45
+    work[10] = 0x2000
+    work[16] = 4097
+    assert(map_step(mut s[..], tx[..], work[..]) == 0)
+    assert(s[PHYSICAL] == translate(s[..], 4097))
+    work[10] = 0x400
+    work[17] = 8101
+    assert(map_step(mut s[..], tx[..], work[..]) == 30)
+    work[8] = 1024
+    assert(map_step(mut s[..], tx[..], work[..]) == 0)
+    assert(s[PHYSICAL] == translate(s[..], 8101))
+    work[10] = 0x1000
+    map_reply(mut s[..], mut tx[..], work[..])
+    assert(tx[0] == 31 && s[PHASE] == 0)
+}

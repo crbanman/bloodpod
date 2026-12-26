@@ -3,10 +3,6 @@
 Keep only unfinished work. Remove each line when it lands. Put the reasons for lasting
 constraints in the architecture notes.
 
-## Handheld hardware
-
-- **Storage.** Select the latest valid VSVFL contexts and verify bad-block remapping for vendor 0x110012. Then resolve YAFTL logical pages read-only and compare the partition map with iOS.
-
 ## Remaining hardware checks
 
 - Trace why a completed DFU transfer occasionally returns to U-Boot until the same image is sent again.

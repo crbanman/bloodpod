@@ -1,0 +1,55 @@
+// With 3,904 blocks, 512 pages per stripe and 4 KiB pages, a slot
+// contains a header, two block TOCs, statistics, two directory pages,
+// one status page, six counter pages and four erase-count pages.
+priv const SLOT_PAGES: u32 = 17
+priv const RANGES: u32 = FTL_BLOCKS / 2
+priv const PER_INDEX: u32 = 1024
+
+priv fn cx_capacity(data: [u32]) -> u32 {
+    let reserved = data[1]
+    let pct = data[0x94/4] & 255
+    if data[0] != 0x31305843 || reserved == 0 || reserved >= FTL_BLOCKS ||
+        halfword(data, 0x5c) != RANGES || halfword(data, 0x5e) != 1 ||
+        halfword(data, 0x60) != PER_INDEX || pct == 0 || pct > 100 { return 0 }
+    let usable = (FTL_BLOCKS - 8) * (STRIPE - 1)
+    if reserved * STRIPE >= usable { return 0 }
+    let total = usable - reserved * STRIPE
+    if total != data[2] { return 0 }
+    (total - 1) * pct / 100
+}
+
+priv fn slot_step(mut s: [u32], result: u32, usn: u32, kind: u32, data: [u32]) -> u32 {
+    if s[PHASE] == SLOT_END {
+        if result == 21 { return logical_page(mut s, 1) }
+        if kind != 0x20 || (s[SLOT] & 511) + 2*SLOT_PAGES + 1 >= STRIPE { return 28 }
+        return queue_vpn(mut s, SLOT_HEADER, s[SLOT] + SLOT_PAGES + 1)
+    }
+    if result == 0 {
+        if kind != 0x20 || usn == 0 || usn == REJECT { return 26 }
+        let capacity = cx_capacity(data)
+        if capacity == 0 { return 26 }
+        if s[PHASE] == SLOT_HEADER {
+            if usn <= s[USN] || capacity != s[CAPACITY] { return 28 }
+            s[SLOT] += SLOT_PAGES + 1
+            s[USN] = usn
+        } else if usn > s[USN] {
+            s[SLOT] = s[CONTROLS+s[CTRL]] * STRIPE
+            s[USN] = usn
+            s[CAPACITY] = capacity
+        }
+    } else if s[PHASE] == SLOT_HEADER { return 28 }
+    if s[PHASE] == FIND_CTRL {
+        s[CTRL] += 1
+        if s[CTRL] < 3 { return queue_vpn(mut s, FIND_CTRL, s[CONTROLS+s[CTRL]] * STRIPE) }
+        if s[USN] == 0 { return 26 }
+    }
+    queue_vpn(mut s, SLOT_END, s[SLOT] + SLOT_PAGES)
+}
+
+// Walk the selected slot's two-level map on demand. A missing mapping
+// is an error for a requested disk structure, never a zero-filled page.
+priv fn logical_page(mut s: [u32], lpn: u32) -> u32 {
+    if lpn >= s[CAPACITY] { return 27 }
+    s[LPN] = lpn
+    queue_vpn(mut s, DIRECTORY, s[SLOT] + 4 + lpn / (PER_INDEX * PER_INDEX))
+}

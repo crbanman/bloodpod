@@ -83,8 +83,10 @@ including a reserved low page and framebuffer. Only unused space above
 unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
 reserve the full touch buffer. BSS includes a 600 KiB back buffer, a
-separate 600 KiB screenshot, two 256 KiB RAM transfer buffers and 32 KiB
-of translation tables.
+separate 600 KiB screenshot, two 256 KiB RAM transfer buffers and 36 KiB
+of translation tables. The kernel window can span three 1 MiB regions.
+Together with the display and peripherals this requires 17 coarse
+tables. Reserve 20 so the table area ends on a page boundary.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build an identity
@@ -385,9 +387,31 @@ and [VSVFL contexts](https://github.com/iDroid-Project/openiBoot/blob/866562fdb1
 with vendor 0x110012. Require both 32-bit checksums before reporting
 their fields. FTL type 2 and three type 0x20 control pages with the
 [`CX01` header](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/block/n72-nand/n72-yaftl-core.c#L101-L120)
-identify YAFTL. Control block lists vary across generations and chip
-selects. Establish the newest valid context and remapping before using
-them for logical reads.
+identify YAFTL.
+
+### Read-only partition map
+
+The [scanner](../../kernel/partitions.blood) advances one physical page
+pair per USB request (0x6e, index 0x504d). Value zero starts over.
+Reply word 4 gives the next value or zero at completion. The kernel
+restores the clocks and returns to the event loop between steps.
+
+[The VSVFL layer](../../kernel/vsvfl.blood) selects the highest generation
+on each chip before checking formatted size. Each chip supplies its own
+reserve map. The newer of the two records supplies the shared control
+blocks. For vendor 0x110012, each stripe alternates chips across the low
+and high halves of the array. Each half has 3,904 usable blocks and 192
+reserve slots. Apply substitutions on the selected chip before reading.
+
+[YAFTL](../../kernel/yaftl.blood) selects the newest control block and
+requires a clean context slot. The directory points to index pages of
+1,024 entries each. Check both the range number and the final logical
+page number against spare metadata. A dirty map stops the scan.
+
+[GPT validation](../../kernel/gpt.blood) covers the primary header at LBA 1
+and the full entry array from LBA 2. Require both CRCs, usable bounds
+and ordered, non-overlapping System and Data partitions. A logical block
+is one 4 KiB page. USB reports only the translation summary and extents.
 
 ## USB diagnostics
 

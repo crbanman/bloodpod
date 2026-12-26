@@ -101,3 +101,12 @@ if $report[0] != 14 || *$gate != $saved_gate || *(unsigned int*)$fm != 0x1234
 end
 ack
 check_frame
+
+# The translation scan has the same private firmware requirement.
+setup 0x6ec0 0x40504d 64
+if $report[0] != 14 || *$gate != $saved_gate || *(unsigned int*)$fm != 0x1234
+    echo Missing firmware failed to block translation\n
+    quit 1
+end
+ack
+check_frame

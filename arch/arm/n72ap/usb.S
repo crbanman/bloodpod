@@ -28,6 +28,9 @@ usb_bulk_rx:
 nand_buffers:
     .space 2 * (64 + 4096)     @ Independent descriptors, metadata and data
 .equ NAND_WORDS, (. - nand_buffers) / 4
+map_state:
+    .space (64 + 2 * 384) * 4  @ Cursor, GPT summary and two VSVFL pools
+.equ MAP_WORDS, (. - map_state) / 4
 usb_state:
     .space 4             @ 0 cold, 1 listening, 2 restart status IN, -1 unavailable
 .global diagnostics
@@ -161,6 +164,9 @@ setup_received:
     bl memory_report
     b transmit
 storage:
+    ldr r0, =map_state
+    ldr r1, =MAP_WORDS
+    push {r0, r1}
     ldr r2, =nand_buffers
     ldr r3, =NAND_WORDS
     ldr r0, =nand_read_seq
@@ -172,7 +178,7 @@ storage:
     ldr r0, =usb_tx
     mov r1, #16
     bl storage_report
-    add sp, sp, #24
+    add sp, sp, #32
     b transmit
 benchmark:
     ldr r0, =snapshot

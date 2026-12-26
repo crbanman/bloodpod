@@ -85,12 +85,14 @@ priv fn flash_probe(mut tx: [u32]) -> u32 needs { Board } {
 // A gated load can hang the bus. Check both clocks before touching FMSS.
 @export("storage_report")
 pub fn storage_report(
-    mut tx: [u32], mut work: [u32], seq: [u32], base: u32, code: u32, request: u32, params: u32,
+    mut tx: [u32], mut work: [u32], seq: [u32], base: u32, code: u32, request: u32, params: u32, mut scan: [u32],
 ) -> u32 {
     for i in 0..16 { tx[i] = 0 }
-    let page = request & 0xffff == 0x6dc0
+    let mapping = request & 0xffff == 0x6ec0
+    let page = mapping || request & 0xffff == 0x6dc0
     let length = if page { 64u32 } else { 32u32 }
     if page && !read_program(seq) { tx[0] = 14; return length }
+    if mapping && !map_request(mut scan, request >> 16) { tx[0] = 23; return length }
     provide { Board } {
         let gate = CLOCK + 0x48
         let before = Board.read(gate)
@@ -106,8 +108,9 @@ pub fn storage_report(
                 if page && result == 0 {
                     let known = intel_pair(tx)
                     for i in 4..8 { tx[i] = 0 }
-                    tx[1] = (params >> 4) & 1
-                    tx[4] = ((params & 15) << 16) | (request >> 16)
+                    let target = if mapping { scan[PHYSICAL] } else { ((params & 31) << 16) | (request >> 16) }
+                    tx[1] = target >> 20
+                    tx[4] = target & 0xfffff
                     result = if known { read_pair(mut tx, mut work, base, code) } else { 15 }
                 }
                 tx[0] = result
@@ -118,5 +121,7 @@ pub fn storage_report(
         tx[3] = Board.read(gate)
         if tx[3] & FMSS_GATES != before & FMSS_GATES { tx[0] = 13 }
     }
+    if mapping { map_reply(mut scan, mut tx, work) }
+    else if page && tx[0] == 0 { page_summary(mut tx, work) }
     length
 }

@@ -95,6 +95,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py battery` | Read voltage, estimated capacity, USB power, charger state and sample number |
 | `python3 tools/bloodpod.py storage` | Temporarily enable FMSS clocks, reset and identify NAND on both chip selects, then restore the gates |
 | `python3 tools/bloodpod.py nand-page 0 128` | Compare two physical page reads on CE0 with the private NAND read program |
+| `python3 tools/bloodpod.py partitions` | Verify the read-only partition map and show both volumes with the private NAND read program |
 | `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py user-test` | Run the built-in user program, check preemption and fault recovery, and return to Home |
@@ -119,7 +120,13 @@ The ordinary and touch-only images reject page reads.
 1048575 on that chip. A block spans 128 rows. The report distinguishes
 blank pages, matching reads and failures. Only checksums, status and
 recognized metadata fields reach the host. A decode failure can indicate
-a mismatched ECC layout. Neither command accesses boot flash.
+a mismatched ECC layout. Storage diagnostics leave boot flash alone.
+
+With the same private image, run `partitions` to check the
+[primary GPT](../internals/01_architecture.md#read-only-partition-map).
+On the test iPod, expect 713,031,680 bytes for System and 7,334,961,152
+for Data. An interrupted scan can be started again. A dirty YAFTL record
+or invalid checksum stops the scan without attempting a repair.
 
 For a visible recovery check, open System or Console before running
 `user-test`. Look for `User read blocked` with nonzero preemptions and

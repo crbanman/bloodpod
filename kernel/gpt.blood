@@ -1,0 +1,53 @@
+// N72 uses a 4 KiB logical page per LBA. Bound the primary GPT to
+// four pages of standard 128-byte entries. All LBAs must fit in u32.
+priv fn gpt_header(mut s: [u32], d: [u32]) -> u32 {
+    if d[0] != 0x20494645 || d[1] != 0x54524150 || d[2] != 0x10000 || d[3] != 92 { return 32 }
+    // The reserved word after the CRC field must be zero. Feed it in place of the CRC.
+    if d[5] != 0 { return 32 }
+    let crc = packet_crc(packet_crc(0, d, 16), d[5..], 4)
+    if packet_crc(crc, d[5..], 72) != d[4] { return 33 }
+    if d[6] != 1 || d[7] != 0 || d[9] != 0 || d[11] != 0 || d[13] != 0 ||
+        d[18] != 2 || d[19] != 0 || d[20] == 0 || d[20] > 128 || d[21] != 128 { return 34 }
+    let pages = (d[20] + 31) / 32
+    if d[10] < 2 + pages || d[10] > d[12] || d[12] >= s[CAPACITY] ||
+        d[12] + pages >= d[8] || d[8] >= s[CAPACITY] { return 34 }
+    s[FIRST_USABLE] = d[10]
+    s[LAST_USABLE] = d[12]
+    s[ENTRIES] = d[20]
+    s[ARRAY_CRC] = d[22]
+    logical_page(mut s, 2)
+}
+
+// UTF-16LE partition names. Match only the two labels BloodPod reports.
+priv fn volume_name(entry: [u32], system: bool) -> bool {
+    let a = entry[14] | 0x00200020
+    let b = entry[15] | 0x00200020
+    if system {
+        return a == 0x00790073 && b == 0x00740073 && (entry[16] | 0x00200020) == 0x006d0065 &&
+            entry[17] & 65535 == 0
+    }
+    a == 0x00610064 && b == 0x00610074 && entry[16] & 65535 == 0
+}
+
+priv fn gpt_entries(mut s: [u32], d: [u32]) -> u32 {
+    let n = if s[ENTRIES] > 32 { 32u32 } else { s[ENTRIES] }
+    s[RUNNING_CRC] = packet_crc(s[RUNNING_CRC], d, n * 128)
+    for i in 0u32..n {
+        let j = i*32
+        if (d[j] | d[j+1] | d[j+2] | d[j+3]) == 0 { continue }
+        if d[j+9] != 0 || d[j+11] != 0 || d[j+8] < s[FIRST_USABLE] ||
+            d[j+10] > s[LAST_USABLE] || d[j+8] > d[j+10] { return 35 }
+        // The test unit has two volumes. Reject extra or overlapping entries.
+        let slot = if s[PARTS] == 0 { PARTS } else { PARTS + 2 }
+        if !volume_name(d[j..], slot == PARTS) { return 37 }
+        if s[slot] != 0 || (slot != PARTS && d[j+8] < s[PARTS] + s[PARTS+1]) { return 35 }
+        s[slot] = d[j+8]
+        s[slot+1] = d[j+10] + 1 - d[j+8]
+    }
+    s[ENTRIES] -= n
+    if s[ENTRIES] != 0 { return logical_page(mut s, s[LPN] + 1) }
+    if s[RUNNING_CRC] != s[ARRAY_CRC] { return 36 }
+    if s[PARTS+2] == 0 { return 35 }
+    s[PHASE] = 0
+    0
+}

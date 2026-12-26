@@ -93,7 +93,7 @@ priv fn page_marker(data: [u32], meta: u32) -> u32 {
     0
 }
 
-priv fn compare_pages(mut tx: [u32], work: [u32]) -> u32 {
+priv fn compare_pages(tx: [u32], work: [u32]) -> u32 {
     let first = nand_status(tx[5])
     let second = nand_status(tx[6])
     if first != second { return 22 }
@@ -101,6 +101,10 @@ priv fn compare_pages(mut tx: [u32], work: [u32]) -> u32 {
     for i in 8u32..NAND_STRIDE {
         if (i < 11 || i >= 16) && work[i] != work[NAND_STRIDE + i] { return 22 }
     }
+    0
+}
+
+priv fn page_summary(mut tx: [u32], work: [u32]) {
     tx[7] = packet_crc(0, work[16..], 4096)
     tx[8] = packet_crc(0, work[8..], 12)
     tx[9] = page_marker(work[16..], work[10])
@@ -109,13 +113,10 @@ priv fn compare_pages(mut tx: [u32], work: [u32]) -> u32 {
         // VSVFL references are virtual block numbers. Never follow them here.
         let data = work[16..]
         tx[10] = data[2]
-        tx[12] = (data[0x6d8/4] >> 16) | ((data[0x6dc/4] & 0xffff) << 16)
-        tx[13] = data[0x698/4] >> 16
-        tx[14] = data[0x69c/4] & 0xffff
-        tx[15] = data[0x69c/4] >> 16
+        tx[12] = halfword(data, 0x6da) | (halfword(data, 0x6dc) << 16)
+        for i in 0u32..3 { tx[13+i] = halfword(data, 0x69a + 2*i) }
     }
     tx[11] = (work[10] >> 8) & 255
-    0
 }
 
 priv fn read_pair(mut tx: [u32], mut work: [u32], base: u32, code: u32) -> u32 needs { Board } {
@@ -136,5 +137,5 @@ priv fn read_pair(mut tx: [u32], mut work: [u32], base: u32, code: u32) -> u32 n
         Board.write(FMSS, FM_SELECT)
         if fault != 0 { return fault }
     }
-    compare_pages(mut tx, work)
+    compare_pages(tx, work)
 }

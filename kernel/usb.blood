@@ -89,7 +89,8 @@ pub fn usb_setup(
     // Page probe: 20-bit physical row and one chip-select bit. There
     // is no host-supplied DMA address, command, firmware or timing.
     if (request == 0x42506cc0 && params == 0x204944) ||
-        (op == 0x6dc0 && params & 0xffffffe0 == 0x404e00) {
+        (op == 0x6dc0 && params & 0xffffffe0 == 0x404e00) ||
+        (op == 0x6ec0 && params == 0x40504d) {
         if log[AUDIO] != 0 || log[USER_REPORT] == RUNNING { return stall }
         log[15] = now
         return FMSS_REPORT
