@@ -23,6 +23,9 @@ irq_entry:
     mcr p15, 0, r0, c7, c10, 4
     @ Accept at most one interrupt per window, even for a stuck level.
     mrs r0, spsr
+    and r1, r0, #31
+    cmp r1, #0x10
+    beq user_preempt
     orr r0, r0, #0x80
     msr spsr_c, r0
     pop {r0-r3, r12, lr}

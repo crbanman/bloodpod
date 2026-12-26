@@ -88,6 +88,7 @@ if $pc != (unsigned int)&paint || $r2 != 1 || *(unsigned int*)$sp != *(unsigned 
     quit 1
 end
 check_frame
+source ../tests/user.gdb
 # Hold the level through acknowledgement. Return masked and keep polling
 # instead of reentering the vector or going back to sleep.
 continue

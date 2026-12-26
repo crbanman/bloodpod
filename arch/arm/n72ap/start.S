@@ -159,6 +159,7 @@ poll_usb:
     bne restart
     tst r5, #1
     beq idle
+redraw:
     mov r10, r7
     ldr r0, =console_state
     ldm r0, {r6, r7}
@@ -169,7 +170,18 @@ idle:
     bne poll_timer
     tst r5, #4
     cmpeq r9, #2               @ Back-to-back transfers skip idle
-    blne irq_idle
+    beq poll_timer
+    ldr r0, =user_report
+    ldr r0, [r0]
+    cmp r0, #1
+    beq run_user
+    bl irq_idle
+    b poll_timer
+
+run_user:
+    bl user_slice
+    cmp r0, #0
+    bne redraw
     b poll_timer
 
 restart:
@@ -204,6 +216,7 @@ halt:
 .global boot_status
 boot_status:
     .space 4
+.global event_state, STATE_WORDS
 event_state:
     .space 16              @ Button debounce
 console_state:

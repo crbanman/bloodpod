@@ -70,8 +70,11 @@ reserve the full touch buffer. BSS includes the screenshot buffer and
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build an identity
 map using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
-Domain zero checks permissions. All pages require privilege. Only text
-is executable. Text, constants, touch data and the tables are read-only.
+Domain zero checks permissions. Two 4 KiB pages allow user access.
+One contains read-only program text. The other holds a counter, stop flag
+and descending stack in writable, non-executable RAM. All other mappings
+require privilege. Only text is executable. Text, constants, touch data and
+the tables are read-only.
 RAM and scanout stay uncached. Only the register pages used after startup
 are mapped, with strongly ordered accesses. DMA still uses physical
 addresses and is outside CPU protection.
@@ -130,6 +133,24 @@ Power and the [restart prompt](../../kernel/restart.blood). The foreground
 screen receives the remaining events. Navigation takes effect on release
 so Console can show held buttons. Moving outside the original row cancels a tap.
 
+## User execution
+
+The [built-in Blood program](../../kernel/user.blood) runs on request in
+place of an idle wait. A working timer interrupt is required. The
+[dispatcher](../../arch/arm/n72ap/user.S) clears the writable page and
+initializes the user registers on launch. It keeps the kernel continuation
+on the supervisor stack. On a user IRQ, the timer handler still posts a tick.
+The dispatcher saves r0–r14, the resume PC and CPSR in privileged RAM and
+returns to the foreground loop. USB, touch and event dispatch run before
+the next slice.
+
+After a tick observes progress the kernel sets the stop flag. The resumed
+program attempts a protected read of `boot_status`. Success requires a
+read permission fault at that instruction and address. Other synchronous
+user faults also return to Home and are reported as failures. The test
+stops after eight preemptions or a million iterations. These bounds belong
+to this single built-in program. There is no general task scheduler.
+
 ## Fatal faults
 
 Once startup has verified the display and installed the vectors, the
@@ -141,7 +162,7 @@ turn, assuming turns stay less than one Timer F wrap apart.
 
 Blood traps keep boot status 2. PC points to the ARM call into the trap,
 LR is its continuation and site identifies the compiler's trap descriptor.
-Unexpected ARM exceptions keep status 5. The handler uses the saved status
+Unexpected kernel exceptions keep status 5. The handler uses the saved status
 to select the interrupted SVC or IRQ register bank. For a supervisor call
 from SVC, LR already holds the exception return address. The
 [ARM exception offsets](https://documentation-service.arm.com/static/5e9578fe8259fe2368e2c274#page=94)
@@ -208,10 +229,15 @@ setup waits are bounded so the button loop can still run without a host.
 
 [Blood](../../kernel/usb.blood) handles one-packet control requests. The
 private test ID is shared. The host checks the product and the `BPOD` v1
-signature before requesting a restart or screenshot. Any connected host can
-issue either request on a configured device. Use a trusted USB host. The board waits for
+signature before sending commands. Any connected host can issue the requests
+on a configured device. Use a trusted USB host. The board waits for
 the IN status completion before writing the watchdog. A bus reset cancels
 the request and clears configuration while preserving recent events.
+
+Request 0x58 queues the fixed user test with no payload. A concurrent start
+stalls. Request 0x59 returns seven words after the log ring containing the
+result, preemptions, iteration count, exception, PC, fault address and fault
+status. The host supplies no code, address or register values.
 
 [The log](../../kernel/diagnostics.blood) stores 64 fixed-size records in BSS.
 The host reads by sequence number. Reads never consume an entry. The device
@@ -238,7 +264,9 @@ a stalled SPI transfer and a synthetic touch through the FIFO registers.
 It checks the resulting error and contact frames. [Synthetic USB events](../../tests/usb.gdb)
 check the endpoint buffers, log access and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,
-stack use, return from idle and fallback on a stuck level. The timer and VIC
+stack use, return from idle and fallback on a stuck level.
+The [user test](../../tests/user.gdb) interrupts the running loop, checks
+resumption and compares the recovered Home frame. The timer and VIC
 registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 

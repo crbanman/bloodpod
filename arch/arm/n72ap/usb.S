@@ -3,7 +3,7 @@
 
 .equ OTG, 0x38400000
 .global DIAG_WORDS
-.equ DIAG_WORDS, 20 + 64 * 12
+.equ DIAG_WORDS, 20 + 64 * 12 + 7
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -20,6 +20,9 @@ diagnostics:
 timer_stats:
     .space 4 * 4
     .space 64 * 12 * 4
+.global user_report
+user_report:
+    .space 7 * 4
 
 .section .text.usb, "ax"
 .global usb_poll

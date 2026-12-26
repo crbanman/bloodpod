@@ -1,0 +1,56 @@
+// The built-in program can only reach its own code and scratch page.
+// Publish a count on every iteration. The kernel sets the stop flag only
+// after observing progress at a timer interrupt. A dead timer has a finite
+// fallback which returns zero and must never count as a successful test.
+priv extern service Probe {
+    fn progress(count: u32) -> u32 = "user_progress"
+}
+
+@export("user_main")
+pub fn user_main() -> u32 {
+    provide { Probe } {
+        for count in 1u32..1_000_001 {
+            if Probe.progress(count) != 0 { return 1 }
+        }
+        0
+    }
+}
+
+// Seven words after the retained log: state, preemptions, iterations,
+// exception number, interrupted PC, fault address and raw fault status.
+priv const USER_REPORT: u32 = LOG_HEADER + 64 * 12
+priv const RUNNING: u32 = 1
+priv const ISOLATED: u32 = 2
+priv const NO_TICK: u32 = 3
+priv const EXPIRED: u32 = 4
+priv const UNEXPECTED: u32 = 5
+
+// Called on the supervisor stack after every slice. The expected exit is
+// specifically a page permission fault on a read at the built-in probe.
+@export("user_result")
+pub fn user_result(
+    mut report: [u32], mut state: [u32], mut scratch: [u32],
+    timer_mode: u32, probe: u32, protected_word: u32,
+) -> u32 {
+    report[2] = scratch[1]
+    if timer_mode != 1 {
+        report[0] = NO_TICK
+    } else if report[3] == 0 {
+        report[1] += 1
+        if report[1] < 8 {
+            if report[2] != 0 { scratch[0] = 1 }
+            return 0
+        }
+        report[0] = EXPIRED
+    } else if report[3] == 7 && report[4] == probe && report[5] == protected_word &&
+        report[6] & 0xc0f == 15 && report[1] != 0 && report[2] != 0 && scratch[0] == 1 {
+        report[0] = ISOLATED
+    } else {
+        report[0] = UNEXPECTED
+    }
+    // Drop the foreground and its gesture together. A held key must not
+    // activate a shortcut on its way back up.
+    state[5] &= 15
+    state[7] = if state[5] != 0 { CAPTURED } else { 0 }
+    1
+}

@@ -46,3 +46,27 @@ report = output.getvalue()
 assert "unmanaged 93,184" in report
 assert "32,648 reserved" in report and "120 available" in report
 assert "SVC peak 512 / 16,384 bytes" in " ".join(report.split())
+
+
+def user_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if request == 0x58:
+        assert (value, index, size) == (0x4250, 0x7573, 0)
+        return b""
+    assert (request, value, index, size) == (0x59, 0x4250, 0, 28)
+    return struct.pack("<7I", next(states), 1, 1234, 7, 0x801105c, 0x802f04c, 15)
+
+
+user_test = reader["user_test"]
+states = iter([1, 2, 3])
+output = io.StringIO()
+with patch.dict(user_test.__globals__, control=user_packet), contextlib.redirect_stdout(output):
+    user_test(None)
+    assert "preemptions=1 iterations=1234" in output.getvalue()
+    try:
+        user_test(None)
+    except SystemExit as exc:
+        assert "timer interrupt" in str(exc)
+    else:
+        raise AssertionError("Accepted a user test without timer interrupts")

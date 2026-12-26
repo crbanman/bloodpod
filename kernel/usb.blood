@@ -101,6 +101,16 @@ pub fn usb_setup(
     if op == 0x56c0 {
         return read_capture(shot, mut tx, value, index, size)
     }
+    if request == 0x42505840 && params == 0x7573 {
+        if log[USER_REPORT] == RUNNING { return stall }
+        for i in 1u32..7 { log[USER_REPORT + i] = 0 }
+        log[USER_REPORT] = if log[16] == 1 { RUNNING } else { NO_TICK }
+        return 0
+    }
+    if request == 0x425059c0 && params == 0x1c0000 {
+        for i in 0u32..7 { tx[i] = log[USER_REPORT + i] }
+        return 28
+    }
     if request == 0x425057c0 && params == 0x380000 { return 0x30000 }
     if op == 0x52c0 && size == 48 {
         let id = value | (index << 16)

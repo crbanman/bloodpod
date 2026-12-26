@@ -90,12 +90,19 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
+| `python3 tools/bloodpod.py user-test` | Run the built-in user program, check preemption and fault recovery, and return to Home |
 | `python3 tools/bloodpod.py restart` | Request a watchdog restart into the picker |
 
 If the USB node is root-only, run the command as `sudo python3 -I tools/bloodpod.py log`
 or substitute the desired operation. Restart needs a responsive kernel and
 drops the in-memory log. Capture it first. Once U-Boot returns, use the
 usual deployment command. No host command changes the picker's default.
+
+For a visible recovery check, open System or Console before running
+`user-test`. Look for `User read blocked` with nonzero preemptions and
+iterations. The deliberate read of a kernel word should report exception 7.
+Confirm Home appears and `timer` still responds. The test refuses to start
+in polling mode.
 
 For a root-only USB node, use `sudo python3 -I tools/bloodpod.py screenshot - > build/screen.png`
 to write the PNG as your user. The screen keeps updating during transfer.

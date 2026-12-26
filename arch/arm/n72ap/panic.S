@@ -41,6 +41,17 @@ exception reserved, 9
 
 arm_fault:
     mrs r4, spsr
+    @ Only synchronous exceptions from a dispatched user context recover.
+    and r3, r4, #31
+    cmp r3, #0x10
+    bne fatal
+    cmp r0, #7
+    bhi fatal
+    ldr r3, =user_active
+    ldr r3, [r3]
+    cmp r3, #1
+    beq user_fault
+fatal:
     mov r5, #0
     cmp r0, #7
     bne select_bank

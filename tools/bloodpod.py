@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read BloodPod's private USB diagnostics or explicitly request a restart."""
+"""Run BloodPod's USB diagnostics or explicitly request a restart."""
 import argparse
 import ctypes
 import errno
@@ -67,6 +67,27 @@ def memory(fd):
     print(f"  stacks {capacity:,}   guards {guards:,}")
     for name, size, peak in reversed(stacks):
         print(f"  {name:5} peak {peak:>6,} / {size:>6,} bytes")
+
+
+def user_test(fd):
+    status(fd)
+    control(fd, 0x58, 0x4250, 0x7573, 0)
+    deadline = time.monotonic() + 2
+    while True:
+        state, ticks, count, reason, pc, address, dfsr = struct.unpack(
+            "<7I", control(fd, 0x59, 0x4250, 0, 28))
+        if state != 1:
+            break
+        if time.monotonic() >= deadline:
+            sys.exit("Timed out waiting for the user program")
+        time.sleep(0.01)
+    if state == 3:
+        sys.exit("User test requires a working timer interrupt")
+    details = (f"preemptions={ticks} iterations={count} exception={reason} "
+               f"pc={pc:08X} address={address:08X} dfsr={dfsr:08X}")
+    if state != 2 or not ticks or not count or reason != 7 or dfsr & 0xc0f != 15:
+        sys.exit(f"User test failed (state={state}): {details}")
+    print(f"User read blocked. {details}")
 
 
 def event(data, expected):
@@ -168,7 +189,7 @@ def screenshot(fd):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=("log", "follow", "timer", "memory", "screenshot", "restart"))
+    args.add_argument("command", choices=("log", "follow", "timer", "memory", "screenshot", "user-test", "restart"))
     args.add_argument("output", nargs="?", help="screenshot PNG path, or - for stdout")
     options = args.parse_args()
     command = options.command
@@ -191,6 +212,8 @@ def main():
                 sys.stdout.buffer.write(data)
             else:
                 Path(options.output).write_bytes(data)
+        elif command == "user-test":
+            user_test(handle)
         elif command == "restart":
             status(handle)
             control(handle, 0x53, 0x4250, 0x7253, 0)

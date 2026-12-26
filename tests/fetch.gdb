@@ -18,6 +18,7 @@ define deny_fetch
     reenter
 end
 deny_fetch &packet 0x13
+deny_fetch &user_data 0x10
 deny_fetch &ro_start 0x13
 deny_fetch &page_tables 0x13
 deny_fetch $fb 0x13

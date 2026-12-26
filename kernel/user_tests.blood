@@ -1,0 +1,47 @@
+test "only configured hosts can start the built-in program and it needs the tick" {
+    let log = [0u32; 795]
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    let start = 0x42505840u32
+    let read = 0x425059c0u32
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], start, 0x7573, 0) == 0xffffffff)
+    log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], start, 0x7572, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], start, 0x7573, 0) == 0)
+    assert(log[USER_REPORT] == NO_TICK)
+    log[16] = 1
+    log[USER_REPORT + 6] = 15
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], start, 0x7573, 0) == 0)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], start, 0x7573, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], read, 27 << 16, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], read, 28 << 16, 0) == 28)
+    assert(tx[0] == RUNNING && tx[6] == 0)
+}
+
+test "an early tick cannot fake progress and repeated preemptions end the run" {
+    let state = [0u32; 15]
+    state[5] = CONSOLE | PROMPT | POWER
+    let report = [0u32; 7]
+    report[0] = RUNNING
+    let scratch = [0u32; 2]
+    for _ in 0..7 {
+        assert(user_result(mut report[..], mut state[..], mut scratch[..], 1, 16, 32) == 0)
+        assert(scratch[0] == 0 && report[0] == RUNNING)
+    }
+    assert(user_result(mut report[..], mut state[..], mut scratch[..], 1, 16, 32) == 1)
+    assert(report[0] == EXPIRED && state[5] == POWER && state[7] == CAPTURED)
+}
+
+test "other aborts and failed timer delivery leave the user context without claiming success" {
+    let state = [0u32; 15]
+    let report = [RUNNING, 1, 0, 7, 16, 32, 0x80f]
+    let scratch = [1u32, 42]
+    state[5] = SYSTEM
+    assert(user_result(mut report[..], mut state[..], mut scratch[..], 1, 16, 32) == 1)
+    assert(report[0] == UNEXPECTED && state[5] == 0)
+    report[6] = 15
+    assert(user_result(mut report[..], mut state[..], mut scratch[..], 1, 16, 48) == 1)
+    assert(report[0] == UNEXPECTED)
+    assert(user_result(mut report[..], mut state[..], mut scratch[..], 5, 16, 32) == 1)
+    assert(report[0] == NO_TICK)
+}

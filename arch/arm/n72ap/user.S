@@ -1,0 +1,136 @@
+.syntax unified
+.arm
+
+@ The only assembly reachable in user mode. No address comes from USB.
+.section .user, "ax"
+.global user_progress
+.type user_progress, %function
+user_progress:
+    ldr r1, =user_data
+    str r0, [r1, #4]
+    ldr r0, [r1]
+    bx lr
+
+user_done:
+    cmp r0, #1
+    bne unexpected_exit
+    ldr r1, =boot_status
+.global user_probe
+user_probe:
+    ldr r0, [r1]              @ Must cause a user read permission abort
+unexpected_exit:
+    svc #0                    @ Timeout or failed isolation
+    b unexpected_exit
+    .ltorg
+
+.section .bss, "aw", %nobits
+.balign 4
+user_context:
+    .space 17 * 4             @ r0-r14, PC, CPSR. Never mapped for the user.
+.global user_active
+user_active:
+    .space 4
+
+.section .text.user_slice, "ax"
+.global user_slice
+.type user_slice, %function
+user_slice:
+    mrs r12, cpsr
+    push {r4-r12, lr}         @ The kernel continuation lives on SVC's stack
+    ldr r0, =timer_stats
+    ldr r0, [r0]
+    cmp r0, #1
+    bne slice_done
+    ldr r0, =user_report
+    ldr r0, [r0, #4]
+    cmp r0, #0
+    bne resume_user
+
+    @ Initialize every user-visible register and the whole writable page.
+    ldr r0, =user_data
+    ldr r1, =user_stack_top
+    mov r2, #0
+1:
+    str r2, [r0], #4
+    cmp r0, r1
+    blo 1b
+    ldr r0, =user_context
+    mov r3, #13
+1:
+    str r2, [r0], #4
+    subs r3, r3, #1
+    bne 1b
+    ldr r2, =user_done
+    ldr r3, =user_main
+    mov r4, #0x150            @ ARM user mode, A/F masked, IRQ enabled
+    stm r0, {r1-r4}
+
+resume_user:
+    ldr r0, =user_active
+    mov r1, #1
+    str r1, [r0]
+    ldr lr, =user_context
+    ldr r0, [lr, #64]
+    msr spsr_cxsf, r0
+    ldmia lr, {r0-r14}^
+    nop
+    ldr lr, [lr, #60]
+    movs pc, lr
+
+@ irq_entry has acknowledged the source and preserved the six volatile
+@ registers on the IRQ stack. Save the interrupted user bank, including
+@ its SP and LR, before switching back to the parked supervisor.
+.global user_preempt
+user_preempt:
+    ldr r1, =user_active
+    ldr r1, [r1]
+    cmp r1, #1
+    bne panic_reserved
+    ldr r1, =user_context
+    mrs r0, spsr
+    str r0, [r1, #64]
+    ldr r0, [sp, #20]
+    sub r0, r0, #4
+    str r0, [r1, #60]
+    pop {r0-r3, r12, lr}
+    ldr lr, =user_context
+    stmia lr, {r0-r14}^
+    nop
+    b return_to_kernel
+
+@ From arm_fault, with IRQ masked and no use of the faulting stack.
+.global user_fault
+user_fault:
+    ldr r2, =user_report
+    str r0, [r2, #12]
+    str r1, [r2, #16]
+    cmp r0, #7
+    bne return_to_kernel
+    mrc p15, 0, r0, c6, c0, 0
+    mrc p15, 0, r1, c5, c0, 0
+    str r0, [r2, #20]
+    str r1, [r2, #24]
+
+return_to_kernel:
+    cpsid if, #0x13
+    ldr r12, [sp, #32]        @ Restore the supervisor's interrupt masks
+    msr cpsr_cxsf, r12
+    ldr r0, =user_active
+    mov r1, #0
+    str r1, [r0]
+slice_done:
+    ldr r0, =timer_stats
+    ldr r0, [r0]
+    ldr r1, =user_probe
+    ldr r2, =boot_status
+    push {r0-r3}              @ Timer mode, probe PC, target and padding
+    ldr r0, =user_data
+    mov r1, #2
+    push {r0, r1}
+    ldr r0, =user_report
+    mov r1, #7
+    ldr r2, =event_state
+    ldr r3, =STATE_WORDS
+    bl user_result
+    add sp, sp, #24
+    pop {r4-r12, pc}

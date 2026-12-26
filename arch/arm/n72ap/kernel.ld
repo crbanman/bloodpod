@@ -7,7 +7,18 @@ MEMORY {
 }
 
 SECTIONS {
-    .text : { KEEP(*(.text.boot)) *(.text*) text_end = .; . = ALIGN(4K); } > kernel
+    .text : {
+        KEEP(*(.text.boot))
+        . = ALIGN(4K);
+        user_text = .;
+        KEEP(*(.user .text.user_main))
+        ASSERT(. <= user_text + 4K, "user program exceeds one page")
+        . = user_text + 4K;
+        *(.text*)
+        text_end = .;
+        . = ALIGN(4K);
+    } > kernel
+    ASSERT(user_main >= user_text && user_main < user_text + 4K, "user entry outside user text")
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
     .note.gnu.build-id : ALIGN(4) { ro_start = .; build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
@@ -43,6 +54,8 @@ SECTIONS {
         LONG(stack_top)
         LONG(ORIGIN(display))
         LONG(ORIGIN(display) + LENGTH(display))
+        LONG(user_text)
+        LONG(user_data)
         layout_words = ABSOLUTE((. - page_layout) / 4);
     } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
@@ -62,8 +75,12 @@ SECTIONS {
         bss_end = .;
         . += LENGTH(display);
         snapshot_words = ABSOLUTE((. - snapshot) / 4);
+        /* Private user data and descending stack end at the table boundary. */
+        . = ALIGN(. + 4K, 16K) - 4K;
+        user_data = .;
+        . += 4K;
+        user_stack_top = .;
         /* One 16 KiB first-level table and up to 16 coarse tables. */
-        . = ALIGN(16K);
         page_tables = .;
         . += 32K;
         table_words = ABSOLUTE((. - page_tables) / 4);

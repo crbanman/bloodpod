@@ -11,10 +11,6 @@ constraints in the architecture notes.
 - **Storage.** Identify the storage hardware and layout using read-only probes.
 - **Audio.** Initialize the audio hardware and play a PCM sample through the headphone jack.
 
-## Kernel and shell
-
-- **Execution control.** Run a built-in user-mode program, preempt a busy loop and return to Home after a user fault.
-
 ## Remaining hardware checks
 
 - Trace why a completed DFU transfer occasionally returns to U-Boot until the same image is sent again.

@@ -31,14 +31,21 @@ priv fn map_pages(mut tables: [u32], base: u32, next: u32, start: u32, end: u32,
 // Leave all unused RAM, including the three stack guards, unmapped.
 @export("build_pages")
 pub fn build_pages(mut tables: [u32], layout: [u32]) -> u32 {
-    if tables.len < 4096 || layout.len != 10 { return 0 }
+    if tables.len < 4096 || layout.len != 12 { return 0 }
     let base = layout[3]
     let ro = RAM_PAGE | READ_ONLY
     let data = RAM_PAGE | XN
-    // Text, constants and touch image, writable BSS, then the tables.
-    let next = map_pages(mut tables, base, 4096, layout[0], layout[1], ro)
+    // APX:AP=110 is read-only at both levels. Only the user stack
+    // and counter page has AP=11 (user RW), always execute-never.
+    let code = layout[10]
+    let scratch = layout[11]
+    if code <= layout[0] || code >= layout[1] || scratch <= layout[2] || scratch >= base || base - scratch != PAGE { return 0 }
+    let next = map_pages(mut tables, base, 4096, layout[0], code, ro)
+    next = map_pages(mut tables, base, next, code, code + PAGE, 0x262)
+    next = map_pages(mut tables, base, next, code + PAGE, layout[1], ro)
     next = map_pages(mut tables, base, next, layout[1], layout[2], ro | XN)
-    next = map_pages(mut tables, base, next, layout[2], base, data)
+    next = map_pages(mut tables, base, next, layout[2], scratch, data)
+    next = map_pages(mut tables, base, next, scratch, base, 0x73)
     next = map_pages(mut tables, base, next, base, layout[4], ro | XN)
     for i in 4..7 {
         next = map_pages(mut tables, base, next, layout[i] + PAGE, layout[i + 1], data)

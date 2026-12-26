@@ -65,6 +65,7 @@ kernel: build/arm/casts/sysroot.k2
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
 	clang $(ARM) -c $(BOARD)/panic.S -o build/obj/panic.o
+	clang $(ARM) -c $(BOARD)/user.S -o build/obj/user.o
 	clang $(ARM) -c $(BOARD)/irq.S -o build/obj/irq.o
 	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
 	clang $(ARM) -c $(BOARD)/usb.S -o build/obj/usb.o
@@ -118,9 +119,9 @@ define check_frames
 endef
 
 smoke: fit
-	rm -f build/{contact,timeout,home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
+	rm -f build/{contact,timeout,home,user-home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
-	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb
+	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb && cmp marker.xrgb user-home.xrgb
 	python3 tests/panic.py
 	python3 tests/screenshot.py
 	# QEMU 10.2 ignores XN on ARMv6. Check the same image with an ARMv7 short-descriptor walker.
