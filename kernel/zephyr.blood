@@ -53,8 +53,7 @@ priv fn touch_error(mut s: [u32], p: [u32]) -> u32 {
 // State words: next phase, display value, post-transfer delay in us, packet
 // limit, sequence command, pending payload length, consecutive failures,
 // last bad reply, displayed value and last time a contact was visible.
-@export("touch_step")
-pub fn touch_step(mut s: [u32], mut p: [u32], cal: [u32]) -> u32 {
+priv fn touch_step(mut s: [u32], mut p: [u32], cal: [u32]) -> u32 {
     let phase = s[0]
     s[2] = 0
     s[0] = phase + 1

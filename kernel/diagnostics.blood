@@ -1,0 +1,70 @@
+// Shared with USB. Header words 0..5 are configuration, newest sequence,
+// retained count, bad replies, good reports and last fault. Words 6..15 are
+// touch timing and reply scratch. Each of the 64 records occupies 12 words.
+@overflow(wrap)
+priv fn record(mut log: [u32], now: u32, kind: u32, detail: u32, retries: u32) {
+    log[1] += 1
+    if log[2] < 64 { log[2] += 1 }
+    let i = 16 + (log[1] & 63) * 12
+    log[i] = log[1]
+    log[i + 1] = now
+    log[i + 2] = kind | log[13]
+    log[i + 3] = detail
+    log[i + 4] = log[12]
+    log[i + 5] = retries
+    log[i + 6] = log[6] - log[7]
+    log[i + 7] = now - log[6]
+    for j in 0u32..4u32 { log[i + 8 + j] = log[8 + j] }
+}
+
+// Capture the length reply before the in-place SPI buffer becomes a data request.
+// GPIO 85 is active low. Sample both when starting a read and at the reply.
+@export("traced_touch")
+@overflow(wrap)
+pub fn traced_touch(mut s: [u32], mut p: [u32], cal: [u32], mut log: [u32], now: u32, bank10: u32) -> u32 {
+    let phase = s[0]
+    let retries = s[6]
+    if phase == 0 { record(mut log, now, 1, 0, 0) }
+    if phase == 17 || phase == 18 {
+        log[6] = now
+        log[13] = (bank10 & 32) << 3
+    }
+    if phase == 19 {
+        log[12] = s[4]
+        log[13] |= (bank10 & 32) << 4
+        for j in 0u32..4u32 {
+            let i = 4 * j
+            log[8 + j] = little16(p, i) | (little16(p, i + 2) << 16)
+        }
+    }
+    let action = touch_step(mut s, mut p, cal)
+    if action == 0xffffffff {
+        log[5] = s[1]
+        record(mut log, now, 5, s[1], 0)
+    } else if action == 0 {
+        if s[6] != 0 {
+            log[3] += 1
+            log[5] = s[7]
+            // A stuck line must not evict the start of a burst immediately.
+            let n = s[6]
+            if n & (n - 1) == 0 || (n == 101 && retries != 101) {
+                record(mut log, now, 2, s[7], n)
+            }
+        } else {
+            if phase == 20 { log[4] += 1 }
+            if retries != 0 { record(mut log, now, 3, phase, retries) }
+            if phase == 20 && log[4] == 1 { record(mut log, now, 4, s[5], 0) }
+        }
+        log[7] = now
+    }
+    action
+}
+
+// A bus timeout stops the driver before the next protocol step.
+@export("spi_timeout")
+pub fn spi_timeout(mut log: [u32], now: u32, phase: u32) -> u32 {
+    let fault = 0x41000000 | (phase << 16)
+    log[5] = fault
+    record(mut log, now, 6, fault, 0)
+    fault
+}

@@ -1,0 +1,98 @@
+// EP0 only. Descriptors are little-endian words for the uncached DMA buffer.
+// 1209:0001 is shared by private experiments. Never ship this VID/PID.
+priv fn descriptor(mut tx: [u32], value: u32, language: u32) -> u32 {
+    if value == 0x0301 && language == 0x0409 {
+        tx[0] = 0x00420312
+        tx[1] = 0x006f006c
+        tx[2] = 0x0064006f
+        tx[3] = 0x006f0050
+        tx[4] = 0x64
+        return 18
+    }
+    if language != 0 { return 0xffffffff }
+    match value {
+        0x0100 => {
+            tx[0] = 0x02000112
+            tx[1] = 0x40000000
+            tx[2] = 0x00011209
+            tx[3] = 0x01000100
+            tx[4] = 0x0100
+            18
+        }
+        0x0200 | 0x0700 => {
+            tx[0] = 0x00120009 | value
+            tx[1] = 0x80000101
+            tx[2] = 0x00040932
+            tx[3] = 0x42ff0000
+            tx[4] = 0x0001
+            18
+        }
+        0x0300 => {
+            tx[0] = 0x04090304
+            4
+        }
+        0x0600 => {
+            tx[0] = 0x0200060a
+            tx[1] = 0x40000000
+            tx[2] = 1
+            10
+        }
+        _ => 0xffffffff
+    }
+}
+
+// Two setup words: bmRequestType/bRequest/wValue and wIndex/wLength.
+// Return a single packet length, STALL, SET_ADDRESS or deferred restart.
+@export("usb_setup")
+@overflow(wrap)
+pub fn usb_setup(mut log: [u32], mut tx: [u32], request: u32, params: u32, now: u32) -> u32 {
+    let stall = 0xffffffffu32
+    let op = request & 0xffff
+    let value = request >> 16
+    let index = params & 0xffff
+    let size = params >> 16
+    if op == 0x0680 && size != 0 {
+        let n = descriptor(mut tx, value, index)
+        if n == stall { return stall }
+        return if n < size { n } else { size }
+    }
+    if op == 0x0500 && value < 128 && params == 0 && log[0] == 0 { return 0x10000 | value }
+    if op == 0x0900 && value <= 1 && params == 0 {
+        log[0] = value
+        return 0
+    }
+    if request == 0x0880 && params == 0x10000 {
+        tx[0] = log[0]
+        return 1
+    }
+    if request == 0x80 && params == 0x20000 {
+        tx[0] = 0
+        return 2
+    }
+    if log[0] != 1 { return stall }
+    if request == 0x0a81 && params == 0x10000 {
+        tx[0] = 0
+        return 1
+    }
+    if request == 0x0b01 && params == 0 { return 0 }
+    if request == 0x81 && params == 0x20000 {
+        tx[0] = 0
+        return 2
+    }
+    if request == 0x425051c0 && params == 0x200000 {
+        tx[0] = 0x444f5042 // BPOD
+        tx[1] = 1
+        tx[2] = now
+        for i in 1..6 { tx[2 + i] = log[i] }
+        return 32
+    }
+    if op == 0x52c0 && size == 48 {
+        let id = value | (index << 16)
+        if log[1] - id >= log[2] { return stall }
+        let base = 16 + (id & 63) * 12
+        for i in 0u32..12u32 { tx[i] = log[base + i] }
+        return 48
+    }
+    if request == 0x42505340 && params == 0x7253 { return 0x20000 }
+    stall
+}

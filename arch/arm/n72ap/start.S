@@ -72,6 +72,9 @@ draw:
 poll_timer:
     cmp r9, #0
     blne touch_poll
+    bl usb_poll
+    cmp r0, #1
+    beq restart
     ldr r8, [r4]
     ldr r0, =controls
     ldr r3, =0x3cf00000
@@ -149,3 +152,19 @@ __aeabi_memset:
     bne 1b
     bx lr
 .size __aeabi_memset, . - __aeabi_memset
+
+.section .text.delay, "ax"
+.global delay_us
+@ Timer F subtraction also works across wrap. Bound spins if the clock stops.
+delay_us:
+    ldr r1, =0x3c7000b4
+    ldr r2, [r1]
+    mov r12, r0, lsl #8
+1:
+    ldr r3, [r1]
+    sub r3, r3, r2
+    cmp r3, r0
+    bxhs lr
+    subs r12, r12, #1
+    bne 1b
+    bx lr

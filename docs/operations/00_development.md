@@ -7,7 +7,7 @@ run `blood toolchain install 0.0.22`. Check `blood --version` from the root.
 On Ubuntu, install missing host tools with the following command.
 
 ```sh
-sudo apt-get install --no-install-recommends make git binutils clang lld qemu-system-arm gdb-multiarch u-boot-tools device-tree-compiler
+sudo apt-get install --no-install-recommends make git python3 binutils clang lld qemu-system-arm gdb-multiarch u-boot-tools device-tree-compiler
 ```
 
 The first build fetches [the pinned compiler source](../../toolchain/build.mk),
@@ -62,7 +62,7 @@ The MB-class test iPod has a modified loader that accepts recovery U-Boot.
 The picker defaults to Linux after five seconds. Holding Volume Down at
 startup selects iOS. A normal BloodPod restart followed by the default choice
 brought back the [U-Boot USB interface](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/recovery.md)
-after about 16 seconds. BloodPod itself has no USB service.
+after about 16 seconds. BloodPod exposes a separate diagnostics device after boot.
 
 Install `dfu-util` on the host for physical tests. Once U-Boot is waiting,
 run `make deploy`. It runs `make verify`, checks for a single `05ac:ff00`
@@ -74,6 +74,33 @@ On the test iPod, `dfu-util` 0.11 can exit with status 251 after a successful tr
 The [deployment script](../../tools/deploy.sh) warns on 251 only if it sees
 `100%`, `Done!` and `Resetting USB` in order. Other errors stop deployment.
 Confirm the console appears on the device before assuming a boot succeeded.
+
+### Live USB diagnostics
+
+Use [the Linux host tool](../../tools/bloodpod.py) with Python 3.9+ and
+read/write access to the USB device node. The development board uses the
+[shared private test ID](https://pid.codes/1209/0001/) `1209:0001`. Do not ship
+this ID or grant blanket permissions based on it. The tool requires exactly
+one matching product named BloodPod and checks its protocol signature.
+
+| Command | Effect |
+| --- | --- |
+| `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
+| `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
+| `python3 tools/bloodpod.py restart` | Request a watchdog restart into the picker |
+
+If the USB node is root-only, run the command as `sudo python3 -I tools/bloodpod.py log`
+or substitute the desired operation. Restart needs a responsive kernel and
+drops the in-memory log. Capture it first. Once U-Boot returns, use the
+usual deployment command. No host command changes the picker's default.
+
+`timer` and event times are 32-bit Timer F microseconds. `frames` counts valid
+data reports and `errors` counts rejected replies, including retries. A burst
+logs its first failure, powers of two, the sustained fault and recovery.
+`irq` samples the physical line at query start and reply. Low means ready.
+`gap` measures time since the previous transaction group ended. `elapsed`
+runs from the start of the query to the event. `len_reply` is the full
+16-byte length response. Coordinates and calibration data stay off USB.
 
 ### Touchscreen RAM test
 

@@ -25,6 +25,7 @@ verify: test smoke
 test:
 	blood test
 	bash tests/deploy.sh
+	python3 tests/diagnostics.py
 
 # The only target that sends an image to physical hardware.
 deploy: verify
@@ -51,6 +52,7 @@ kernel: $(ARM_BLOOD)
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
 	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
+	clang $(ARM) -c $(BOARD)/usb.S -o build/obj/usb.o
 	ld.lld -m armelf --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
 
 ifneq ($(wildcard .local/fit-tools/usr/bin/mkimage),)

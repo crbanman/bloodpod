@@ -1,0 +1,52 @@
+test "EP0 honors descriptor lengths and rejects unknown descriptors" {
+    let log: [u32; 784] = [0; 784]
+    let tx: [u32; 16] = [0; 16]
+    assert(usb_setup(mut log[..], mut tx[..], 0x01000680, 8 << 16, 0) == 8)
+    assert(usb_setup(mut log[..], mut tx[..], 0x02000680, 255 << 16, 0) == 18)
+    assert(tx[0] == 0x00120209 && tx[3] == 0x42ff0000)
+    assert(usb_setup(mut log[..], mut tx[..], 0x03010680, 0xff0409, 0) == 18)
+    assert(tx[0] == 0x00420312)
+    assert(usb_setup(mut log[..], mut tx[..], 0x03ee0680, 0xff0000, 0) == 0xffffffff)
+}
+
+test "restart requires configured USB and the exact no-data request" {
+    let log: [u32; 784] = [0; 784]
+    let tx: [u32; 16] = [0; 16]
+    assert(usb_setup(mut log[..], mut tx[..], 0x42505340, 0x7253, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], 0x10900, 0, 0) == 0)
+    for i in 0u32..32u32 {
+        let bit = 1u32 << i
+        assert(usb_setup(mut log[..], mut tx[..], 0x42505340 ^ bit, 0x7253, 0) != 0x20000)
+        assert(usb_setup(mut log[..], mut tx[..], 0x42505340, 0x7253 ^ bit, 0) != 0x20000)
+    }
+    assert(usb_setup(mut log[..], mut tx[..], 0x42505340, 0x7253, 0) == 0x20000)
+}
+
+test "log reads reject overwritten and future sequences across wrap" {
+    let log: [u32; 784] = [0; 784]
+    let tx: [u32; 16] = [0; 16]
+    log[0] = 1
+    log[1] = 0xffffffc0
+    for i in 0u32..65u32 { record(mut log[..], i, 2, 0x40140000, i) }
+    assert(log[1] == 1 && log[2] == 64)
+    assert(usb_setup(mut log[..], mut tx[..], 0xffc152c0, 0x30ffff, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], 0xffc252c0, 0x30ffff, 0) == 48)
+    assert(tx[1] == 1 && tx[3] == 0x40140000)
+    assert(usb_setup(mut log[..], mut tx[..], 0x252c0, 0x300000, 0) == 0xffffffff)
+}
+
+test "idle length failure retains raw bytes, data-ready samples and recovery" {
+    let log: [u32; 784] = [0; 784]
+    let s: [u32; 10] = [18, 0, 0, 128, 0x1eb, 0, 0, 0, 0, 0]
+    let p: [u32; 16] = [0; 16]
+    assert(traced_touch(mut s[..], mut p[..], [], mut log[..], 0xfffffff0, 0) == 0xc0010)
+    clear_packet(mut p[..], 16)
+    assert(traced_touch(mut s[..], mut p[..], [], mut log[..], 64, 32) == 0)
+    assert(log[3] == 1 && log[5] == 0x40140000)
+    assert(log[30] == 0x202 && log[32] == 0x1eb && log[35] == 80)
+    assert(traced_touch(mut s[..], mut p[..], [], mut log[..], 2600, 0) == 0xc0010)
+    assert(traced_touch(mut s[..], mut p[..], [], mut log[..], 2680, 0) == 0xc0010)
+    command_packet(mut p[..], 0xeb, 16)
+    assert(traced_touch(mut s[..], mut p[..], [], mut log[..], 2760, 0) == 0)
+    assert(log[1] == 2 && log[42] == 3 && log[48] == 0xeb)
+}

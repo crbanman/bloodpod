@@ -5,11 +5,6 @@ constraints in the architecture notes.
 
 ## Next
 
-### USB diagnostics
-- Stream a bounded kernel log to the host, starting with touch errors and recovery.
-- Trace intermittent Zephyr2 length errors (`4014`) against data-ready timing and frame sequence.
-- Allow the host to request a restart into the picker while BloodPod is responsive.
-
 ### Remaining hardware checks
 - After a hardware reset from a hung kernel, load a replacement FIT over USB and confirm it boots.
 

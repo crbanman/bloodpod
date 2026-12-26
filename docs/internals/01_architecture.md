@@ -49,9 +49,9 @@ are active low on pins 74 and 96. Home and Power are active high on 97 and 98.
 [Blood](../../kernel/controls.blood) uses four zeroed words in BSS and waits for
 50 ms of idle input so keys held through the picker cannot trigger a restart.
 
-Only after a completed hold and stable release does startup follow
+After a completed hold and stable release or an acknowledged host restart, startup follows
 [N72 U-Boot](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx.c)
-and write 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L983-L991)
+and writes 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L983-L991)
 at 0x3c800000. If execution continues, the CPU parks with status 4.
 This requires a running kernel and leaves the boot selection unchanged.
 
@@ -66,7 +66,10 @@ combined bytes with its kernel hash.
 
 [Board code](../../arch/arm/n72ap/spi4.S) relies on U-Boot for the touch power
 rail. It ungates SPI4, controls reset and chip select on pins 86 and 87 and polls
-active-low pin 109 after the first frame. The [mode 3 FIFO](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/spi/spi-s5l8720.c#L207-L280)
+active-low GPIO 85 after the first frame. The device tree gives interrupt
+109. The [pin controller](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/pinctrl/pinctrl-s5l8720.c#L417-L432)
+subtracts 24 to obtain the GPIO number. Polling pin 109 reads a different
+line and can cause repeated all-zero replies while the panel is idle. The [mode 3 FIFO](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/spi/spi-s5l8720.c#L207-L280)
 holds 16 bytes. Each received byte replaces its transmitted word in a 1024-word
 scratch buffer. Only the larger firmware transfer uses packed bytes and discards
 the reply. A timeout deasserts chip select and disables touch polling.
@@ -82,6 +85,26 @@ driver waits 2.5 ms and checks data-ready again. For alternating reads it
 discards a stale reply and repeats the same sequence until a valid frame
 or idle response arrives.
 
+## USB diagnostics
+
+After touch startup, [the board driver](../../arch/arm/n72ap/usb.S) brings up
+the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-otg-phy.c)
+and polls DWC2 endpoint zero. Only two fixed 64-byte buffers are used for
+DMA. This assumes identity mapping and disabled caches. Clock and controller
+setup waits are bounded so the button loop can still run without a host.
+
+[Blood](../../kernel/usb.blood) handles one-packet control requests. The
+private test ID is shared. The host checks the product and the `BPOD` v1
+signature before requesting a restart. Any connected host can issue that
+request on a configured device. Use a trusted USB host. The board waits for
+the IN status completion before writing the watchdog. A bus reset cancels
+the request and clears configuration while preserving recent events.
+
+[The log](../../kernel/diagnostics.blood) stores 64 fixed-size records in BSS.
+The host reads by sequence number. Reads never consume an entry. The device
+stalls requests outside the retained window so an overwritten slot cannot
+silently masquerade as the requested event.
+
 ## What the boot tests cover
 
 `make smoke` loads the extracted kernel directly. `make uboot-smoke` starts the
@@ -91,7 +114,9 @@ panel responses in flat RAM. U-Boot programs the display window, processes the
 FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb).
 The tests observe the watchdog write in RAM. The direct boot also injects
 a stalled SPI transfer and a synthetic touch through the FIFO registers.
-It checks the resulting error and contact frames. QEMU cannot confirm panel scanout,
+It checks the resulting error and contact frames. [Synthetic USB events](../../tests/usb.gdb)
+check the endpoint buffers, log access and restart acknowledgement. QEMU
+cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 
 The standard build boots a valid staged FIT immediately. Otherwise it offers

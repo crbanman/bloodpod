@@ -10,6 +10,10 @@ uses the iPod’s own firmware and calibration to show the first contact’s coo
 On the configured test iPod, Power + Volume Up restarts into the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 
+[USB diagnostics](docs/operations/00_development.md#live-usb-diagnostics)
+let a Linux host follow the kernel log and restart a responsive iPod.
+The USB ID is for private testing only.
+
 ## Run locally
 
 Install the [development tools](docs/operations/00_development.md) and run the kernel checks.

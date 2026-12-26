@@ -15,7 +15,7 @@ set $gpio = 0x3cf001e0
 set {unsigned int}0x3c500058 = 0xffffffff
 set {unsigned int}0x3c50006c = 0xffffffff
 check_frame
-if *(unsigned int*)$gpio != 0xd0500 || *(unsigned int*)0x3c500058 != 0xffffffef || *(unsigned int*)0x3c50006c != 0xffefffff
+if *(unsigned int*)$gpio != 0xa0500 || *(unsigned int*)0x3c500058 != 0xffffffef || *(unsigned int*)0x3c50006c != 0xffefffff
     echo Incorrect SPI4 gate or input configuration\n
     quit 1
 end
@@ -31,13 +31,13 @@ set {unsigned int}$s = 18
 set {unsigned int}($s + 12) = 128
 set {unsigned int}($s + 16) = 0x1eb
 set $r9 = 1
-set {unsigned int}0x3cf001a4 = 32
+set {unsigned int}0x3cf00144 = 32
 check_frame
 if *(unsigned int*)$s != 18
     echo Read a frame while data-ready was high\n
     quit 1
 end
-set {unsigned int}0x3cf001a4 = 0
+set {unsigned int}0x3cf00144 = 0
 set $index = 0
 hbreak *rx_poll
 set $rx_break = $bpnum

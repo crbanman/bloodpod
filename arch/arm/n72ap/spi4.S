@@ -9,6 +9,7 @@
 
 .section .bss, "aw", %nobits
 .balign 4
+.global touch_state
 touch_state:
     .space 40
 packet:
@@ -21,7 +22,7 @@ packet:
 touch_poll:
     cmp r9, #1
     bne touch_active
-    ldr r0, =0x3cf001a4
+    ldr r0, =0x3cf00144
     ldr r0, [r0]
     tst r0, #32
     bne refresh_touch
@@ -35,9 +36,17 @@ touch_active:
     mov r3, #1024
     ldr r6, =touch_image + 4
     mov r7, #256
+    ldr r5, =0x3cf00144
+    ldr r5, [r5]
+    sub sp, sp, #8
+    str r8, [sp]
+    str r5, [sp, #4]
+    ldr r5, =diagnostics
+    ldr r12, =DIAG_WORDS
+    push {r5, r12}
     push {r6, r7}
-    bl touch_step
-    add sp, sp, #8
+    bl traced_touch
+    add sp, sp, #24
     mov r6, r0
     cmn r6, #1
     beq disabled
@@ -82,10 +91,13 @@ refresh_touch:
     bl paint_touch
     pop {r7, r8, r12, pc}
 timed_out:
-    ldr r2, [r4]
-    mov r2, r2, lsl #16
-    orr r2, r2, #0x41000000
-    str r2, [r4, #4]
+    ldr r0, =diagnostics
+    ldr r1, =DIAG_WORDS
+    ldr r2, =TIMER
+    ldr r2, [r2]
+    ldr r3, [r4]
+    bl spi_timeout
+    str r0, [r4, #4]
     b disabled
 
 init_spi:
@@ -94,7 +106,7 @@ init_spi:
     str r1, [r0]
     ldr r1, =0xa060f         @ GPIO 86 reset high
     str r1, [r0]
-    ldr r1, =0xd0500         @ GPIO 109 data-ready input, active low
+    ldr r1, =0xa0500         @ IRQ 109 - 24 = GPIO 85, active low
     str r1, [r0]
     ldr r0, =0x3c500000
     ldr r1, [r0, #0x58]
@@ -104,20 +116,6 @@ init_spi:
     bic r1, r1, #0x100000
     str r1, [r0, #0x6c]
     b settle
-
-@ Timer F subtraction also works across wrap. Bound spins if the clock stops.
-delay_us:
-    ldr r1, =TIMER
-    ldr r2, [r1]
-    mov r12, r0, lsl #8
-1:
-    ldr r3, [r1]
-    sub r3, r3, r2
-    cmp r3, r0
-    bxhs lr
-    subs r12, r12, #1
-    bne 1b
-    bx lr
 
 @ r0 buffer, r1 count, r2 divider. The firmware is packed and transmit-only.
 @ Other exchanges replace sent words in place, keeping <=16 bytes in flight.
