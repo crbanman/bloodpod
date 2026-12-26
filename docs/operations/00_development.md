@@ -28,6 +28,25 @@ The [boot test](../../tests/boot.gdb) uses a local Unix socket. It requires no
 firmware, device connection or network listener. Override `QEMU` and `GDB` on the
 make command line for custom executables.
 
+## Optional N72 U-Boot check
+
+```sh
+sudo apt-get install --no-install-recommends build-essential gcc-arm-none-eabi \
+    binutils-arm-none-eabi bc bison flex libssl-dev python3-setuptools swig
+make -j4 uboot-smoke
+```
+
+`make uboot` builds just the loader at `build/uboot/out/u-boot.bin`. The
+[build rule](../../toolchain/uboot.mk) checks out N72 v1.0.0 under `build/uboot/src`,
+checks the commit and requires a clean source tree. U-Boot stays a separate
+GPL-licensed binary outside the BloodPod FIT.
+
+`make uboot-smoke` runs U-Boot twice in QEMU. With no image staged, it checks
+the configured USB download target before enumeration. With the FIT staged,
+it compares the loaded kernel byte for byte and runs the same frame checks as
+`make smoke`. Inspect the resulting frames in `build/uboot/`. Neither command
+accesses a USB device.
+
 ## Expected display
 
 The left half is red. The right half is green above blue. A white 32 × 32 square

@@ -6,8 +6,9 @@ constraints in the architecture notes.
 ## Next
 
 ### First frame on the iPod
-- Confirm a compatible N72 U-Boot setup and a reliable return to iOS on the early board.
-- During an approved RAM-only boot, check the loader handoff and compare the panel with both emulator frames. Confirm the square keeps blinking and return to iOS.
+- Confirm a RAM-only way to start N72 U-Boot on the early board.
+- Verify USB reconnect after a reset and the ability to load a replacement image even if the previous kernel hangs.
+- On an approved hardware boot, compare both frames with QEMU and confirm the square keeps blinking.
 
 ## Deferred
 

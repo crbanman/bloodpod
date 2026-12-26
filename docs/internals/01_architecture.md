@@ -33,6 +33,20 @@ length in pixels. The kernel polls [Timer F](https://github.com/n72-linux/u-boot
 at 0x3c7000b4 and redraws when bit 19 of elapsed microseconds changes. It never
 writes display or timer registers.
 
-The [boot test](../../tests/boot.gdb) loads the extracted kernel into flat RAM
-and supplies register values there. It bypasses U-Boot. Only a hardware test
-can confirm RAM availability, register readback, clock rate and panel scanout.
+## What the boot tests cover
+
+`make smoke` loads the extracted kernel directly. `make uboot-smoke` starts the
+[upstream loader](https://github.com/n72-linux/u-boot/tree/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084)
+at 0x0b000000. [GDB](../../tests/n72.gdb) supplies synthetic timer, GPIO and
+panel responses in flat RAM. U-Boot programs the display window, processes the
+FIT and enters BloodPod. Both paths run the [kernel checks](../../tests/boot.gdb).
+Neither confirms panel scanout or physical timing.
+
+Without a staged FIT, [the fallback test](../../tests/dfu.gdb) checks that U-Boot
+selects one USB DFU target covering 16 MiB of RAM at 0x09000000. This interface
+exists only while U-Boot is running. A valid FIT boots automatically, so a hung
+kernel can prevent another download if the same image is staged again at reset.
+Recovery needs a repeatable way to start U-Boot with the staging area empty.
+The [upstream installation guide](https://github.com/n72-linux/n72-linux/blob/main/docs/guide/installation.md)
+covers persistent dual boot on MC units. A RAM-only entry path on early MB units
+remains unconfirmed.

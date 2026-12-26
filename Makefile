@@ -2,6 +2,7 @@ SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := verify
 include toolchain/build.mk
+include toolchain/uboot.mk
 
 ARM := --target=armv6-none-eabi -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
 BOARD := arch/arm/n72ap
@@ -14,7 +15,7 @@ endif
 QEMU ?= qemu-system-arm
 GDB ?= gdb-multiarch
 
-.PHONY: verify test kernel fit smoke toolchain-test
+.PHONY: verify test kernel fit smoke uboot-smoke toolchain-test
 
 verify: test smoke
 	blood check
@@ -63,14 +64,34 @@ fit: kernel
 	cmp build/bloodpod.bin build/kernel.raw
 	cmp build/n72ap.dtb build/board.dtb
 
-smoke: fit
-	rm -f build/{frame,marker,restored}.xrgb build/qemu.sock
-	# Flat RAM also covers the CLCD and timer addresses seeded by GDB.
+# Run one isolated ARM1176 guest. Flat RAM covers the registers simulated by GDB.
+define run_qemu
+	rm -f build/$@.sock
 	$(QEMU) -machine none -cpu arm1176 -m 1G -nodefaults -display none -S \
-	    -chardev socket,path=build/qemu.sock,server=on,wait=off,id=debug -gdb chardev:debug \
-	    -device loader,file=build/kernel.raw,addr=0x08010000,force-raw=on,cpu-num=0 & pid=$$!; \
-	trap 'kill "$$pid" 2>/dev/null || true; wait "$$pid" || true; rm -f build/qemu.sock' EXIT; \
-	for n in {1..100}; do [[ ! -S build/qemu.sock ]] || break; sleep 0.02; done; \
-	timeout -k 1s 10s $(GDB) -nx -batch build/bloodpod.elf -x tests/boot.gdb
-	sha256sum -c tests/frame.sha256
-	cmp build/frame.xrgb build/restored.xrgb
+	    -chardev socket,path=build/$@.sock,server=on,wait=off,id=debug -gdb chardev:debug \
+	    $(1) & pid=$$!; \
+	trap 'kill "$$pid" 2>/dev/null || true; wait "$$pid" || true; rm -f build/$@.sock' EXIT; \
+	for n in {1..100}; do [[ ! -S build/$@.sock ]] || break; sleep 0.02; done; \
+	timeout -k 1s 20s $(GDB) -nx -batch $(2) -ex 'set confirm off' \
+	    -ex 'target remote build/$@.sock' $(3)
+endef
+
+RAW_BOOT = -device loader,file=build/kernel.raw,addr=0x08010000,force-raw=on,cpu-num=0
+N72_BOOT = -device loader,file=$(UBOOT_OUT)/u-boot.bin,addr=0x0b000000,force-raw=on,cpu-num=0
+N72_FIT = -device loader,file=build/bloodpod.itb,addr=0x09000000,force-raw=on
+
+define check_frames
+	rm -f $(1)/{frame,marker,restored}.xrgb
+	$(call run_qemu,$(2),build/bloodpod.elf,$(3) -x tests/boot.gdb)
+	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
+endef
+
+smoke: fit
+	$(call check_frames,build,$(RAW_BOOT),-ex 'set $$uboot = 0')
+
+uboot-smoke: uboot fit
+	$(call run_qemu,$(N72_BOOT),$(UBOOT_OUT)/u-boot,-x tests/dfu.gdb)
+	rm -f build/uboot/loaded.bin
+	$(call check_frames,build/uboot,$(N72_BOOT) $(N72_FIT),\
+	    -ex 'set $$uboot = 1' -ex 'set $$kernel_size = '$$(stat -c %s build/kernel.raw))
+	cmp build/kernel.raw build/uboot/loaded.bin

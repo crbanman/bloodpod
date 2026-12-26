@@ -14,7 +14,9 @@ jobs:
       - name: Install ARM build and emulation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld qemu-system-arm gdb-multiarch u-boot-tools device-tree-compiler
+          sudo apt-get install -y --no-install-recommends clang lld qemu-system-arm gdb-multiarch \
+            u-boot-tools device-tree-compiler gcc-arm-none-eabi binutils-arm-none-eabi \
+            bc bison flex libssl-dev python3-setuptools swig
       - name: Install the pinned Blood release
         working-directory: ${{ runner.temp }}
         run: |
@@ -26,3 +28,4 @@ jobs:
           echo "$PWD/toolchain" >> "$GITHUB_PATH"
       - run: make toolchain-test
       - run: make verify
+      - run: make -j2 uboot-smoke

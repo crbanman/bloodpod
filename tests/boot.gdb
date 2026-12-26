@@ -1,13 +1,24 @@
 set pagination off
-set confirm off
-set architecture arm
-set endian little
-target remote build/qemu.sock
+set $fb = 0x0fc00000
+set $clcd = 0x38900000
+if $uboot
+    source tests/uboot.gdb
+else
+    cd build
+    set $timer = 0x3c7000b4
+    # The fast path loads the raw kernel and supplies the CLCD window.
+    set {unsigned int}$clcd = 1
+    set {unsigned int}($clcd + 0x1b10) = 1
+    set {unsigned int}($clcd + 0x20) = 0x200700
+    set {unsigned int}($clcd + 0x24) = $fb
+    set {unsigned int}($clcd + 0x28) = 320
+    set {unsigned int}($clcd + 0x2c) = 0
+    set {unsigned int}($clcd + 0x30) = 0x014001e0
+end
 if $pc != (unsigned int)&_start
-    echo Raw kernel loaded at the wrong address\n
+    echo Kernel loaded at the wrong address\n
     quit 1
 end
-set $fb = 0x0fc00000
 set $end = $fb + 320 * 480 * 4
 set {unsigned int}($fb - 4) = 0xabcde001
 set {unsigned int}$end = 0xabcde002
@@ -17,6 +28,59 @@ hbreak *halt
 hbreak *poll_timer
 hbreak *bad_entry
 
+set {unsigned int}$timer = 0xfff80000
+continue
+if $pc != (unsigned int)&paint || ($cpsr & 0xe0) != 0xc0
+    echo Expected ARM state with IRQ and FIQ masked\n
+    quit 1
+end
+if $sp != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
+    echo Stack or BSS initialization failed\n
+    quit 1
+end
+if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0
+    echo Invalid framebuffer pointer, pixel count or initial phase\n
+    quit 1
+end
+
+define check_frame
+    continue
+    if $pc != (unsigned int)&poll_timer || *(unsigned int*)&boot_status != 0
+        echo Kernel failed before timer poll\n
+        quit 1
+    end
+    if *(unsigned int*)($fb - 4) != 0xabcde001 || *(unsigned int*)$end != 0xabcde002
+        echo Framebuffer boundary overwritten\n
+        quit 1
+    end
+end
+check_frame
+dump binary memory frame.xrgb $fb $end
+
+# A stopped or early timer must not trigger another paint.
+check_frame
+set {unsigned int}$timer = 0xffffffff
+check_frame
+set {unsigned int}$timer = 0
+continue
+if $pc != (unsigned int)&paint || $r2 != 1
+    echo Missing marker after counter wrap\n
+    quit 1
+end
+check_frame
+dump binary memory marker.xrgb $fb $end
+set {unsigned int}$timer = 0x80000
+continue
+if $pc != (unsigned int)&paint || $r2 != 0
+    echo Marker did not switch off\n
+    quit 1
+end
+check_frame
+dump binary memory restored.xrgb $fb $end
+
+# Exercise rejection paths only after checking the original entry state.
+set {unsigned int}&boot_status = 0xdeadbeef
+set $pc = (unsigned int)&_start
 define reject_entry
     continue
     if $pc != (unsigned int)&bad_entry || *(unsigned int*)&boot_status != 0xdeadbeef
@@ -48,66 +112,6 @@ end
 reject_control 1
 reject_control 4
 reject_control 0x1000
-
-# QEMU has RAM at these addresses. Supply the values left by N72 U-Boot.
-set $clcd = 0x38900000
-set {unsigned int}$clcd = 1
-set {unsigned int}($clcd + 0x1b10) = 1
-set {unsigned int}($clcd + 0x20) = 0x200700
-set {unsigned int}($clcd + 0x24) = $fb
-set {unsigned int}($clcd + 0x28) = 320
-set {unsigned int}($clcd + 0x2c) = 0
-set {unsigned int}($clcd + 0x30) = 0x014001e0
-set $timer = 0x3c7000b4
-set {unsigned int}$timer = 0xfff80000
-continue
-if $pc != (unsigned int)&paint || ($cpsr & 0xe0) != 0xc0
-    echo Expected ARM state with IRQ and FIQ masked\n
-    quit 1
-end
-if $sp != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(unsigned int*)&boot_status != 0
-    echo Stack or BSS initialization failed\n
-    quit 1
-end
-if $r0 != $fb || $r1 != 320 * 480 || $r2 != 0
-    echo Invalid framebuffer pointer, pixel count or initial phase\n
-    quit 1
-end
-
-define check_frame
-    continue
-    if $pc != (unsigned int)&poll_timer || *(unsigned int*)&boot_status != 0
-        echo Kernel failed before timer poll\n
-        quit 1
-    end
-    if *(unsigned int*)($fb - 4) != 0xabcde001 || *(unsigned int*)$end != 0xabcde002
-        echo Framebuffer boundary overwritten\n
-        quit 1
-    end
-end
-check_frame
-dump binary memory build/frame.xrgb $fb $end
-
-# A stopped or early timer must not trigger another paint.
-check_frame
-set {unsigned int}$timer = 0xffffffff
-check_frame
-set {unsigned int}$timer = 0
-continue
-if $pc != (unsigned int)&paint || $r2 != 1
-    echo Missing marker after counter wrap\n
-    quit 1
-end
-check_frame
-dump binary memory build/marker.xrgb $fb $end
-set {unsigned int}$timer = 0x80000
-continue
-if $pc != (unsigned int)&paint || $r2 != 0
-    echo Marker did not switch off\n
-    quit 1
-end
-check_frame
-dump binary memory build/restored.xrgb $fb $end
 
 # Re-enter the same image and inject invalid arguments at the ABI boundary.
 set $pc = (unsigned int)&_start
