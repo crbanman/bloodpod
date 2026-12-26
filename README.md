@@ -1,30 +1,53 @@
 # BloodPod
 
-An experimental bare-metal operating system in [Blood](https://github.com/anomalyco/blood)
-for the second-generation iPod touch (N72AP).
+BloodPod is an experimental bare-metal operating system written in
+[Blood](https://github.com/anomalyco/blood). It boots from RAM on a
+second-generation iPod touch (N72AP).
 
-BloodPod boots from RAM on a physical N72AP. On the 320 × 480 display,
-Volume Up opens **System** for brightness controls, battery and kernel status.
-Volume Down opens the
-[diagnostics console](docs/operations/00_development.md#expected-display).
-Briefly press Home to return. The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
-uses the iPod’s own firmware and calibration for navigation and live coordinates.
+<p align="center">
+  <a href="docs/screenshots/tour.gif"><picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/home.png">
+    <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Files, System and Console, ending with a cancelled restart">
+  </picture></a>
+  <a href="docs/screenshots/files.png"><img src="docs/screenshots/files.png" width="160" alt="Files showing folders and files on the iPod’s System volume"></a>
+  <a href="docs/screenshots/system.png"><img src="docs/screenshots/system.png" width="160" alt="System showing uptime, interrupts, USB, battery voltage and brightness controls"></a>
+  <a href="docs/screenshots/console.png"><img src="docs/screenshots/console.png" width="160" alt="Console showing touch coordinates, the timer and all four hardware buttons"></a>
+</p>
+
+The [17-second tour](docs/screenshots/tour.gif) uses 320 × 480 screenshots
+captured over USB from the iPod. Open any image to see it at full size.
+
+## On the iPod
+
+- **[Home](docs/screenshots/home.png)** is the launcher. Press the Home
+  button briefly to return from any screen.
+- **[Files](docs/screenshots/files.png)** browses the System volume read-only
+  with the private NAND read program. Tap a folder to open it or **Up** to go
+  back. File contents and the Data volume stay closed.
+- **[System](docs/screenshots/system.png)** shows battery voltage, kernel
+  activity and brightness controls. Press Volume Up to open it.
+- **[Console](docs/screenshots/console.png)** shows live touch coordinates,
+  button presses and the hardware timer. Press Volume Down to open it.
+
+The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
+uses the iPod’s own firmware and calibration.
 After a minute without input the backlight turns off. Touch the screen or
 press a button to wake it, then release before using a control.
-
-With the private NAND read program, **Files** browses the iPod’s System
-volume read-only. Tap a folder to open it or **Up** to go back. File
-contents and the Data volume stay closed.
 
 Tap **Restart** and confirm, or press and release Power followed by Volume Up.
 On the configured test iPod this returns to the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 
+## Over USB
+
 [USB diagnostics](docs/operations/00_development.md#live-usb-diagnostics)
 let a Linux host [drive the shell](docs/operations/00_development.md#drive-the-shell-over-usb),
 [transfer data in RAM](docs/operations/00_development.md#transfer-data-in-ram),
 capture PNG screenshots, follow the kernel log, check timer wakeups and
-restart a responsive iPod. The `user-test` command runs a built-in
+restart a responsive iPod. Upload a short audio clip and tap **Play Sound**
+on Home to hear it through the [built-in speaker](docs/operations/00_development.md#built-in-speaker).
+
+The `user-test` command runs a built-in
 Blood program in user mode and checks preemption and recovery from a protected read.
 The USB ID is for private testing only.
 
