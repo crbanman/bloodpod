@@ -4,8 +4,8 @@
 priv const TRANSFER: u32 = 0x40000
 priv const REJECT: u32 = 0xffffffff
 
-// Running CRC32 in the same convention as zlib.crc32. A single call
-// processes at most one EP0 packet so the event loop keeps running.
+// Running CRC32 in the same convention as zlib.crc32. USB files use one
+// packet per call. NAND diagnostics check one fixed-size buffer at a time.
 priv fn packet_crc(previous: u32, packet: [u32], size: u32) -> u32 {
     let crc = previous ^ 0xffffffff
     for i in 0u32..size {

@@ -32,10 +32,15 @@ deploy: verify
 	mkdir -p build/symbols
 	id=$$(LC_ALL=C readelf -n build/bloodpod.elf | awk '/Build ID:/ {print $$3}'); \
 	    test "$${#id}" = 16; cp build/bloodpod.elf "build/symbols/$$id.elf"
+ifdef FMSS_DIR
+ifndef TOUCH_DIR
+	$(error FMSS_DIR requires TOUCH_DIR for the private FIT)
+endif
+endif
 ifdef TOUCH_DIR
 	umask 077; work=$$(mktemp -d /tmp/bloodpod-touch.XXXXXXXX); \
 	trap 'rm -rf "$$work"' EXIT; \
-	python3 tools/touch_fit.py "$(TOUCH_DIR)" "$$work"; \
+	python3 tools/touch_fit.py "$(TOUCH_DIR)" "$$work" "$(FMSS_DIR)"; \
 	bash tools/deploy.sh "$$work/bloodpod.itb"
 else
 	bash tools/deploy.sh

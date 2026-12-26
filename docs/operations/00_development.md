@@ -94,6 +94,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |
 | `python3 tools/bloodpod.py battery` | Read voltage, estimated capacity, USB power, charger state and sample number |
 | `python3 tools/bloodpod.py storage` | Temporarily enable FMSS clocks, reset and identify NAND on both chip selects, then restore the gates |
+| `python3 tools/bloodpod.py nand-page 0 128` | Compare two physical page reads on CE0 with the private NAND read program |
 | `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py user-test` | Run the built-in user program, check preemption and fault recovery, and return to Home |
@@ -106,8 +107,19 @@ usual deployment command. No host command changes the picker's default.
 
 Run [storage identification](../internals/01_architecture.md#nand-identification)
 with playback and user tests idle. It reads manufacturer and configuration
-bytes only. Unknown parts get no geometry estimate. No NAND pages or boot
-flash are accessed.
+bytes only. Unknown parts get no geometry estimate.
+
+For read-only page diagnostics, keep the N72 iOS 4.2.1 FMSS program zero
+(`read.seq`) outside the repository. Boot with
+`make deploy TOUCH_DIR=../bloodpod-device-backup/touch FMSS_DIR=../bloodpod-device-backup/storage`.
+The private builder checks the program and keeps write protection asserted.
+The ordinary and touch-only images reject page reads.
+
+`nand-page CE ROW` takes chip select 0 or 1 and a physical row from 0 to
+1048575 on that chip. A block spans 128 rows. The report distinguishes
+blank pages, matching reads and failures. Only checksums, status and
+recognized metadata fields reach the host. A decode failure can indicate
+a mismatched ECC layout. Neither command accesses boot flash.
 
 For a visible recovery check, open System or Console before running
 `user-test`. Look for `User read blocked` with nonzero preemptions and

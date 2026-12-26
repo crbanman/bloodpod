@@ -131,6 +131,6 @@ test "NAND identification requires the exact request and idle hardware" {
         assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 0) == REJECT)
         log[slot] = 0
     }
-    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 42) == FMSS_ID)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 42) == FMSS_REPORT)
     assert(log[15] == 42)
 }

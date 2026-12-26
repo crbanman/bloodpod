@@ -1,8 +1,8 @@
 // S5L8720 flash controller. The foreground owns both gates for the
-// duration of a single diagnostic request. Never run a sequencer program.
+// duration of a single diagnostic request. ID reads use the CPU only.
 priv const FMSS: u32 = 0x38a00000
 priv const FMSS_GATES: u32 = 0x220
-priv const FMSS_ID: u32 = 0x60000
+priv const FMSS_REPORT: u32 = 0x60000
 priv const FM_SELECT: u32 = 0x77001 // slow setup/hold, WP# asserted, all CEs off
 
 priv fn flash_wait(offset: u32, mask: u32, wanted: u32) -> bool needs { Board } {
@@ -81,11 +81,16 @@ priv fn flash_probe(mut tx: [u32]) -> u32 needs { Board } {
     0
 }
 
-// Result, last chip select, initial/final gates and two eight-byte IDs.
+// Result, chip select and initial/final gates prefix both reports.
 // A gated load can hang the bus. Check both clocks before touching FMSS.
 @export("storage_report")
-pub fn storage_report(mut tx: [u32]) -> u32 {
-    for i in 0..8 { tx[i] = 0 }
+pub fn storage_report(
+    mut tx: [u32], mut work: [u32], seq: [u32], base: u32, code: u32, request: u32, params: u32,
+) -> u32 {
+    for i in 0..16 { tx[i] = 0 }
+    let page = request & 0xffff == 0x6dc0
+    let length = if page { 64u32 } else { 32u32 }
+    if page && !read_program(seq) { tx[0] = 14; return length }
     provide { Board } {
         let gate = CLOCK + 0x48
         let before = Board.read(gate)
@@ -98,6 +103,13 @@ pub fn storage_report(mut tx: [u32]) -> u32 {
                 tx[0] = 2
             } else {
                 let result = flash_probe(mut tx)
+                if page && result == 0 {
+                    let known = intel_pair(tx)
+                    for i in 4..8 { tx[i] = 0 }
+                    tx[1] = (params >> 4) & 1
+                    tx[4] = ((params & 15) << 16) | (request >> 16)
+                    result = if known { read_pair(mut tx, mut work, base, code) } else { 15 }
+                }
                 tx[0] = result
                 if result != 3 { Board.write(FMSS + 0xc0c, Board.read(FMSS + 0xc0c)) }
             }
@@ -106,5 +118,5 @@ pub fn storage_report(mut tx: [u32]) -> u32 {
         tx[3] = Board.read(gate)
         if tx[3] & FMSS_GATES != before & FMSS_GATES { tx[0] = 13 }
     }
-    32
+    length
 }

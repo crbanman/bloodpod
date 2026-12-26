@@ -347,7 +347,7 @@ or idle response arrives.
 controller at 0x38a00000. USB request 0x6c (wValue 0x4250, wIndex 0x4944)
 returns four words for result, last chip select and the clock gate register
 before and after, followed by eight bytes each from CE0 and CE1. The host
-cannot supply commands or addresses. The [direct ID path](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/block/n72-nand/s5l8720-fmss-debug.c#L15-L70)
+cannot supply commands or DMA addresses. The [direct ID path](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/block/n72-nand/s5l8720-fmss-debug.c#L15-L70)
 uses only Reset and Read ID at address zero, with write protection asserted.
 Require both clocks gated on entry. Verify both open before accessing FMSS,
 refuse a busy sequencer and restore the gates even on timeout.
@@ -359,6 +359,35 @@ uses 8 KiB pages. Never infer page geometry from the board name alone.
 iOS reports 680 MiB for the system and 7,334,961,152 bytes for data.
 These are logical capacities. They do not establish physical offsets,
 bad-block mappings or the flash translation format.
+
+[Physical page diagnostics](../../kernel/nand.blood) use request 0x6d.
+The low 16 row bits go in wValue. The index is 0x4e00 with the CE in
+bit 4 and the high row bits in bits 0–3. Require both Intel IDs and
+the pinned [read program](https://github.com/n72-linux/n72-linux/blob/2d92a021247752b757a8c6cf9d0ac92f12f5e677/installer/n72_installer/extract.py).
+Only the private FIT fills its read-only slot. The builder clears WPB in
+the program's select instruction and checks both digests. The kernel
+checks its CRC and command operands before enabling clocks.
+
+The [FMSS sequencer](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/block/n72-nand/s5l8720-fmss.c#L257-L310)
+reads two 2 KiB chunks per page. This Intel part uses the iOS 4.2.1
+26-byte parity layout (mode 5). The reference board's 13-byte layout
+produces decode errors here. Status bit n in bits 0–16 means at least
+one sector needed n corrections. Bit zero includes clean sectors.
+
+The kernel starts two buffers with opposite fill patterns and compares
+all 4,096 data and 12 metadata bytes after ECC. The 64-byte reply adds
+the row, both statuses, data and metadata CRC32s, marker, signature or
+FTL type, spare type, vendor and three control block numbers to the probe
+header. USB exposes no raw page contents.
+
+The test iPod has a `411C` [VSVFL signature](https://github.com/iDroid-Project/openiBoot/blob/866562fdb1cfd019bcd77885c80fbf0af65d5c15/vfl.c#L134-L181)
+and [VSVFL contexts](https://github.com/iDroid-Project/openiBoot/blob/866562fdb1cfd019bcd77885c80fbf0af65d5c15/vfl-vsvfl/vsvfl.c#L5-L36)
+with vendor 0x110012. Require both 32-bit checksums before reporting
+their fields. FTL type 2 and three type 0x20 control pages with the
+[`CX01` header](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/block/n72-nand/n72-yaftl-core.c#L101-L120)
+identify YAFTL. Control block lists vary across generations and chip
+selects. Establish the newest valid context and remapping before using
+them for logical reads.
 
 ## USB diagnostics
 

@@ -91,3 +91,13 @@ end
 set *$gate = $saved_gate
 ack
 check_frame
+
+# An unprovisioned kernel must reject the page request before touching FMSS.
+set {unsigned int}$fm = 0x1234
+setup 0xffff6dc0 0x404e1f 64
+if $report[0] != 14 || *$gate != $saved_gate || *(unsigned int*)$fm != 0x1234
+    echo Missing firmware failed to block NAND page access\n
+    quit 1
+end
+ack
+check_frame

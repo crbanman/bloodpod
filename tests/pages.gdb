@@ -32,6 +32,7 @@ end
 deny_store &_start
 deny_store &build_id
 deny_store &user_main
+deny_store &nand_read_seq
 deny_store &touch_image
 deny_store &page_tables
 

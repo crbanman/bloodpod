@@ -1,0 +1,67 @@
+test "only the exact NAND page request selects a bounded row and CE" {
+    let log = empty_log()
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x6dc0, 0x404e00, 0) == FMSS_REPORT)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0xffff6dc0, 0x404e1f, 0) == FMSS_REPORT)
+    for bad in [0x404e20u32, 0x404f00, 0x204e00, 0x4e00] {
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x6dc0, bad, 0) == REJECT)
+    }
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x6d40, 0x404e00, 0) == REJECT)
+    log[AUDIO] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x6dc0, 0x404e00, 0) == REJECT)
+    let pair = [0u32, 0, 0, 0, 0x3ed5d789, 0x78, 0x3ed5d789, 0xffffffff]
+    assert(!intel_pair(pair[..]))
+    pair[7] = 0xffffff78
+    assert(intel_pair(pair[..]))
+    assert(!read_program([]))
+}
+
+test "separate DMA targets catch short reads and compare all data and metadata after ECC" {
+    let tx = [0u32; 16]
+    let buf = [0u32; 2080]
+    nand_list(mut buf[..], 0, 0x8020000, 1, 0xfffff)
+    nand_list(mut buf[..], NAND_STRIDE, 0x8021040, 1, 0xfffff)
+    assert(buf[0] == 0xfffff && buf[1] == 2 && buf[2] == 0x8020040 && buf[3] == 0x8020840)
+    assert(buf[1042] == 0x8021080 && buf[1043] == 0x8021880)
+    tx[5] = 1
+    tx[6] = 1
+    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    for i in 16u32..NAND_STRIDE { buf[i + NAND_STRIDE] = buf[i] }
+    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    for i in 8u32..11 { buf[i + NAND_STRIDE] = buf[i] }
+    tx[5] = 4
+    tx[6] = 2
+    assert(compare_pages(mut tx[..], buf[..]) == 0)
+    buf[2079] = 0
+    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    tx[5] = 0x10000000
+    assert(compare_pages(mut tx[..], buf[..]) == 22)
+    tx[6] = tx[5]
+    assert(compare_pages(mut tx[..], buf[..]) == 20)
+    assert(nand_status(0x40000001) == 19)
+    assert(nand_status(0) == 17)
+    assert(nand_status(0x10001) == 0)
+    assert(nand_status(0x20000000) == 21)
+    assert(nand_status(0x08000000) == 17)
+}
+
+test "VFL context checks wrap and reject either damaged checksum" {
+    let context = [0u32; 512]
+    context[0] = 0xffffffff
+    context[510] = 0xaabbccdc
+    context[511] = 0x55443322
+    assert(vfl_checks(context[..]))
+    context[510] += 1
+    assert(!vfl_checks(context[..]))
+    context[510] -= 1
+    context[511] -= 1
+    assert(!vfl_checks(context[..]))
+}
+
+test "YAFTL identification requires both a context header and the spare type" {
+    let header = [0x31305843u32, 0, 0, 0]
+    assert(page_marker(header[..], 0xffff1000) == 0)
+    assert(page_marker(header[..], 0xffff2000) == 3)
+}

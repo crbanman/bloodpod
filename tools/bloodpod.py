@@ -405,6 +405,58 @@ def battery(fd):
     print(f"Battery {percent}% estimated  {mv} mV  {power}  sample {sample}")
 
 
+def storage_result(result, ce, before, after):
+    faults = ("ok", "clocks already in use", "clock enable failed", "sequencer busy",
+              "buffer reset timeout", "controller reset timeout", "CE or write protection mismatch",
+              "NAND reset timeout", "Read ID timeout", "address timeout", "data timeout",
+              "FIFO timeout", "controller recovery failed", "clock restore failed",
+              "missing or invalid NAND read program", "unsupported NAND geometry",
+              "interrupt clear timeout", "sequencer error", "page read timeout",
+              "page decode failed", "uncorrectable ECC", "blank", "reads disagree")
+    if result >= len(faults) or ce > 1:
+        sys.exit("Invalid BloodPod storage report")
+    if before != after:
+        sys.exit(f"FMSS clock gates changed ({before:08X} -> {after:08X})")
+    if result:
+        sys.exit(f"FMSS CE{ce}: {faults[result]}")
+
+
+def nand_page(fd, ce, page):
+    status(fd)
+    try:
+        packet = control(fd, 0x6d, page & 0xffff, 0x4e00 | (ce << 4) | (page >> 16), 64)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("NAND read rejected. Check kernel support and wait for audio or user tests to finish.")
+        raise
+    (result, selected, before, after, row, a, b, data, meta, marker,
+     tag, kind, vendor, *blocks) = struct.unpack("<16I", packet)
+    storage_result(0 if result == 21 else result, selected, before, after)
+    names = ("", "NANDDRIVERSIGN", "DEVICEINFOBBT", "CX01 (YAFTL context)", "VFL context (both checksums valid)")
+    if (selected != ce or row != page or before & 0x220 != 0x220 or marker >= len(names)
+            or kind > 255 or any(block > 65535 for block in blocks)):
+        sys.exit("Invalid BloodPod NAND page report")
+    prefix = f"CE{ce} page {page}"
+    if result == 21:
+        if (a, b) != (0x20000000, 0x20000000):
+            sys.exit("Inconsistent blank NAND report")
+        print(f"{prefix}  blank on both reads")
+        return
+    if not (0 < a <= 0x1ffff and 0 < b <= 0x1ffff):
+        sys.exit("Unexpected NAND correction status")
+    # Bit n records a sector with n corrections, including bit 0 for clean.
+    corrections = [st.bit_length() - 1 for st in (a, b)]
+    label = names[marker]
+    if marker == 1:
+        sig = tag.to_bytes(4, "little")
+        if sig[:1] in (b"1", b"2", b"4") and sig[3:] == b"C" and all(n in b"01" for n in sig[1:3]):
+            label += f" {sig.decode()} " + ("VSVFL" if sig[1] == ord("1") else "VFL")
+    elif marker == 4:
+        label += f"  vendor {vendor:08X}  FTL type {tag:08X}  control blocks {blocks}"
+    print(f"{prefix}  two reads matched  CRC32 {data:08X}  metadata {meta:08X}  "
+          f"ECC max {corrections[0]}/{corrections[1]}  status {a:08X}/{b:08X}  type {kind:02X}  {label}".rstrip())
+
+
 def storage(fd):
     status(fd)
     try:
@@ -414,16 +466,7 @@ def storage(fd):
             sys.exit("Storage request rejected. Check kernel support and wait for audio or user tests to finish.")
         raise
     result, ce, before, after, first, second = struct.unpack("<4I8s8s", packet)
-    faults = ("ok", "clocks already in use", "clock enable failed", "sequencer busy",
-              "buffer reset timeout", "controller reset timeout", "CE or write protection mismatch",
-              "NAND reset timeout", "Read ID timeout", "address timeout", "data timeout",
-              "FIFO timeout", "controller recovery failed", "clock restore failed")
-    if result >= len(faults) or ce > 1:
-        sys.exit("Invalid BloodPod storage report")
-    if before != after:
-        sys.exit(f"FMSS clock gates changed ({before:08X} -> {after:08X})")
-    if result:
-        sys.exit(f"FMSS CE{ce}: {faults[result]}")
+    storage_result(result, ce, before, after)
     if ce != 1 or before & 0x220 != 0x220:
         sys.exit("Incomplete BloodPod storage report")
     print("S5L8720 FMSS  NAND Read ID  clocks restored")
@@ -667,6 +710,9 @@ def arguments(argv=None):
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
     commands.add_parser("storage", help="temporarily clock FMSS and read NAND IDs on CE0 and CE1")
+    page = commands.add_parser("nand-page", help="compare two ECC reads without returning raw data")
+    page.add_argument("ce", type=bounded(0, 1))
+    page.add_argument("page", type=bounded(0, 1048575))
     commands.add_parser("audio", help="read speaker and DMA status")
     play = commands.add_parser("play", help="load a RAM clip for the Play Sound button on Home")
     source = play.add_mutually_exclusive_group(required=True)
@@ -724,6 +770,8 @@ def main():
             names = ("probing", "idle", "timeout", "missed", "unexpected", "stuck")
             label = names[mode] if mode < len(names) else f"unknown({mode})"
             print(f"timer={now}us mode={label} irqs={ticks} waits={waits} latch={latch:08X}")
+        elif command == "nand-page":
+            nand_page(handle, options.ce, options.page)
         elif command == "storage":
             storage(handle)
         elif command == "memory":

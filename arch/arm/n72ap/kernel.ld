@@ -24,6 +24,11 @@ SECTIONS {
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
     .rodata : {
         *(.rodata*)
+        /* Only the private FIT builder fills the controller read program. */
+        . = ALIGN(64);
+        nand_read_seq = .;
+        . += 4184;
+        nand_read_words = ABSOLUTE((. - nand_read_seq) / 4);
         . = ALIGN(4);
         /* memory_report copies the byte counts, then scans between the
            private stack boundaries. RAM and low page follow n72ap.dts. */

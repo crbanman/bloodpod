@@ -1,0 +1,140 @@
+// Intel MD516 table 15 defines five configuration bytes. The Linux N72
+// reference geometry is different, so identify both CEs before each pair.
+priv fn intel_pair(ids: [u32]) -> bool {
+    ids[4] == 0x3ed5d789 && ids[5] & 255 == 0x78 &&
+    ids[6] == 0x3ed5d789 && ids[7] & 255 == 0x78
+}
+
+// SHA-256 is pinned by the private FIT builder. Detect an absent or
+// damaged slot in RAM and refuse indirect or unexpected NAND commands.
+priv fn read_program(seq: [u32]) -> bool {
+    if seq.len != 1046 || seq[15] != 0x01000001 { return false }
+    for i in 0u32..523 {
+        let op = seq[2 * i]
+        let arg = seq[2 * i + 1]
+        if op & 0xffff == 8 && (op != 0x01000008 || (arg != 0 && arg != 0x30 && arg != 0x70)) {
+            return false
+        }
+    }
+    packet_crc(0, seq, 4184) == 0x4e1e7a82
+}
+
+// Two independent 64-byte lists followed by a 4 KiB buffer each.
+// Distinct fill patterns make a skipped DMA or short transfer disagree.
+priv const NAND_STRIDE: u32 = 1040
+priv fn nand_list(mut work: [u32], slot: u32, addr: u32, ce: u32, row: u32) {
+    let pattern = if slot == 0 { 0xa5a5a5a5u32 } else { 0x5a5a5a5au32 }
+    for i in 4u32..8 { work[slot + i] = 0 }
+    for i in 8u32..NAND_STRIDE { work[slot + i] = pattern }
+    work[slot] = row
+    work[slot + 1] = if ce == 0 { 1 } else { 2 }
+    work[slot + 2] = addr + 64
+    work[slot + 3] = addr + 64 + 2048
+}
+
+priv fn nand_run(addr: u32, code: u32) -> u32 needs { Board } {
+    Board.write(FMSS + 0xc0c, 5)
+    if !flash_wait(0xc0c, 5, 0) { return 16 }
+    Board.write(FMSS + 0xc6c, 0)
+    Board.write(FMSS + 0xc60, 1)
+    let ready = flash_wait(0xc64, 0xffffffff, 1)
+    Board.write(FMSS + 0xc60, 0)
+    if !ready { return 4 }
+    // Read program registers 3..14: row and CE lists, optional status,
+    // page count, metadata, data list, correction log, 2 KiB chunks,
+    // BCH mode, metadata ECC, then metadata and sector transfer counts.
+    // Intel 4 KiB pages use mode 5 with 26 parity bytes. The counts
+    // include ten more bytes for metadata and are both zero-based.
+    let args = [addr, addr + 4, 0, 1, addr + 32, addr + 8, 0, 2, 5, 0xa05, 35, 25]
+    for i in 0u32..12 { Board.write(FMSS + 0xd0c + i * 4, args[i]) }
+    Board.write(FMSS + 0xd4c, 0x20011000)
+    Board.write(FMSS + 0xc04, code)
+    Board.write(FMSS + 0xc00, 0xfff5)
+    // Bound the foreground delay even if the controller never finishes.
+    for _ in 0..1000 {
+        let irq = Board.read(FMSS + 0xc0c)
+        if irq & 4 != 0 { return 17 }
+        if irq & 1 != 0 { return 0 }
+        Board.delay(10)
+    }
+    18
+}
+
+priv fn nand_status(status: u32) -> u32 {
+    if status & 0x40000000 != 0 { return 19 }
+    if status & 0x10000000 != 0 { return 20 }
+    if status == 0x20000000 { return 21 }
+    if status == 0 || status & 0xfffe0000 != 0 { return 17 }
+    0
+}
+
+// The first 2 KiB of a VFL context end with a sum and XOR of the
+// preceding words. Require both before trusting a context signature.
+@overflow(wrap)
+priv fn vfl_checks(data: [u32]) -> bool {
+    let sum = 0xaabbccddu32
+    let xor = sum
+    for i in 0u32..510 {
+        sum += data[i]
+        xor ^= data[i]
+    }
+    sum == data[510] && xor == data[511]
+}
+
+priv fn page_marker(data: [u32], meta: u32) -> u32 {
+    if data[0] == 0x444e414e && data[1] == 0x56495244 && data[2] == 0x49535245 && data[3] == 0x4e47 {
+        return 1 // NANDDRIVERSIGN
+    }
+    if data[0] == 0x49564544 && data[1] == 0x4e494543 && data[2] == 0x42424f46 && data[3] == 0x54 {
+        return 2 // DEVICEINFOBBT
+    }
+    if data[0] == 0x31305843 && meta & 0x2000 != 0 { return 3 } // CX01
+    if meta & 0xffff == 0x8000 && vfl_checks(data) { return 4 }
+    0
+}
+
+priv fn compare_pages(mut tx: [u32], work: [u32]) -> u32 {
+    let first = nand_status(tx[5])
+    let second = nand_status(tx[6])
+    if first != second { return 22 }
+    if first != 0 { return first }
+    for i in 8u32..NAND_STRIDE {
+        if (i < 11 || i >= 16) && work[i] != work[NAND_STRIDE + i] { return 22 }
+    }
+    tx[7] = packet_crc(0, work[16..], 4096)
+    tx[8] = packet_crc(0, work[8..], 12)
+    tx[9] = page_marker(work[16..], work[10])
+    if tx[9] == 1 { tx[10] = work[16 + 0x38/4] }
+    if tx[9] == 4 {
+        // VSVFL references are virtual block numbers. Never follow them here.
+        let data = work[16..]
+        tx[10] = data[2]
+        tx[12] = (data[0x6d8/4] >> 16) | ((data[0x6dc/4] & 0xffff) << 16)
+        tx[13] = data[0x698/4] >> 16
+        tx[14] = data[0x69c/4] & 0xffff
+        tx[15] = data[0x69c/4] >> 16
+    }
+    tx[11] = (work[10] >> 8) & 255
+    0
+}
+
+priv fn read_pair(mut tx: [u32], mut work: [u32], base: u32, code: u32) -> u32 needs { Board } {
+    for i in 0u32..2 {
+        let slot = i * NAND_STRIDE
+        let addr = base + 4 * slot
+        nand_list(mut work, slot, addr, tx[1], tx[4])
+        let fault = flash_reset()
+        if fault != 0 { return fault }
+        fault = nand_run(addr, code)
+        if fault != 0 {
+            Board.write(FMSS + 0xc00, 8)
+            if !flash_wait(0xc08, 0xffffffff, 0) { fault = 12 }
+        } else {
+            tx[5 + i] = Board.read(FMSS + 0xc30)
+            if Board.read(FMSS) & 0x800 != 0 { fault = 6 }
+        }
+        Board.write(FMSS, FM_SELECT)
+        if fault != 0 { return fault }
+    }
+    compare_pages(mut tx, work)
+}

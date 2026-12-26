@@ -5,7 +5,7 @@ constraints in the architecture notes.
 
 ## Handheld hardware
 
-- **Storage.** Verify repeatable read-only NAND page reads and error correction on the 4 KiB variant. Identify the translation format before mapping iOS partitions.
+- **Storage.** Select the latest valid VSVFL contexts and verify bad-block remapping for vendor 0x110012. Then resolve YAFTL logical pages read-only and compare the partition map with iOS.
 
 ## Remaining hardware checks
 

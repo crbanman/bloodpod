@@ -311,3 +311,37 @@ with patch.dict(storage.__globals__, control=storage_packet), contextlib.redirec
     other = bytes.fromhex("89 d7 d5 3e 74")
     storage(None)
     assert output.getvalue().count("8 GiB raw") == 1
+
+
+def page_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    assert (request, value, index, size) == (0x6d, 0xffff, 0x4e1f, 64)
+    tail = (42, 43, 1, 0x43313134, 0x43, 0, 0, 0, 0) if not result else (0,) * 9
+    return struct.pack("<16I", result, 1, 0x220, 0x220, 1048575, a, b, *tail)
+
+
+page = reader["nand_page"]
+output = io.StringIO()
+with patch.dict(page.__globals__, control=page_packet), contextlib.redirect_stdout(output):
+    result, a, b = 0, 1, 5
+    page(None, 1, 1048575)
+    assert "ECC max 0/2" in output.getvalue() and "411C VSVFL" in output.getvalue()
+    result, a, b = 21, 0x20000000, 0x20000000
+    page(None, 1, 1048575)
+    assert "blank on both reads" in output.getvalue()
+    for result, a, b in [(19, 0x40000001, 0x40000001),
+                         (20, 0x10000000, 0x10000000), (22, 0, 0), (0, 0, 0x10000000), (21, 0, 0)]:
+        try:
+            page(None, 1, 1048575)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("Accepted a failed or inconsistent NAND read")
+
+try:
+    runpy.run_path("tools/touch_fit.py")["read_program"](bytes(4184))
+except SystemExit as exc:
+    assert "Unexpected N72 NAND read program" in str(exc)
+else:
+    raise AssertionError("Accepted an unknown NAND program")
