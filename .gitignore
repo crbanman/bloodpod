@@ -14,4 +14,4 @@
 *.shsh*
 *.log
 *.core
-/apps/dashboard/.blood/
+/apps/*/.blood/

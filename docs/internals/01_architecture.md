@@ -84,18 +84,18 @@ unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
 reserve the full touch buffer. BSS includes a 600 KiB back buffer, a
 separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
-RAM disk plus metadata and 36 KiB of translation tables. The kernel window
+RAM disk plus metadata and two 36 KiB translation tables with 12 KiB of
+alignment padding between them. The kernel window
 can span four 1 MiB regions. The kernel, display and peripherals together
-need up to 18 coarse tables. Reserve 20 for page alignment.
+need up to 18 coarse tables. Reserve 20 per map for page alignment.
 
 After validating the display, startup fills the stacks, installs the
-vectors and calls [Blood](../../kernel/pages.blood) to build an identity
-map using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
-Domain zero checks permissions. Two 4 KiB pages allow user access.
-One contains read-only program text, return stubs and the shared byte-fill
-routine. The other holds private data and a descending stack in writable,
-non-executable RAM. All other mappings
-require privilege. Only text is executable. Text, constants, touch data and
+vectors and calls [Blood](../../kernel/pages.blood) to build two maps
+using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
+Domain zero checks permissions. Four 4 KiB pages allow user access.
+One holds the probe and return stubs, two hold the active app, and one
+holds private data and a descending stack in writable, non-executable RAM.
+All other mappings require privilege. Only text is executable. Text, constants, touch data and
 the tables are read-only.
 Invalidate the instruction cache before enabling it for immutable text.
 Data caching stays off, including for scanout and USB DMA. Only the
@@ -193,7 +193,7 @@ returns to the foreground loop. USB, touch and event dispatch run before
 the next slice.
 
 The [dashboard](../../apps/dashboard/main.blood) is a separately compiled
-Blood package linked into the FIT. Its Input, Timer, Telemetry and Display
+Blood package bundled as the initial app. Its Input, Timer, Telemetry and Display
 services use a private 320-word slice. The [kernel](../../kernel/dashboard.blood)
 copies the current reading, memory sizes, uptime in seconds, button event
 and sample flag into words 0–4 before each new call. The app keeps its
@@ -208,6 +208,22 @@ column height in 24–31. Before repaint the kernel checks every command
 against the panel and button bounds and retains a private copy. The MMU
 denies access to scanout, devices and kernel state. A fault, invalid list
 or eighth preemption drops the call and returns to the Deck grid.
+
+The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
+of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
+base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
+words and two zeros. The [loader](../../kernel/app.blood) checks the
+published transfer ID, length, header and CRC32 before copying the image
+and clearing the rest of the privileged, execute-never staging window.
+CRC32 detects corruption. Only trusted hosts may supply code.
+
+The boot map is an identity map. The alternate map exchanges the physical
+frames behind the active and staging windows, keeping permissions fixed.
+With user mode stopped and IRQs masked, the dispatcher discards any saved
+call, switches TTBR0 and invalidates the TLB and instruction cache. Neither
+map is ever writable after startup. The previous image stays available
+until the first valid display list. A failed trial switches back to the
+prior map and drops the failed call's state.
 
 The [isolation probe](../../kernel/user.blood) runs on request in place of
 an idle wait and takes priority over the dashboard. After a tick observes
@@ -520,6 +536,12 @@ Request 0x71 reads one 64-byte chunk or a shorter tail. The host checks
 the directory version and file CRC32 before writing the local copy.
 These commands can only address RAM.
 
+Vendor OUT 0x7a takes the published app ID in wValue and 0x4150 in
+wIndex. Vendor IN 0x79 with wValue 0x4250 and zero index returns six
+words. They hold `BPL1`, slot capacity, launch generation, ID, CRC32 and
+first-frame result (0 bundled, 1 pending, 2 accepted, 3–11 failed).
+The host matches generation, ID and CRC32 even if the launch ACK was lost.
+
 The [Deck link](../../kernel/deck.blood) uses vendor IN requests with
 16-byte replies. Four little-endian words carry `BPK3`, an event sequence,
 a pending action and job status. The Linux [companion](../../companion/main.blood)
@@ -611,7 +633,8 @@ stack use, return from idle and fallback on a stuck level.
 The [user test](../../tests/user.gdb) interrupts the running loop, checks
 resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
 preempts a real update, checks a submitted chart pixel and forces a
-protected read on the next update. The timer and VIC
+protected read on the next update. It then loads a faulting image, checks
+rollback and starts a valid replacement over simulated EP0. The timer and VIC
 registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 

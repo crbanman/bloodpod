@@ -2,5 +2,5 @@ Package {
     name: "dashboard"
     toolchain: "0.0.22"
     caps: []
-    ffi: Ffi { symbols: ["dashboard_main"] }
+    ffi: Ffi { symbols: ["app_main"] }
 }

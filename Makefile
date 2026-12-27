@@ -39,7 +39,7 @@ companion:
 deck: companion
 	python3 -I tools/bloodpod.py deck
 
-# The only target that sends an image to physical hardware.
+# Send the complete boot image to U-Boot.
 deploy: verify
 	mkdir -p build/symbols
 	id=$$(LC_ALL=C readelf -n build/bloodpod.elf | awk '/Build ID:/ {print $$3}'); \
@@ -72,17 +72,27 @@ build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
 	grep -E '^pub fn std\.u[0-9]+\.to_u[0-9]+\(.* = @intrinsic\("cast"\);$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
 	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
 
-# Compile the dashboard independently. Its code shares the existing
-# read-only user page with the probe, entry stubs and EABI byte fill.
-build/dashboard.o: build/arm/casts/sysroot.k2 $(wildcard apps/dashboard/*.blood) Makefile
-	rm -rf build/dashboard-ir build/dashboard-obj
-	mkdir -p build/dashboard-obj
-	cd apps/dashboard && BLOOD_STD_STORE=$(abspath build/arm/casts) ../../build/arm/blood --db ../../build/arm/dashboard-store build dashboard \
-	    --target armv6-none-eabi --cdylib --emit-ir -o ../../build/dashboard-ir
-	cd build/dashboard-obj && clang $(ARM) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../dashboard-ir/*.ll
-	ld.lld -r --gc-sections -u dashboard_main build/dashboard-obj/*.o -o $@
+APP ?= dashboard
+.PHONY: app run-app FORCE
+app: build/$(APP).app
 
-kernel: build/arm/casts/sysroot.k2 build/dashboard.o
+run-app: app
+	python3 -I tools/bloodpod.py run-app build/$(APP).app
+
+# Compile just one package. Keep its build files separate from the kernel.
+build/%.app: build/arm/casts/sysroot.k2 FORCE
+	[[ '$*' =~ ^[a-z][a-z0-9_]*$$ && -f apps/$*/package.blood ]]
+	rm -rf build/apps/$*
+	mkdir -p build/apps/$*/obj
+	cd apps/$* && BLOOD_STD_STORE=$(abspath build/arm/casts) ../../build/arm/blood --db ../../build/arm/$*-app-store build $* \
+	    --target armv6-none-eabi --cdylib --emit-ir -o ../../build/apps/$*/ir
+	cd build/apps/$*/obj && clang $(ARM) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
+	clang $(ARM) -c $(BOARD)/app.S -o build/apps/$*/obj/app.o
+	clang $(ARM) -c $(BOARD)/memset.S -o build/apps/$*/obj/memset.o
+	ld.lld -m armelf --gc-sections -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
+	objcopy -I elf32-little -O binary -j .image $@.elf $@
+
+kernel: build/arm/casts/sysroot.k2 build/dashboard.app
 	rm -rf build/pkg build/ir build/obj
 	mkdir -p build/pkg build/obj
 	tar --exclude='*_tests.blood' -cf - package.blood kernel | tar -xf - -C build/pkg
@@ -91,12 +101,13 @@ kernel: build/arm/casts/sysroot.k2 build/dashboard.o
 	grep -Fxq 'target: armv6kz-unknown-none-eabi' build/ir/MANIFEST.txt
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
+	clang $(ARM) -c $(BOARD)/memset.S -o build/obj/memset.o
 	clang $(ARM) -c $(BOARD)/panic.S -o build/obj/panic.o
 	clang $(ARM) -c $(BOARD)/user.S -o build/obj/user.o
 	clang $(ARM) -c $(BOARD)/irq.S -o build/obj/irq.o
 	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
 	clang $(ARM) -c $(BOARD)/usb.S -o build/obj/usb.o
-	ld.lld -m armelf --build-id=fast --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o build/dashboard.o -o build/bloodpod.elf
+	ld.lld -m armelf --build-id=fast --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
 
 ifneq ($(wildcard .local/fit-tools/usr/bin/mkimage),)
 deploy fit: private export PATH := $(CURDIR)/.local/fit-tools/usr/bin:$(PATH)

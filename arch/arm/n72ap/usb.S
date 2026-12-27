@@ -191,6 +191,8 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0x70000
+    beq launch_app
     cmp r0, #0x60000
     beq storage
     cmp r0, #0x50000
@@ -247,6 +249,29 @@ benchmark:
     ldr r3, =frame_pixels
     bl display_bench
     add sp, sp, #16
+    b transmit
+launch_app:
+    lsr r0, r6, #16
+    push {r0, r8}             @ Publication ID and current timer
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    push {r0, r1}
+    ldr r0, =diagnostics
+    ldr r1, =DIAG_WORDS
+    push {r0, r1}
+    ldr r0, =app_staging
+    mov r1, #2048
+    push {r0, r1}
+    ldr r2, =transfer_banks
+    ldr r3, =transfer_words
+    ldr r0, =transfer_state
+    mov r1, #9
+    bl load_app
+    add sp, sp, #32
+    cmp r0, #0
+    beq reject_request
+    bl app_flip
+    mov r0, #0
     b transmit
 transfer_control:
     ldr r0, =usb_tx

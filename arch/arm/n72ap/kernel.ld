@@ -11,16 +11,22 @@ SECTIONS {
         KEEP(*(.text.boot))
         . = ALIGN(4K);
         user_text = .;
-        KEEP(*(.user .text.user_main .text.__aeabi_memset))
-        KEEP(*dashboard.o(.text*))
+        KEEP(*(.user .text.user_main))
         ASSERT(. <= user_text + 4K, "user program exceeds one page")
         . = user_text + 4K;
+        app_slot = .;
+        app_main = . + 32;
+        KEEP(*(.boot_app))
+        ASSERT(. <= app_slot + 8K, "boot app too large")
+        . = app_slot + 8K;
+        app_staging = .;
+        . += 8K;
         *(.text*)
         text_end = .;
         . = ALIGN(4K);
     } > kernel
     ASSERT(user_main >= user_text && user_main < user_text + 4K, "user entry outside user text")
-    ASSERT(dashboard_main >= user_text && dashboard_main < user_text + 4K, "dashboard outside user text")
+    ASSERT(app_slot == 0x08012000, "app address must match app.ld")
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
     .note.gnu.build-id : ALIGN(4) { ro_start = .; build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
@@ -63,6 +69,7 @@ SECTIONS {
         LONG(ORIGIN(display) + LENGTH(display))
         LONG(user_text)
         LONG(user_data)
+        LONG(alt_tables)
         layout_words = ABSOLUTE((. - page_layout) / 4);
     } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
@@ -100,6 +107,9 @@ SECTIONS {
         page_tables = .;
         . += 36K;
         table_words = ABSOLUTE((. - page_tables) / 4);
+        . = ALIGN(16K);
+        alt_tables = .;
+        . += 36K;
     } > kernel
     stack_fill = 0xa5a5a5a5;
     guard_bytes = 4K;

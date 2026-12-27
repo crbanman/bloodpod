@@ -123,6 +123,65 @@ def put(fd, info, data):
     return result
 
 
+APP_LIMIT = 8192
+
+
+def check_app(data):
+    if not 32 < len(data) <= APP_LIMIT or len(data) % 4 or struct.unpack_from("<4s7I", data) != (
+            b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320, 0, 0):
+        sys.exit("Expected a BloodPod ARM panel image (BPA1)")
+
+
+def app_status(fd):
+    try:
+        report = control(fd, 0x79, 0x4250, 0, 24)
+    except BrokenPipeError:
+        sys.exit("The running kernel does not support app loading")
+    magic, capacity, generation, published, crc, result = struct.unpack("<4s5I", report)
+    if magic != b"BPL1" or capacity != APP_LIMIT:
+        sys.exit("Unexpected app loader protocol")
+    return generation, published, crc, result
+
+
+def launch_app(fd, data):
+    status(fd)
+    before, _, _, result = app_status(fd)
+    if result == 1:
+        sys.exit("Another app is starting")
+    upload = put(fd, transfer_info(fd), data)
+    try:
+        control(fd, 0x7a, upload.published, 0x4150, 0)
+    except BrokenPipeError:
+        sys.exit("App rejected or device busy")
+    except TimeoutError:
+        # The status stage may have been lost. Never start it twice.
+        pass
+    for _ in range(100):
+        generation, published, crc, result = app_status(fd)
+        if generation != before:
+            if (generation, published, crc) != ((before + 1) & 0xffffffff, upload.published, upload.crc):
+                sys.exit("Another app replaced this launch")
+            if result == 2:
+                print(f"App {generation} running in RAM, first frame accepted")
+                return
+            if result != 1:
+                sys.exit(f"App failed before its first frame (code {result}), previous image restored")
+        time.sleep(0.02)
+    sys.exit("No first frame confirmed")
+
+
+def run_app(path):
+    data = read_input(path, APP_LIMIT)
+    check_app(data)
+    node = device()
+    if os.geteuid() != 0 and not os.access(node, os.W_OK):
+        # Read the file as the developer. Elevate only for USB access.
+        command = ["sudo", sys.executable, "-I", str(Path(__file__).resolve()), "run-app", "-"]
+        sys.exit(subprocess.run(command, input=data).returncode)
+    with node.open("r+b", buffering=0) as handle:
+        launch_app(handle, data)
+
+
 def get(fd, info):
     if not info.published:
         sys.exit("No data published in RAM")
@@ -848,6 +907,8 @@ def bounded(low, high):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    app = commands.add_parser("run-app", help="replace the Deck panel in RAM and wait for its first frame")
+    app.add_argument("path")
     companion = commands.add_parser("deck", help="start the Linux desktop companion")
     companion.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
@@ -980,6 +1041,8 @@ def deck(handle):
 def main():
     options = arguments()
     command = options.command
+    if command == "run-app":
+        return run_app(options.path)
     if command == "deck":
         if options.session:
             return deck_session()

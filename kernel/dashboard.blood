@@ -14,14 +14,22 @@ priv fn stop_panel(mut d: [u32], reason: u32) -> u32 {
     d[STATS] = 0
     d[STAGED] = 0
     d[VERSION] += 1
+    if d[APP_RESULT] == TRIAL {
+        d[APP_RESULT] = reason
+        return 1 | REVERT
+    }
     1
 }
 
-// Bit zero requests paint. The upper bits request a new user call (1)
-// or resume a suspended call (2). Never change its inputs mid-call.
+// Bit zero requests paint, bits 1 and 2 start or resume a call.
+// Bit 3 restores the previous map if the first frame failed.
 @export("deck_turn")
 pub fn deck_turn(mut state: [u32], mut d: [u32], mut page: [u32], now: u32, timer: u32, probe: u32) -> u32 {
     let draw = deck_poll(mut state, mut d, now)
+    if d[APP_RESULT] == TRIAL && (d[STATS] != PANEL_VIEW || probe == RUNNING ||
+        state[5] & PROMPT != 0 || (d[PANEL_RUN] == 0 && d[PANEL_NEW] == 0)) {
+        return stop_panel(mut d, 11)
+    }
     if d[STATS] != PANEL_VIEW || probe == RUNNING {
         if d[PANEL_RUN] != 0 { clear_panel(mut d, 0) }
         return draw
@@ -80,6 +88,7 @@ pub fn dashboard_result(mut d: [u32], page: [u32], result: u32) -> u32 {
         if !allowed_draw(word) { return stop_panel(mut d, 10) }
         d[PUBLISHED+i] = word
     }
+    if d[APP_RESULT] == TRIAL { d[APP_RESULT] = ACCEPTED }
     d[PUBLISHED] = count
     d[PANEL_RUN] = 1
     d[VERSION] += 1

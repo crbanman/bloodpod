@@ -60,7 +60,7 @@ dashboard_slice:
     bne 1b
     ldr r1, =user_stack_top
     ldr r2, =dashboard_return
-    ldr r3, =dashboard_main
+    ldr r3, =app_main
     mov r4, #0x150
     stm r0, {r1-r4}
 resume_dashboard:
@@ -188,3 +188,24 @@ slice_done:
     bl user_result
     add sp, sp, #24
     pop {r4-r12, pc}
+
+.section .boot_app, "ax"
+.incbin "build/dashboard.app"
+
+@ The two immutable maps differ only in the physical backing of the
+@ app and staging windows. IRQs are masked and user mode is stopped.
+.section .text.app_flip, "ax"
+.global app_flip
+app_flip:
+    mrc p15, 0, r0, c2, c0, 0
+    ldr r1, =page_tables
+    cmp r0, r1
+    ldreq r1, =alt_tables
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4
+    mcr p15, 0, r1, c2, c0, 0
+    mcr p15, 0, r0, c8, c7, 0
+    mcr p15, 0, r0, c7, c5, 0
+    mcr p15, 0, r0, c7, c10, 4
+    mcr p15, 0, r0, c7, c5, 4
+    bx lr

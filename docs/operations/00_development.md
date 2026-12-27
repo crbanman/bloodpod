@@ -19,6 +19,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | --- | --- |
 | Run host tests and simulated DFU transfers | `make test` |
 | Build the Linux companion without connecting to USB | `make companion` |
+| Build just the dashboard in `build/dashboard.app` | `make app APP=dashboard` |
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
 | Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
@@ -119,6 +120,29 @@ open the device and drops privileges before starting the companion.
 Sudo may prompt again after credentials expire. Ctrl-C stops the
 launcher. No service is installed.
 
+### Reload a panel
+
+Boot a kernel with the [app loader](../../kernel/app.blood) once. Leave
+`make deck` running with the GPU profile above for live samples. Edit
+[the dashboard](../../apps/dashboard/main.blood), then run this in another terminal.
+
+```sh
+make run-app APP=dashboard
+```
+
+This builds only the app, uploads it and opens the panel with fresh state.
+The command waits for the kernel to accept the first display list. Without
+GPU readings the dashboard shows **Data unavailable**. Use only trusted
+builds and hosts. USB carries native ARM code with no authentication.
+
+A malformed image leaves the running panel alone. If the first call fails,
+the kernel restores the previous image and returns to Deck. Tap the GPU tile
+to reopen it. Later faults stop the panel without reverting the image.
+Reboot to restore the bundled dashboard.
+
+The upload replaces the anonymous RAM transfer, including any prepared
+audio clip. Named RAM files survive. The host may use sudo for USB access.
+
 ### Live USB diagnostics
 
 Use [the Linux host tool](../../tools/bloodpod.py) with Python 3.9+ and
@@ -210,8 +234,8 @@ SVC is the foreground stack. Peaks estimate the deepest word written since
 boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
-includes 36 KiB for page tables, 512 KiB for USB transfers, 768 KiB of
-RAM disk data and separate 600 KiB buffers for drawing and screenshots.
+includes 84 KiB for both page tables and alignment, 512 KiB for USB transfers,
+768 KiB of RAM disk data and separate 600 KiB buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.
 After screen sleep the base rate drops to 125 per second. Brief periods

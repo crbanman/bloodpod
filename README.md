@@ -56,6 +56,10 @@ capture PNG screenshots, follow the kernel log, check timer wakeups and
 restart a responsive iPod. Upload a short audio clip and tap **Play Sound**
 on Home to hear it through the [built-in speaker](docs/operations/00_development.md#built-in-speaker).
 
+Edit the [dashboard](apps/dashboard/main.blood) and run
+[`make run-app APP=dashboard`](docs/operations/00_development.md#reload-a-panel)
+to replace it over USB while the kernel stays up. Changes last until reboot.
+
 The `user-test` command runs a built-in
 Blood program in user mode and checks preemption and recovery from a protected read.
 The USB ID is for private testing only.

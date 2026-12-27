@@ -113,7 +113,9 @@ priv fn deck_exchange(mut log: [u32], mut tx: [u32], op: u32, value: u32, index:
             job > 15 || (job != 0 && (job & 3 == 0 || job < 4)) { return stall }
         log[base+STAMP] = now
         log[base+STATUS] = job
-        if log[base+STATS] == PANEL_VIEW && log[base+PANEL_SLOT] == 0 { log[base+STATS] = 0 }
+        // A CPU-only profile can still have a USB-launched app open.
+        if log[base+STATS] == PANEL_VIEW && log[base+PANEL_SLOT] == 0 &&
+            log[base+PANEL_RUN] == 0 && log[base+PANEL_NEW] == 0 { log[base+STATS] = 0 }
         scroll_chart(mut log, base+SAMPLES, value | ((index & 255) << 16))
         log[base+VERSION] += 1
     } else {

@@ -66,13 +66,20 @@ check_sctlr:
     str r2, [r0], #4
     cmp r0, r1
     blo 1b
-    ldr r0, =page_tables
+    .macro build_map root, swapped
+    mov r0, #\swapped
+    push {r0, lr}
+    ldr r0, =\root
     ldr r1, =table_words
     ldr r2, =page_layout
     ldr r3, =layout_words
     bl build_pages
+    add sp, sp, #8
     cmp r0, #0
     beq bad_mapping
+    .endm
+    build_map page_tables, 0
+    build_map alt_tables, 1
 
     @ TTBR0 covers the whole address space. Domain 0 is a client so
     @ AP and XN apply even to privileged accesses. Keep data uncached.
@@ -224,6 +231,8 @@ poll_power:
     add sp, sp, #24
     and r1, r0, #1
     orr r5, r5, r1
+    tst r0, #8
+    bne revert_app
     lsrs r0, r0, #1
     beq after_dashboard
     bl dashboard_slice
@@ -234,7 +243,12 @@ poll_power:
     ldr r1, =DECK_WORDS
     bl dashboard_result
     add sp, sp, #8
-    orr r5, r5, r0
+    and r1, r0, #1
+    orr r5, r5, r1
+    tst r0, #8
+    beq after_dashboard
+revert_app:
+    bl app_flip
 after_dashboard:
     bl files_turn
     orr r5, r5, r0
@@ -358,20 +372,6 @@ event_queue:
 __aeabi_memclr4:
     mov r2, #0
     b __aeabi_memset
-
-@ Clang uses the ARM EABI byte fill for padding fixed-width text rows.
-.section .text.__aeabi_memset, "ax"
-.global __aeabi_memset
-.type __aeabi_memset, %function
-__aeabi_memset:
-    cmp r1, #0
-    bxeq lr
-1:
-    strb r2, [r0], #1
-    subs r1, r1, #1
-    bne 1b
-    bx lr
-.size __aeabi_memset, . - __aeabi_memset
 
 .section .text.delay, "ax"
 .global delay_us

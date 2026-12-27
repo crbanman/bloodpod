@@ -102,6 +102,16 @@ pub fn usb_setup(
     }
     // The silent check starts here. Audible clips require a local tap.
     let pinned = log[AUDIO] != 0 || log[AUDIO + 1] == DMA_STUCK
+    if request == 0x425079c0 && params == 0x180000 {
+        tx[0] = 0x314c5042 // BPL1
+        tx[1] = APP_BYTES
+        for i in 0u32..4 { tx[2+i] = log[DECK_LOG+APP_GENERATION+i] }
+        return 24
+    }
+    if op == 0x7a40 && value != 0 && params == 0x4150 {
+        if pinned || log[16] != 1 || log[USER_REPORT] == RUNNING || log[REMOTE] != 0 || log[REMOTE+1] != 0 { return stall }
+        return 0x70000
+    }
     if op == 0x6a40 && value != 0 && (params == 0x5441 || params == 0x534c) {
         if pinned { return stall }
         prepare_audio(mut log, AUDIO, value, params == 0x5441)

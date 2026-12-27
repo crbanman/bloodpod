@@ -422,3 +422,27 @@ with patch.dict(main.__globals__, device=scan), patch("sys.argv", ["bloodpod.py"
         patch("subprocess.call", side_effect=[75, 0]) as runs:
     main()
     assert runs.call_count == 2 and scan.call_count == 4
+
+# The host must not count a previous frame as success, even across ID
+# reuse. A lost status stage is resolved by reading, never by relaunching.
+image = struct.pack("<4s8I", b"BPA1", 1, 0x08012000, 36, 0x08012020, 320, 0, 0, 0xe12fff1e)
+reader["check_app"](image)
+for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192)):
+    try:
+        reader["check_app"](bad)
+        raise AssertionError("invalid app accepted")
+    except SystemExit as exc:
+        assert "BPA1" in str(exc)
+launch = reader["launch_app"]
+upload = Mock(published=22, crc=zlib.crc32(image))
+for result, expected in ((2, None), (7, "previous image restored"), (10, "previous image restored")):
+    attempt = Mock(side_effect=TimeoutError())
+    reports = [(0xffffffff, 22, upload.crc, 2), (0, 22, upload.crc, 1), (0, 22, upload.crc, result)]
+    with patch.dict(launch.__globals__, status=Mock(), app_status=Mock(side_effect=reports),
+                    transfer_info=Mock(), put=Mock(return_value=upload), control=attempt), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            launch(None, image)
+            assert expected is None
+        except SystemExit as exc:
+            assert expected and expected in str(exc)
+        attempt.assert_called_once_with(None, 0x7a, 22, 0x4150, 0)
