@@ -31,6 +31,8 @@ priv fn tagged_slot(tag: u32) -> u32 {
 
 priv fn screen_slot(screen: u32, view: u32) -> u32 {
     if screen == 0 { return 0 }
+    let slot = screen >> 4
+    if slot > APP_COUNT && slot <= APP_COUNT+INSTALL_LIMIT && screen == slot << 4 && view == 0 { return slot }
     for slot in 1u32..(APP_COUNT+1) {
         let spec = app_spec(slot)
         if spec.screen == screen && spec.view == view { return slot }
@@ -56,17 +58,23 @@ pub fn load_app(
     let size = state[2]
     if id == 0 || id != state[1] || size <= 32 || size > APP_BYTES || size & 3 != 0 ||
         dest.len != APP_BYTES/4 || start > banks.len.to_u32() || size/4 > banks.len.to_u32()-start { return 0 }
-    let app = tagged_slot(banks[start+6])
-    if banks[start] != 0x31415042 || banks[start+1] != 1 || banks[start+2] != APP_BASE ||
+    if banks[start+1] != 1 || banks[start+2] != APP_BASE ||
         banks[start+3] != size || banks[start+4] != APP_BASE+32 || banks[start+5] != 320 ||
-        app == 0 || banks[start+7] != 0 || packet_crc(0, banks[start..], size) != state[3] { return 0 }
+        packet_crc(0, banks[start..], size) != state[3] { return 0 }
+    let app = if banks[start] == 0x32415042 {
+        install_slot(banks[start..(start+size/4)], log[base..])
+    } else if banks[start] == 0x31415042 && banks[start+7] == 0 {
+        tagged_slot(banks[start+6])
+    } else { 0 }
+    if app == 0 { return 0 }
     if shell[5] & (PROMPT | TARGETS | PANEL_KEYS | REBOOT) != 0 || log[base+PENDING] != 0 ||
         log[base+APP_RESULT] == TRIAL { return 0 }
 
     for i in 0u32..(APP_BYTES/4) {
         dest[i] = if i < size/4 { banks[start+i] } else { 0 }
     }
-    let spec = app_spec(app)
+    let spec = foreground_spec(app, log[base..])
+    log[base+TRIAL_GRANTS] = banks[start+7]
     log[base+PREVIOUS_APP] = log[base+MAPPED]
     log[base+MAPPED] = app
     // Discard any suspended call. app_turn clears user data and stack

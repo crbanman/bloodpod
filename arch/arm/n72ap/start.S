@@ -225,9 +225,10 @@ poll_power:
     lsr r11, r11, #2           @ Read-only prefix excludes mutable Deck state
     push {r10, r11}
     ldr r10, =app_overrides
-    ldr r11, =bundle_words
+    ldr r11, =override_words
     push {r10, r11}
     ldr r10, =app_bundle
+    ldr r11, =bundle_words
     push {r10, r11}
     ldr r10, =app_staging
     mov r11, #2048
@@ -266,7 +267,7 @@ poll_power:
     ldr r11, =LIGHT_WORDS
     push {r10, r11, lr}
     ldr r10, =app_overrides
-    ldr r11, =bundle_words
+    ldr r11, =override_words
     push {r10, r11}
     ldr r10, =event_state
     ldr r11, =STATE_WORDS
@@ -404,6 +405,7 @@ uptime_seconds:
     .space 4
     .space 4                   @ Fractional microseconds
     .space 16                  @ Marker and touch deadlines, two words each
+    .space 4                   @ Published RAM app mask
 .equ STATE_WORDS, (. - event_state) / 4
 .global event_queue, EVENT_WORDS
 event_queue:

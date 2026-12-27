@@ -64,7 +64,13 @@ priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u
         // A held finger cannot start a new tap after an interruption.
         if before > 1 || state[7] != 0 { return view }
         state[7] = TRACKING
-        return route(view, Input { kind: DOWN, value: position })
+        let target = route(view, Input { kind: DOWN, value: position })
+        // Empty RAM slots never acquire a gesture, even if a publication
+        // completes with this finger still down.
+        let tile = (target & APP_KEY) >> 24
+        if view & (SCREEN | PROMPT) == 0 && tile > HOME_COUNT &&
+            state[HOME_EXTRAS] & (1 << (tile-HOME_COUNT-1)) == 0 { return 0 }
+        return target
     }
     if state[7] != TRACKING { return view }
     state[7] = 0

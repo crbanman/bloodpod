@@ -463,3 +463,30 @@ for result, expected in ((2, None), (7, "previous image restored"), (10, "previo
         except SystemExit as exc:
             assert expected and expected in str(exc)
         attempt.assert_called_once_with(None, 0x7a, 22, 0x4150, 0)
+
+# Install packages are distinct from bundled replacements. Even a well-formed
+# header cannot request privileged services or shadow a built-in tag.
+install = struct.pack("<4s5I4sII12s11I", b"BPA2", 1, 0x08012000, 92, 0x08012020, 320,
+                      b"INK1", 0x43, 0xe12fff1e, b"INK         ", *range(11))
+reader["check_app"](install, True)
+for bad in (image, install[:24] + b"SYS1" + install[28:], install[:28] + bytes([33]) + install[29:],
+            install[:36] + bytes(12) + install[48:], install[:-4] + struct.pack("<I", 2048)):
+    try:
+        reader["check_app"](bad, True)
+        raise AssertionError("invalid installation accepted")
+    except SystemExit as exc:
+        assert "BPA2" in str(exc)
+
+empty = struct.pack("<I20x", 6)
+ink = struct.pack("<I4sI12s", 7, b"INK1", 0x43, b"INK         ")
+report = reader["installed_apps"]
+with patch.dict(report.__globals__, control=Mock(return_value=empty + ink)):
+    slots = report(None)
+    assert not slots[0].label and slots[1].label == "INK"
+    assert not slots[0].grants and slots[1].grants == 0x43
+with patch.dict(report.__globals__, control=Mock(side_effect=[struct.pack("<3I", 0, 0, 0x70), empty + ink])):
+    assert reader["input_state"](None) == (0, 0, "INK")
+attempt = Mock(side_effect=[empty + ink, TimeoutError(), empty + struct.pack("<I20x", 7)])
+with patch.dict(report.__globals__, status=Mock(), control=attempt), contextlib.redirect_stdout(io.StringIO()):
+    reader["remove_app"](None, "INK1")
+    assert attempt.call_args_list[1].args == (None, 0x7c, 0x4e49, 0x314b, 0)

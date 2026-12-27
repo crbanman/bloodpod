@@ -1,0 +1,92 @@
+// The last Home row holds two RAM-only grid apps. The accepted records
+// follow the display list and light grants in the diagnostics tail.
+priv const INSTALL_LIMIT: u32 = 2
+priv const TRIAL_GRANTS: u32 = LIGHT_GRANT+1
+priv const HOME_REVISION: u32 = TRIAL_GRANTS+1
+priv const INSTALL_MASK: u32 = HOME_REVISION+1
+priv const INSTALLED: u32 = INSTALL_MASK+1
+priv const ART_WORDS: u32 = 14
+priv const RECORD_WORDS: u32 = 2+ART_WORDS
+priv const HOME_EXTRAS: u32 = 15 // event_state word
+
+priv fn install_record(slot: u32) -> u32 {
+    INSTALLED + (slot-APP_COUNT-1)*RECORD_WORDS
+}
+
+priv fn app_char(ch: u32) -> bool {
+    (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+}
+
+// BPA2 carries its own tag and requested services, followed by code and
+// a fixed trailer. The host cannot select a slot, route or device service.
+priv fn install_slot(image: [u32], d: [u32]) -> u32 {
+    let tag = image[6]
+    let grants = image[7]
+    let allowed = USE_DISPLAY | USE_INPUT | USE_TIMER | USE_FRAMES
+    if image.len <= 8+ART_WORDS || tagged_slot(tag) != 0 ||
+        grants & USE_DISPLAY == 0 || grants & allowed != grants { return 0 }
+    for i in 0u32..4 {
+        if !app_char((tag >> (8*i)) & 255) { return 0 }
+    }
+    let art = image.len.to_u32()-ART_WORDS
+    for i in 0u32..12 {
+        let ch = image[art+i/4] >> (8*(i%4)) & 255
+        if ch == ' ' {
+            if i == 0 { return 0 }
+        } else if i >= 10 || !app_char(ch) { return 0 }
+    }
+    let pixels = 0u32
+    for i in 3u32..ART_WORDS { pixels |= image[art+i] }
+    if pixels == 0 || pixels > 2047 { return 0 }
+    let free = 0u32
+    for i in 1u32..(INSTALL_LIMIT+1) {
+        let saved = d[install_record(APP_COUNT+i)]
+        if saved == tag { return APP_COUNT+i }
+        if saved == 0 && free == 0 { free = APP_COUNT+i }
+    }
+    free
+}
+
+priv fn foreground_spec(slot: u32, d: [u32]) -> AppSpec {
+    if slot <= APP_COUNT { return app_spec(slot) }
+    let base = install_record(slot)
+    let trial = d[APP_RESULT] == TRIAL && d[MAPPED] == slot
+    let grants = if trial { d[TRIAL_GRANTS] } else { d[base+1] }
+    AppSpec { tag: d[base], screen: slot << 4, view: 0, grants }
+}
+
+// The active mapping is read-only to the app. Publish its checked artwork
+// and code together only once its first call has passed all service checks.
+@overflow(wrap)
+priv fn publish_install(mut d: [u32], mut state: [u32], image: [u32]) {
+    let base = install_record(d[MAPPED])
+    d[INSTALL_MASK] |= 1 << (d[MAPPED]-APP_COUNT-1)
+    state[HOME_EXTRAS] = d[INSTALL_MASK]
+    d[base] = image[6]
+    d[base+1] = image[7]
+    let art = image[3]/4-ART_WORDS
+    for i in 0u32..ART_WORDS { d[base+2+i] = image[art+i] }
+    d[HOME_REVISION] += 1
+    state[5] &= 15
+    clear_panel(mut d, 0)
+}
+
+// Revoke the route and grants together. A subsequent install overwrites
+// the entire slot. Removing one tile never moves the other under a finger.
+@overflow(wrap)
+priv fn remove_install(mut log: [u32], tag: u32) -> u32 {
+    let stall = 0xffffffffu32
+    if tag == 0 || log[REMOTE+4] & (VIEW_PAGE | TARGETS | REBOOT) != 0 ||
+        log[REMOTE] != 0 || log[REMOTE+1] != 0 || log[DECK_LOG+APP_RESULT] == TRIAL { return stall }
+    for i in 0u32..INSTALL_LIMIT {
+        let slot = APP_COUNT+1+i
+        let base = DECK_LOG+install_record(slot)
+        if log[base] != tag { continue }
+        for j in 0u32..RECORD_WORDS { log[base+j] = 0 }
+        log[DECK_LOG+INSTALL_MASK] &= 0xffffffff ^ (1 << i)
+        log[DECK_LOG+HOME_REVISION] += 1
+        if log[DECK_LOG+MAPPED] == slot { log[DECK_LOG+MAPPED] = 0 }
+        return 0
+    }
+    stall
+}

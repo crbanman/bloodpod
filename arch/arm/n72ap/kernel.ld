@@ -88,7 +88,8 @@ SECTIONS {
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
-        . += bundle_words * 4;
+        override_words = ABSOLUTE(bundle_words + 2 * 2048);
+        . += override_words * 4;
         transfer_state = .;
         . += 9 * 4;
         snapshot = .;

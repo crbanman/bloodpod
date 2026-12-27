@@ -100,7 +100,6 @@ pub fn usb_setup(
         for i in 0u32..8 { tx[i] = log[AUDIO + i] }
         return 32
     }
-    // The silent check starts here. Audible clips require a local tap.
     let pinned = log[AUDIO] != 0 || log[AUDIO + 1] == DMA_STUCK
     if request == 0x425079c0 && params == 0x180000 {
         tx[0] = 0x314c5042 // BPL1
@@ -108,10 +107,20 @@ pub fn usb_setup(
         for i in 0u32..4 { tx[2+i] = log[DECK_LOG+APP_GENERATION+i] }
         return 24
     }
+    if request == 0x42507bc0 && params == 0x300000 {
+        for i in 0u32..INSTALL_LIMIT {
+            let slot = APP_COUNT+1+i
+            tx[i*6] = slot
+            for j in 0u32..5 { tx[i*6+1+j] = log[DECK_LOG+install_record(slot)+j] }
+        }
+        return 48
+    }
+    if op == 0x7c40 && size == 0 { return remove_install(mut log, value | (index << 16)) }
     if op == 0x7a40 && value != 0 && params == 0x4150 {
         if pinned || log[16] != 1 || log[USER_REPORT] == RUNNING || log[REMOTE] != 0 || log[REMOTE+1] != 0 { return stall }
         return 0x70000
     }
+    // The silent check starts here. Audible clips require a local tap.
     if op == 0x6a40 && value != 0 && (params == 0x5441 || params == 0x534c) {
         if pinned { return stall }
         prepare_audio(mut log, AUDIO, value, params == 0x5441)

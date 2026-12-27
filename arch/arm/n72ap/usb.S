@@ -15,7 +15,7 @@
 .global AUDIO_WORDS
 .equ AUDIO_WORDS, 18
 .global DECK_WORDS
-.equ DECK_WORDS, 352
+.equ DECK_WORDS, 384
 .equ FILE_WORDS, 2688          @ Browser, six data forks and one 4 KiB file block
 .equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS + DECK_WORDS
 

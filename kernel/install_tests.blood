@@ -1,0 +1,85 @@
+priv fn sample_install() -> [u32; 23] {
+    [0x32415042, 1, APP_BASE, 92, APP_BASE+32, 320, 0x314b4e49, USE_DISPLAY | USE_INPUT, 0xe12fff1e,
+     0x204b4e49, 0x20202020, 0x20202020, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+}
+
+test "standalone packages cannot claim a system tag, a device service or malformed artwork" {
+    let d = [0u32; 384]
+    let image = sample_install()
+    let slot = APP_COUNT+1
+    assert(install_slot(image[..], d[..]) == slot)
+    assert(install_slot(image[..22], d[..]) == 0)
+    for tag in [app_spec(SYSTEM_APP).tag, 0x61616161u32, 0u32] {
+        image[6] = tag
+        assert(install_slot(image[..], d[..]) == 0)
+    }
+    image = sample_install()
+    for denied in [USE_BACKLIGHT, USE_SYSTEMINFO, USE_TELEMETRY, 128u32] {
+        image[7] = USE_DISPLAY | denied
+        assert(install_slot(image[..], d[..]) == 0)
+    }
+    image[7] = USE_INPUT
+    assert(install_slot(image[..], d[..]) == 0)
+    image = sample_install()
+    for index in [9u32, 11u32, 22u32] {
+        image[index] = 0xffffffff
+        assert(install_slot(image[..], d[..]) == 0)
+        image = sample_install()
+    }
+    for i in 12..23 { image[i] = 0 }
+    assert(install_slot(image[..], d[..]) == 0)
+}
+
+test "a failed update leaves the tile, grants and saved code together" {
+    let log = empty_log()
+    let state = [0u32; 16]
+    let stage = [0u32; 2048]
+    let words = (APP_COUNT+INSTALL_LIMIT).to_u64() * (APP_BYTES/4).to_u64()
+    let saved = Vec.filled(words, 0u32)
+    let page = [0u32; 320]
+    let light = [0u32; 10]
+    let image = sample_install()
+    let upload = [0u32, 1, 92, packet_crc(0, image[..], 92)]
+    let first = DECK_LOG+INSTALLED
+    assert(load_app(upload[..], image[..], mut stage[..], mut log[..], mut state[..], 1, 0) == 1)
+    assert(log[first] == 0 && state[HOME_EXTRAS] == 0)
+    page[64] = 1
+    page[65] = 16 | (82 << 9) | (65 << 24)
+    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage[..],
+        mut saved.items.slice_mut(0, words), mut light[..]) == 1)
+    assert(state[5] == 0 && state[HOME_EXTRAS] == 1 && log[first] == image[6])
+    image[7] = USE_DISPLAY
+    image[8] = 42
+    image[9] = 0x2057454e
+    upload[3] = packet_crc(0, image[..], 92)
+    assert(load_app(upload[..], image[..], mut stage[..], mut log[..], mut state[..], 1, 0) == 1)
+    page[REQUEST] = 1
+    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage[..],
+        mut saved.items.slice_mut(0, words), mut light[..]) == (1 | REVERT))
+    assert(log[first+1] == 3 && log[first+2] == 0x204b4e49 && saved[APP_COUNT*(APP_BYTES/4)+8] == 0xe12fff1e)
+    assert(log[DECK_LOG+HOME_REVISION] == 1 && log[DECK_LOG+APP_RESULT] == DENIED)
+}
+
+test "full slots refuse new tags and removal leaves the other tile in place" {
+    let log = empty_log()
+    let image = sample_install()
+    log[DECK_LOG+INSTALLED] = 0x324b4e49
+    log[DECK_LOG+INSTALLED+RECORD_WORDS] = image[6]
+    log[DECK_LOG+INSTALL_MASK] = 3
+    assert(install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+2)
+    image[6] = 0x334b4e49
+    assert(install_slot(image[..], log[DECK_LOG..]) == 0)
+    log[REMOTE+4] = SYSTEM
+    assert(remove_install(mut log[..], 0x324b4e49) == 0xffffffff)
+    log[REMOTE+4] = 0
+    assert(remove_install(mut log[..], 0x324b4e49) == 0)
+    assert(log[DECK_LOG+INSTALL_MASK] == 2 && install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+1)
+    image[6] = 0x314b4e49
+    assert(install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+2)
+    let state = [0u32; 16]
+    state[HOME_EXTRAS] = 2
+    assert(route_touch(mut state[..], 0, 0, 0x80560176) == 0)
+    let _ = route_touch(mut state[..], 0, 0x80560176, 0)
+    let pressed = route_touch(mut state[..], 0, 0, 0x80ea0176)
+    assert(route_touch(mut state[..], pressed, 0x80ea0176, 0) == (APP_COUNT+2) << 4)
+}

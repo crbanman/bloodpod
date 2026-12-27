@@ -120,6 +120,37 @@ open the device and drops privileges before starting the companion.
 Sudo may prompt again after credentials expire. Ctrl-C stops the
 launcher. No service is installed.
 
+### Install an app in RAM
+
+With BloodPod running over USB, try [Ink](../../apps/ink/), a mirrored
+drawing pad built separately from the boot image.
+
+```sh
+make install-app APP=ink
+python3 tools/bloodpod.py apps
+```
+
+Tap **Ink** on Home and drag inside the corner marks. Either volume
+button clears the drawing. Press Home to leave. Run the same install
+command after an edit to replace Ink in place. From Home, run
+`python3 tools/bloodpod.py remove-app INK1` to free its slot.
+These commands use sudo if usbfs requires it.
+
+Two extra apps fit on Home. Each installation lasts until removal or
+restart. The kernel tests the first frame before publishing a tile.
+An unsuccessful update keeps the previous code, icon and permissions.
+Like a bundled reload, installing replaces the anonymous RAM transfer
+and any prepared audio clip. Use only trusted code.
+
+To build your own, copy Ink into a new package in [the workspace](../../apps/workspace.blood).
+Rename the package and its `<name>_main` export. Set a unique four-character
+uppercase alphanumeric tag, a label of up to ten characters and matching
+`needs` in `app.json`. Supply an 11 × 11 `icon.txt` using `#` and `.`.
+Use `Display` with optional `Input`, `Timer` and `Frames`. Leave the boot
+registry unchanged. The entire package must fit in 8 KiB.
+`make app APP=ink` builds locally. To install a prebuilt package, run
+`python3 tools/bloodpod.py install-app build/ink.app`.
+
 ### Reload a bundled app
 
 The boot image includes [System](../../apps/system/main.blood),
@@ -158,7 +189,7 @@ symbol, USB tag, shell location and service grants. Builds regenerate
 function's `needs` against its grants. Run `make registry` for this check
 alone. Reboot with a new kernel to change the registry or shared page layout.
 
-To add a grid app, use [Flux](../../apps/flux/) as an example.
+To bundle a grid app at boot, use [Flux](../../apps/flux/) as an example.
 Add the package to [the workspace](../../apps/workspace.blood) and an
 entry to `apps` with route `grid`, a unique four-character tag, its
 exported entry point and its services. The grid supports `Display`,
@@ -280,7 +311,7 @@ boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
 includes 84 KiB for both page tables and alignment, 512 KiB for USB transfers,
-768 KiB of RAM disk data, 40 KiB of app overrides and separate 600 KiB
+768 KiB of RAM disk data, 56 KiB of app code slots and separate 600 KiB
 buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.

@@ -113,14 +113,20 @@ pub fn paint(
     let changed = 0xffffffffu32
     if page[0] != 0 { changed = controls ^ (page[0] - 1) }
     page[0] = controls + 1
+    let home = controls & (SCREEN | PROMPT) == 0
+    if home && page[3] != log[DECK_LOG+HOME_REVISION] {
+        page[3] = log[DECK_LOG+HOME_REVISION]
+        changed = 0xffffffff
+    }
     let switched = changed & SCREEN != 0
     if changed & VIEW_PAGE != 0 {
         layout(mut frame)
         if controls & PROMPT == 0 {
-            if controls & (GRID_SLOT | CONSOLE) == 0 { rect(mut frame, 16, 338, 288, 1, RULE) }
+            let extra = home && log[DECK_LOG+INSTALL_MASK] != 0
+            if !extra && controls & (GRID_SLOT | CONSOLE) == 0 { rect(mut frame, 16, 338, 288, 1, RULE) }
             if controls & SCREEN == 0 {
                 home_layout(mut frame)
-                line(mut frame, 18, b" hold power 2s for menu ", QUIET)
+                if !extra { line(mut frame, 18, b" hold power 2s for menu ", QUIET) }
             }
         }
         changed = 0xffffffff
@@ -128,7 +134,7 @@ pub fn paint(
     if controls & PROMPT != 0 {
         if changed & (VIEW_PAGE | PANEL_KEYS) != 0 { power_panel(mut frame, controls) }
     } else {
-        navigation(mut frame, controls, changed)
+        navigation(mut frame, controls, changed, log[DECK_LOG..])
         if controls & DECK != 0 {
             if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[DECK_LOG + VERSION] {
                 deck_layout(mut frame, log[DECK_LOG..], (controls & APP_KEY) >> 24)

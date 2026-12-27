@@ -131,14 +131,64 @@ def registered_apps():
     return json.loads((Path(__file__).resolve().parents[1] / "apps/registry.json").read_text())["apps"]
 
 
-def check_app(data):
+def valid_install(tag, grants, label):
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and grants & 1 and not grants & ~0x47
+            and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
+
+
+def check_app(data, install=False):
     if 32 < len(data) <= APP_LIMIT and len(data) % 4 == 0:
-        apps = registered_apps()
         header = struct.unpack_from("<4s5I4sI", data)
-        if (header[:6] == (b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320)
-                and header[6] in {a["tag"].encode().ljust(4, b"\0") for a in apps} and header[7] == 0):
-            return
+        tags = {a["tag"].encode().ljust(4, b"\0") for a in registered_apps()}
+        if header[1:6] == (1, 0x08012000, len(data), 0x08012020, 320):
+            if not install and header[0] == b"BPA1" and header[6] in tags and header[7] == 0:
+                return
+            if install and header[0] == b"BPA2" and len(data) > 32 + 56 and header[6] not in tags:
+                label, *rows = struct.unpack_from("<12s11I", data, len(data) - 56)
+                if valid_install(header[6], header[7], label) and 0 < max(rows) < 2048:
+                    return
+    if install:
+        sys.exit("Expected an installable BloodPod app image (BPA2)")
     sys.exit("Expected a bundled BloodPod app image (BPA1)")
+
+
+class InstalledApp(NamedTuple):
+    slot: int
+    tag: bytes
+    grants: int
+    label: str
+
+
+def installed_apps(fd):
+    try:
+        data = control(fd, 0x7b, 0x4250, 0, 48)
+    except BrokenPipeError:
+        sys.exit("The running kernel does not support app installation")
+    apps = []
+    for slot, tag, grants, label in struct.iter_unpack("<I4sI12s", data):
+        empty = tag == bytes(4) and grants == 0 and label == bytes(12)
+        if not 1 <= slot <= 15 or not (empty or valid_install(tag, grants, label)):
+            sys.exit("Invalid installed app record")
+        apps.append(InstalledApp(slot, tag, grants, "" if empty else label.decode().rstrip()))
+    return apps
+
+
+def remove_app(fd, tag):
+    status(fd)
+    if not re.fullmatch("[A-Z0-9]{4}", tag):
+        sys.exit("Expected a four-character app tag")
+    raw = tag.encode()
+    if not any(app.tag == raw for app in installed_apps(fd)):
+        sys.exit(f"{tag} is not installed in RAM")
+    try:
+        control(fd, 0x7c, *struct.unpack("<HH", raw), 0)
+    except BrokenPipeError:
+        sys.exit("Return to Home and release all touches before removing an app")
+    except TimeoutError:
+        pass
+    if any(app.tag == raw for app in installed_apps(fd)):
+        sys.exit("Removal not confirmed")
+    print(f"Removed {tag} from Home")
 
 
 def app_status(fd):
@@ -157,6 +207,9 @@ def launch_app(fd, data):
     before, _, _, result = app_status(fd)
     if result == 1:
         sys.exit("Another app is starting")
+    install = data[:4] == b"BPA2"
+    if install and all(app.label and app.tag != data[24:28] for app in installed_apps(fd)):
+        sys.exit("Both RAM slots are full. Update a matching tag or use remove-app TAG from Home.")
     upload = put(fd, transfer_info(fd), data)
     try:
         control(fd, 0x7a, upload.published, 0x4150, 0)
@@ -171,7 +224,10 @@ def launch_app(fd, data):
             if (generation, published, crc) != ((before + 1) & 0xffffffff, upload.published, upload.crc):
                 sys.exit("Another app replaced this launch")
             if result == 2:
-                print(f"App {generation} running in RAM, first frame accepted")
+                if install:
+                    print(f"Installed {data[-56:-44].decode().rstrip()} on Home until restart")
+                else:
+                    print(f"App {generation} running in RAM, first frame accepted")
                 return
             if result == 12:
                 sys.exit("App service request denied (code 12), previous image restored")
@@ -181,16 +237,30 @@ def launch_app(fd, data):
     sys.exit("No first frame confirmed")
 
 
-def run_app(path):
-    data = read_input(path, APP_LIMIT)
-    check_app(data)
+def app_command(options):
+    command = options.command
+    data = None
+    args = []
+    if command in ("install-app", "run-app"):
+        data = read_input(options.path, APP_LIMIT)
+        check_app(data, command == "install-app")
+        args = ["-"]
+    elif command == "remove-app":
+        args = [options.tag]
     node = device()
     if os.geteuid() != 0 and not os.access(node, os.W_OK):
         # Read the file as the developer. Elevate only for USB access.
-        command = ["sudo", sys.executable, "-I", str(Path(__file__).resolve()), "run-app", "-"]
-        sys.exit(subprocess.run(command, input=data).returncode)
+        argv = ["sudo", sys.executable, "-I", str(Path(__file__).resolve()), command, *args]
+        sys.exit(subprocess.run(argv, input=data).returncode)
     with node.open("r+b", buffering=0) as handle:
-        launch_app(handle, data)
+        if data is not None:
+            return launch_app(handle, data)
+        if command == "remove-app":
+            return remove_app(handle, options.tag)
+        status(handle)
+        for app in installed_apps(handle):
+            detail = f"{app.tag.decode()}  {app.label}" if app.label else "empty"
+            print(f"Slot {app.slot}  {detail}")
 
 
 def get(fd, info):
@@ -876,6 +946,8 @@ def input_state(fd):
         apps = registered_apps()
         if slot <= len(apps) and apps[slot-1]["route"] == "grid":
             screen = apps[slot-1]["name"].capitalize()
+        elif slot > len(apps):
+            screen = next((app.label for app in installed_apps(fd) if app.slot == slot), None)
     if not screen or result > 2:
         sys.exit("Invalid BloodPod input state")
     if view & 0x400:
@@ -947,6 +1019,11 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     app = commands.add_parser("run-app", help="replace a bundled app in RAM and wait for its first frame")
     app.add_argument("path")
+    install = commands.add_parser("install-app", help="install or update a standalone app on Home until restart")
+    install.add_argument("path")
+    commands.add_parser("apps", help="list RAM install slots")
+    remove = commands.add_parser("remove-app", help="free a RAM install slot while on Home")
+    remove.add_argument("tag")
     companion = commands.add_parser("deck", help="start the Linux desktop companion")
     companion.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
@@ -1082,8 +1159,8 @@ def deck(handle):
 def main():
     options = arguments()
     command = options.command
-    if command == "run-app":
-        return run_app(options.path)
+    if command in ("run-app", "install-app", "apps", "remove-app"):
+        return app_command(options)
     if command == "deck":
         if options.session:
             return deck_session()

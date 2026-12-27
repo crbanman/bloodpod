@@ -7,12 +7,13 @@ test "wrong size leaves the caller's buffer untouched" {
 }
 
 test "heartbeat toggles only its inset square for the same timer sample" {
+    let log = empty_log()
     let dark_page = [0u32; 272]
     let dark = Vec.filled(320 * 480, 0u32)
     let light_page = [0u32; 272]
     let light = Vec.filled(320 * 480, 0u32)
-    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, mut dark_page[..], [], [], 0) == 2)
-    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, mut light_page[..], [], [], 0) == 2)
+    assert(paint(mut dark.items.slice_mut(0, 320 * 480), 0, 0, 0, mut dark_page[..], [], log[..], 0) == 2)
+    assert(paint(mut light.items.slice_mut(0, 320 * 480), 1, 0, 0, mut light_page[..], [], log[..], 0) == 2)
     for i in 0..dark.len() {
         let x = i % 320
         let y = i / 320
@@ -23,10 +24,11 @@ test "heartbeat toggles only its inset square for the same timer sample" {
 test "timer refresh leaves static screen contents untouched" {
     let pixels_page = [0u32; 272]
     let pixels = Vec.filled(320 * 480, 0u32)
-    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, mut pixels_page[..], [], [], 0) == 2)
+    let log = empty_log()
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 0, 0, 0, mut pixels_page[..], [], log[..], 0) == 2)
     pixels[0] = 42
     pixels[24 * 320 + 46] = 43
-    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, mut pixels_page[..], [], [], 0) == 0)
+    assert(paint(mut pixels.items.slice_mut(0, 320 * 480), 1, 0, 0x80000, mut pixels_page[..], [], log[..], 0) == 0)
     assert(pixels[0] == 42)
     assert(pixels[24 * 320 + 46] == 43)
 }

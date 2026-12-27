@@ -48,9 +48,13 @@ pub fn app_turn(
     dirty: u32, probe: u32, touch: [u32], mut staging: [u32], bundle: [u32], overrides: [u32], log: [u32],
 ) -> u32 {
     let draw = deck_poll(mut state, mut d, now)
+    if state[HOME_EXTRAS] != d[INSTALL_MASK] {
+        state[HOME_EXTRAS] = d[INSTALL_MASK]
+        draw = 1
+    }
     let screen = state[5] & SCREEN
     let app = screen_slot(screen, d[STATS])
-    let spec = app_spec(app)
+    let spec = foreground_spec(app, d)
     let grid = screen != DECK
     // A disappearing contact can also be a cancelled or expired USB
     // gesture. Forward only routed lifts, once, even across preemption.
@@ -73,6 +77,7 @@ pub fn app_turn(
         return draw
     }
     if state[5] & PROMPT != 0 { return draw }
+    if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED) }
     let start = (app-1)*(APP_BYTES/4)
     // On initial timer timeout the fixed, bounded apps still provide
     // diagnostics. Never run a USB image without IRQ preemption.
@@ -88,7 +93,10 @@ pub fn app_turn(
     let action = draw
     if app != d[MAPPED] {
         if !grid && d[PANEL_NEW] == 0 { return draw }
-        if overrides[start] == 0 { copy_slot(mut staging, 0, bundle, start) }
+        if overrides[start] == 0 {
+            if app > APP_COUNT { return stop_app(mut d, mut state, DENIED) }
+            copy_slot(mut staging, 0, bundle, start)
+        }
         else { copy_slot(mut staging, 0, overrides, start) }
         d[MAPPED] = app
         d[PANEL_RUN] = 0
@@ -116,8 +124,7 @@ pub fn app_turn(
     action | 2
 }
 
-// Service grants come from the boot image. A replacement can choose a
-// registered slot but cannot add services or supply its own input pointers.
+// Only the kernel supplies input pointers and selects the snapshot fields.
 priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log: [u32], d: [u32], now: u32) {
     if spec.grants & USE_FRAMES != 0 {
         page[4] = now
@@ -187,7 +194,7 @@ pub fn app_result(
         return 0
     }
     if result != 1 { return stop_app(mut d, mut state, result) }
-    let spec = app_spec(d[MAPPED])
+    let spec = foreground_spec(d[MAPPED], d)
     if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED) }
     let count = page[64]
     if count == 0 || count > 255 { return stop_app(mut d, mut state, 10) }
@@ -215,6 +222,10 @@ pub fn app_result(
     if d[APP_RESULT] == TRIAL {
         copy_slot(mut overrides, (d[MAPPED]-1)*(APP_BYTES/4), active, 0)
         d[APP_RESULT] = ACCEPTED
+        if d[MAPPED] > APP_COUNT {
+            publish_install(mut d, mut state, active)
+            return 1
+        }
     }
     d[PUBLISHED] = count
     d[PANEL_RUN] = 1

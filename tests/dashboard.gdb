@@ -79,9 +79,9 @@ define start_app
         quit 1
     end
     ack
-    if $arg0 == 0
+    if $argc == 2
         # Simulate a Console image writing an unauthorized backlight request.
-        set ((unsigned int*)&user_data)[63] = 2
+        set ((unsigned int*)&user_data)[63] = $arg1
     end
     expect_view $arg0
 end
@@ -154,7 +154,7 @@ if $light[0] != 120
     quit 1
 end
 python publish_app(console)
-start_app 0
+start_app 0 2
 if $deck[76] != 12 || $light[0] != 120 || $deck[80] != 0
     echo Unauthorized Console request changed the backlight or published output\n
     quit 1
@@ -226,3 +226,30 @@ python check_image(flux)
 maintenance packet Qqemu.PhyMemMode:1
 set {unsigned int}$state = 0xffffffff
 set $shell[5] = 0
+
+# Ink is absent from the bundle. Its first good call returns to Home.
+# Change mappings twice to prove the new tile reopens the accepted image.
+python ink = open("ink.app", "rb").read()
+python publish_app(ink)
+start_app 0
+if $deck[76] != 2 || $shell[15] != 1
+    echo Standalone app did not publish a Home tile\n
+    quit 1
+end
+grid_input 0x00ea5a40 202 0x04000000
+grid_input 0x42505d40 0 0x50
+grid_input 0x01125a40 32 0x40000050
+grid_input 0x42505d40 0 0
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(ink)
+maintenance packet Qqemu.PhyMemMode:1
+grid_input 0x01125a40 32 0x40000060
+grid_input 0x42505d40 0 0
+grid_input 0x4e497c40 0x314b 0
+if $shell[15] != 0
+    echo Removed app still has a Home tile\n
+    quit 1
+end
+set {unsigned int}$state = 0xffffffff

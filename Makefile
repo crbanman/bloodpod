@@ -78,11 +78,11 @@ APPS := $(shell python3 tools/registry.py names)
 registry:
 	python3 tools/registry.py generate
 
-.PHONY: app run-app FORCE
+.PHONY: app run-app install-app FORCE
 app: build/$(APP).app
 
-run-app: app
-	python3 -I tools/bloodpod.py run-app build/$(APP).app
+run-app install-app: app
+	python3 -I tools/bloodpod.py $@ build/$(APP).app
 
 # Compile just one package. Keep its build files separate from the kernel.
 build/%.app: build/arm/casts/sysroot.k2 FORCE | registry
@@ -95,7 +95,8 @@ build/%.app: build/arm/casts/sysroot.k2 FORCE | registry
 	clang $(ARM) -c $(BOARD)/app.S -o build/apps/$*/obj/app.o
 	clang $(ARM) -c $(BOARD)/memset.S -o build/apps/$*/obj/memset.o
 	ld.lld -m armelf --gc-sections $$(python3 tools/registry.py link $*) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
-	objcopy -I elf32-little -O binary -j .image $@.elf $@
+	objcopy -I elf32-little -O binary -j .image $@.elf build/apps/$*/image
+	python3 tools/registry.py pack $*
 
 kernel: build/arm/casts/sysroot.k2 $(APPS:%=build/%.app) | registry
 	python3 tools/registry.py bundle
@@ -162,7 +163,7 @@ define check_frames
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
 
-smoke: fit
+smoke: fit build/ink.app
 	rm -f build/{contact,timeout,home,user-home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb && cmp marker.xrgb user-home.xrgb

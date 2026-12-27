@@ -1,0 +1,6 @@
+Package {
+    name: "ink"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["ink_main"] }
+}

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 
@@ -20,8 +21,8 @@ def tag(app):
 
 
 def validate(apps):
-    if not 1 <= len(apps) <= 15:
-        sys.exit("Grid screen IDs are four bits")
+    if not 1 <= len(apps) <= 13:
+        sys.exit("Reserve two of the fifteen grid slots for RAM installs")
     routes = [a["route"] for a in apps if a["route"] != "grid"]
     if len(set(routes)) != len(routes):
         sys.exit("Duplicate shell route")
@@ -54,7 +55,46 @@ def check_needs(apps):
         name = app["name"]
         match = re.search(r"\bneeds\s*\{([^}]*)\}", signatures[f"{name}/main.blood"])
         if not match or {s.strip() for s in match[1].split(",")} != set(app["needs"]):
-            sys.exit(f"{name} update needs do not match apps/registry.json")
+            sys.exit(f"{name} update needs do not match declared services")
+
+
+def icon_rows(path):
+    pixels = path.read_text().splitlines()
+    if len(pixels) != 11 or not all(re.fullmatch("[.#]{11}", row) for row in pixels):
+        sys.exit(f"Expected an 11 by 11 icon in {path}")
+    return [int(row.replace(".", "0").replace("#", "1"), 2) for row in pixels]
+
+
+def standalone(name, apps):
+    folder = Path("apps") / name
+    manifest = folder / "app.json"
+    if not manifest.is_file():
+        sys.exit(f"No standalone manifest at {manifest}")
+    app = json.loads(manifest.read_text())
+    if set(app) != {"label", "tag", "needs"} or not isinstance(app["needs"], list):
+        sys.exit(f"Expected label, tag and needs in {manifest}")
+    app.update(name=name, route="grid", entry=f"{name}_main")
+    validate([app])
+    if (not app["tag"] or app["tag"] in {a["tag"] for a in apps}
+            or not re.fullmatch("[A-Z0-9][A-Z0-9 ]{0,9}", app["label"])):
+        sys.exit(f"Invalid label or reserved tag in {manifest}")
+    return app
+
+
+def package(app, image):
+    check_needs([app])
+    rows = icon_rows(Path("apps") / app["name"] / "icon.txt")
+    if not any(rows):
+        sys.exit("An installed app needs a visible icon")
+    data = bytearray(image)
+    data.extend(struct.pack("<12s11I", app["label"].ljust(12).encode("ascii"), *rows))
+    if len(data) > 8192:
+        sys.exit("App and Home artwork exceed 8192 bytes")
+    grants = sum(1 << SERVICES.index(service) for service in app["needs"])
+    struct.pack_into("<4s", data, 0, b"BPA2")
+    struct.pack_into("<I", data, 12, len(data))
+    struct.pack_into("<I", data, 28, grants)
+    return data
 
 
 def launcher(apps, home):
@@ -77,10 +117,7 @@ def launcher(apps, home):
         if (name not in actions or not re.fullmatch("[A-Z0-9][A-Z0-9 ]{0,9}", label)
                 or not re.fullmatch("[a-z][a-z0-9_]*", icon)):
             sys.exit(f"Invalid Home tile {index}")
-        pixels = Path(f"apps/icons/{icon}.txt").read_text().splitlines()
-        if len(pixels) != 11 or not all(re.fullmatch("[.#]{11}", row) for row in pixels):
-            sys.exit(f"Expected an 11 by 11 icon for {name}")
-        bits = [int(row.replace(".", "0").replace("#", "1"), 2) for row in pixels]
+        bits = icon_rows(Path(f"apps/icons/{icon}.txt"))
         rows.append(f"        {index} => {actions[name]},")
         art.extend([f'        {index} => draw_tile(mut frame, tile, held, b"{label:<10}",',
                     f'            [{", ".join(map(str, bits))}]),'])
@@ -111,11 +148,17 @@ def main(command, *args):
     validate(apps)
     if command == "names":
         print(*(app["name"] for app in apps))
-    elif command == "link":
-        app = next((a for a in apps if a["name"] == args[0]), None)
-        if not app:
-            sys.exit("Unknown app")
-        print(f'--defsym=app_main={app["entry"]} --defsym=app_kind={tag(app)}')
+    elif command in ("link", "pack"):
+        name = args[0]
+        bundled = next((a for a in apps if a["name"] == name), None)
+        app = bundled or standalone(name, apps)
+        if command == "link":
+            print(f'--defsym=app_main={app["entry"]} --defsym=app_kind={tag(app)}')
+        else:
+            image = Path(f"build/apps/{name}/image").read_bytes()
+            if int.from_bytes(image[24:28], "little") != tag(app):
+                sys.exit("App tag changed during build")
+            Path(f"build/{name}.app").write_bytes(image if bundled else package(app, image))
     elif command == "bundle":
         with Path("build/apps.bundle").open("wb") as out:
             for app in apps:

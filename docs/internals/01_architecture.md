@@ -189,14 +189,14 @@ inside the red button throughout.
 [System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
 [Flux](../../apps/flux/main.blood), [CPU Stats](../../apps/stats/main.blood),
 the [GPU dashboard](../../apps/dashboard/main.blood)
-and the isolation probe share one user context. Each app has a read-only
+and the isolation probe share one user context. Each bundled app has a read-only
 8 KiB slot in the boot image and a separate privileged RAM slot for an
 accepted replacement. The [foreground loop](../../kernel/foreground.blood)
 stages the selected image on a change of app. Only one app runs at a time.
 Every launch clears the writable page and the [dispatcher](../../arch/arm/n72ap/user.S)
 initializes all registers. The shell retains navigation and restart.
 
-The [registry](../../apps/registry.json) binds each package and entry
+The [registry](../../apps/registry.json) binds each bundled package and entry
 symbol to a USB tag, a shell route and a set of services. The ordered
 Home list supplies the label, icon and action for each tile. Painting
 and hit testing share the same geometry. The Stats shortcut forwards
@@ -223,7 +223,7 @@ touch status in words 0–3. System gets the pressed brightness button,
 uptime and released action in words 0, 2 and 3. Words 4–14 report timer,
 USB, battery, touch and backlight state.
 
-The generic `grid` route uses the one-based bundle slot as its screen ID.
+The generic `grid` route uses the one-based app slot as its screen ID.
 For apps with Input, word 0 holds buttons, word 1 carries a tracked
 contact in the app area and word 3 signals a completed lift once.
 A lost contact alone never authorizes a tap. Timer supplies uptime
@@ -295,8 +295,20 @@ for System, `CPU1` for Stats or `FLX1` for Flux) and a reserved zero. The
 [loader](../../kernel/app.blood) checks the
 published transfer ID, length, header and CRC32 before copying the image
 and clearing the rest of the privileged, execute-never staging window.
-CRC32 detects corruption. The uploader chooses the slot through the tag.
+CRC32 detects corruption. The tag identifies the app.
 Only trusted hosts may supply code.
+
+[Standalone installs](../../kernel/install.blood) use `BPA2` with the same
+ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
+Word 7 requests Display (1) and optionally Input (2), Timer (4) or
+Frames (64). The size includes a 56-byte trailer with a space-padded
+12-byte label (ten visible characters) and eleven 32-bit icon rows
+(bit 10 on the left). The kernel validates the metadata and selects a
+matching or free slot after the bundle. Two slots have RAM backing only.
+On first-frame acceptance the shell publishes the icon and grants,
+invalidates both Home histories by revision and returns to Home.
+Removing a tag revokes its route and grants. Its backing bytes are
+overwritten on reuse.
 
 The boot map is an identity map. The alternate map exchanges the physical
 frames behind the active and staging windows, keeping permissions fixed.
@@ -660,6 +672,11 @@ wIndex. Vendor IN 0x79 with wValue 0x4250 and zero index returns six
 words. They hold `BPL1`, slot capacity, launch generation, ID, CRC32 and
 first-frame result (0 bundled, 1 pending, 2 accepted, 3–12 failed).
 The host matches generation, ID and CRC32 even if the launch ACK was lost.
+Vendor IN 0x7b with the same value and index returns two 24-byte RAM
+slot records. Each contains slot number, tag, grants and the padded
+label. Empty records contain just the slot number. Vendor OUT 0x7c
+takes the low and high halves of the tag in wValue and wIndex and
+removes it only from idle Home.
 
 The [Deck link](../../kernel/deck.blood) uses vendor IN requests with
 16-byte replies. Four little-endian words carry `BPK3`, an event sequence,
@@ -754,7 +771,8 @@ The [user test](../../tests/user.gdb) interrupts the running loop, checks
 resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
 preempts a real update, checks a submitted chart pixel and forces a
 protected read on the next update. It then loads a faulting image, checks
-rollback and exercises all five replacements over simulated EP0.
+rollback and exercises all five replacements over simulated EP0. It also
+installs, reopens and removes Ink.
 It checks that a System tap changes brightness once and that a Console
 request fails without changing brightness. It checks a rendered CPU bar
 from the history available at launch. It opens Flux through Home, switches

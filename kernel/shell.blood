@@ -48,6 +48,10 @@ priv const HOME_HEIGHT: u64 = 80
 priv fn home_x(tile: u32) -> u64 { 16 + (tile-1).to_u64()%2*148 }
 priv fn home_y(tile: u32) -> u64 { 74 + (tile-1).to_u64()/2*88 }
 
+priv fn tile_height(tile: u32) -> u64 {
+    if tile > HOME_COUNT { 70 } else { HOME_HEIGHT }
+}
+
 priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad: u64) -> bool {
     let x = (position >> 16).to_u64()
     let y = (position & 511).to_u64()
@@ -71,8 +75,8 @@ priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
         if view & (SOUND_READY | SOUND_RETRY) != 0 && inside(position, 16, CHOICE_Y, 288, BUTTON_HEIGHT, pad) {
             return PRESS_PLAY
         }
-        for tile in 1u32..(HOME_COUNT+1) {
-            if inside(position, home_x(tile), home_y(tile), HOME_WIDTH, HOME_HEIGHT, pad) { return tile << 24 }
+        for tile in 1u32..(HOME_COUNT+INSTALL_LIMIT+1) {
+            if inside(position, home_x(tile), home_y(tile), HOME_WIDTH, tile_height(tile), pad) { return tile << 24 }
         }
     }
     0
@@ -82,7 +86,11 @@ priv fn foreground(view: u32, input: Input) -> u32 {
     let screen = view & SCREEN
     let pressed = view & TARGETS
     if input.kind == LIFT {
-        if screen == 0 && pressed & APP_KEY != 0 { return home_action(pressed >> 24) }
+        if screen == 0 && pressed & APP_KEY != 0 {
+            let tile = pressed >> 24
+            if tile > HOME_COUNT { return (APP_COUNT+tile-HOME_COUNT) << 4 }
+            return home_action(tile)
+        }
         if screen & GRID_SLOT != 0 && pressed == GRID_CONTACT { return screen | APP_ACT }
         if pressed & APP_KEY != 0 { return screen | APP_ACT | pressed }
         if pressed == PRESS_PLAY { return PLAY }
@@ -110,20 +118,31 @@ priv fn draw_tile(mut frame: [u32], tile: u32, held: bool, name: [u8; 10], icon:
     let paper = if held { ACCENT } else { SURFACE }
     let mark = if held { BACKGROUND } else { ACCENT }
     let ink = if held { BACKGROUND } else { FOREGROUND }
-    rect(mut frame, x, y, HOME_WIDTH, HOME_HEIGHT, paper)
+    let inset = if tile > HOME_COUNT { 6u64 } else { 11u64 }
+    rect(mut frame, x, y, HOME_WIDTH, tile_height(tile), paper)
     for row in 0..11 {
         for col in 0..11 {
             if icon[row] & (1024u32 >> col.to_u32()) != 0 {
-                rect(mut frame, x+54+3*col, y+11+3*row, 3, 3, mark)
+                rect(mut frame, x+54+3*col, y+inset+3*row, 3, 3, mark)
             }
         }
     }
     let width = 10u64
     while width > 0 && name[width-1] == ' ' { width -= 1 }
-    for i in 0..width { letter(mut frame, x+71-6*width+12*i, y+54, name[i], ink, paper) }
+    for i in 0..width { letter(mut frame, x+71-6*width+12*i, y+inset+43, name[i], ink, paper) }
 }
 
-priv fn navigation(mut frame: [u32], view: u32, changed: u32) {
+priv fn installed_art(mut frame: [u32], tile: u32, held: bool, d: [u32]) {
+    let base = install_record(APP_COUNT+tile-HOME_COUNT)
+    if d[base] == 0 { return }
+    let name = [0u8; 10]
+    let icon = [0u32; 11]
+    for i in 0u32..10 { name[i] = (d[base+2+i/4] >> (8*(i%4)) & 255).to_u8() }
+    for i in 0u32..11 { icon[i] = d[base+5+i] }
+    draw_tile(mut frame, tile, held, name, icon)
+}
+
+priv fn navigation(mut frame: [u32], view: u32, changed: u32, d: [u32]) {
     if view & SCREEN != 0 {
         if changed & (SCREEN | PRESS_HOME) == 0 { return }
         let pressed = view & PRESS_HOME != 0
@@ -135,9 +154,10 @@ priv fn navigation(mut frame: [u32], view: u32, changed: u32) {
     } else if changed & (SCREEN | APP_KEY) != 0 {
         let current = (view & APP_KEY) >> 24
         let previous = ((view ^ changed) & APP_KEY) >> 24
-        for tile in 1u32..(HOME_COUNT+1) {
+        for tile in 1u32..(HOME_COUNT+INSTALL_LIMIT+1) {
             if changed & SCREEN != 0 || tile == previous || tile == current {
-                home_art(mut frame, tile, tile == current)
+                if tile <= HOME_COUNT { home_art(mut frame, tile, tile == current) }
+                else { installed_art(mut frame, tile, tile == current, d) }
             }
         }
     }

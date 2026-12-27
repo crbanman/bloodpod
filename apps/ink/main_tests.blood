@@ -1,0 +1,17 @@
+test "drawing replaces the preview, wraps within the page and clears on volume" {
+    let page = [0u32; 320]
+    for i in 0u32..64 {
+        page[5] = i
+        assert(ink_main(mut page[..]) == 1)
+    }
+    assert(page[INTRO] == PREVIEW_LINES && page[COUNT] == 0)
+    for i in 0u32..128 {
+        page[1] = 0x80000000 | ((32+i) << 16) | (122+i)
+        assert(ink_main(mut page[..]) == 1)
+        assert(page[64] <= 255 && page[63] == 0)
+    }
+    assert(page[COUNT] == CAPACITY && page[74] ^ page[77] == 0xffffffff)
+    page[0] = 1
+    assert(ink_main(mut page[..]) == 1 && page[COUNT] == 0)
+    assert(page[65] >> 24 == 8)
+}
