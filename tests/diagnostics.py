@@ -7,7 +7,8 @@ import io
 import runpy
 import struct
 import zlib
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from pathlib import Path
 
 reader = runpy.run_path("tools/bloodpod.py")
 calls = []
@@ -410,3 +411,14 @@ for invalid in ("", ".hidden", "../x", "a/b", "x"*21):
         pass
     else:
         raise AssertionError(f"Accepted an invalid RAM name {invalid!r}")
+
+
+# Start without a device. Re-scan after a lost session rather than
+# retrying the old usbfs address. A normal exit ends the watch.
+main = reader["main"]
+scan = Mock(side_effect=[None, Path("/dev/bus/usb/001/080"), None, Path("/dev/bus/usb/001/081")])
+with patch.dict(main.__globals__, device=scan), patch("sys.argv", ["bloodpod.py", "deck"]), \
+        patch("time.sleep"), patch("os.access", return_value=True), contextlib.redirect_stderr(io.StringIO()), \
+        patch("subprocess.call", side_effect=[75, 0]) as runs:
+    main()
+    assert runs.call_count == 2 and scan.call_count == 4

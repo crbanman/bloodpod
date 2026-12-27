@@ -18,6 +18,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | Goal | Command |
 | --- | --- |
 | Run host tests and simulated DFU transfers | `make test` |
+| Build the Linux companion without connecting to USB | `make companion` |
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
 | Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
@@ -74,6 +75,46 @@ On the test iPod, `dfu-util` 0.11 can exit with status 251 after a successful tr
 The [deployment script](../../tools/deploy.sh) warns on 251 only if it sees
 `100%`, `Done!` and `Resetting USB` in order. Other errors stop deployment.
 Confirm the BloodPod home screen appears before assuming a boot succeeded.
+
+### Desktop companion
+
+Run `make deck` as your normal Linux user from the repository root.
+Plug in the iPod and open **Deck** on Home. **Stats** shows CPU history,
+RAM usage and temperature. The chart scales to the peak of the last
+48 samples, taken about once a second. Temperature shows `--` if no
+supported sensor is available. Tap **< Shortcuts** to return to the grid.
+
+Use `.local/deck.json` (ignored by Git) for up to three tiles. This demo
+opens a live GPU panel and leaves two commands that print to the host
+terminal.
+
+```json
+[
+  {"label":"GPU","panel":"gpu"},
+  {"label":"DISK","argv":["df","-h","."]},
+  {"label":"REPO","argv":["git","status","--short","--branch"]}
+]
+```
+
+One slot can use `"panel":"gpu"` in place of `argv`. While open, the
+companion queries the first NVIDIA GPU via `nvidia-smi` about once a
+second. If the tool or GPU is missing, the panel shows **Data unavailable**.
+Stats and ordinary shortcuts work independently.
+
+Labels fit eight printable ASCII characters. The [companion](../../companion/main.blood)
+reads the file on each connection. Missing slots stay disabled. Commands
+run as your user from the repository root, with each argument passed
+literally. The iPod shows running, done or failed. Only one command
+can run at a time. USB input can also trigger shortcuts, so only use
+a trusted device and commands you are comfortable running with one tap.
+
+Keep the launcher running across cable changes and RAM boots. It checks
+each new device and reloads the profile. A live Deck keeps the screen
+awake. Within three seconds of losing the link, shortcuts turn off and
+the readings clear. If usbfs requires root, the launcher uses sudo to
+open the device and drops privileges before starting the companion.
+Sudo may prompt again after credentials expire. Ctrl-C stops the
+launcher. No service is installed.
 
 ### Live USB diagnostics
 

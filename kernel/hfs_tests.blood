@@ -155,7 +155,7 @@ test "Files owns the lower rows and leaves the power prompt modal" {
     let tile = Input { kind: DOWN, value: (160 << 16) | 164 }
     let pressed = route(0, tile)
     assert(pressed == PRESS_FILES)
-    assert(route(pressed, Input { kind: LIFT, value: 0 }) == FILES | FILE_ACT)
+    assert(route(pressed, Input { kind: LIFT, value: 0 }) == FILES | APP_ACT)
     let last = route(FILES, Input { kind: DOWN, value: (160 << 16) | 370 })
     assert(last == FILES | (6 << 24))
     assert(route(last, Input { kind: CANCEL, value: 0 }) == FILES)

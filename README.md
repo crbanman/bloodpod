@@ -9,6 +9,7 @@ second-generation iPod touch (N72AP).
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/home.png">
     <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Files, System and Console, ending with a cancelled restart">
   </picture></a>
+  <a href="docs/screenshots/deck.png"><img src="docs/screenshots/deck.png" width="160" alt="Deck with Stats, a live GPU panel and two example shortcuts"></a>
   <a href="docs/screenshots/files.png"><img src="docs/screenshots/files.png" width="160" alt="Files showing folders and files on the iPod’s System volume"></a>
   <a href="docs/screenshots/system.png"><img src="docs/screenshots/system.png" width="160" alt="System showing uptime, interrupts, USB, battery voltage and brightness controls"></a>
   <a href="docs/screenshots/console.png"><img src="docs/screenshots/console.png" width="160" alt="Console showing touch coordinates, the timer and all four hardware buttons"></a>
@@ -21,6 +22,10 @@ captured over USB from the iPod. Open any image to see it at full size.
 
 - **[Home](docs/screenshots/home.png)** is the launcher. Press the Home
   button briefly to return from any screen.
+- **[Deck](docs/screenshots/deck.png)** connects to a Linux computer over USB.
+  Run [`make deck`](docs/operations/00_development.md#desktop-companion)
+  for live [CPU stats](docs/screenshots/stats.png). The example profile
+  adds a [GPU panel](docs/screenshots/gpu.png) and two command shortcuts.
 - **[Files](docs/screenshots/files.png)** previews text and hex on a
   [writable RAM disk](docs/operations/00_development.md#named-ram-files).
   With the private NAND read program, switch between RAM and the read-only
@@ -32,7 +37,8 @@ captured over USB from the iPod. Open any image to see it at full size.
 
 The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
 uses the iPod’s own firmware and calibration.
-After a minute without input the backlight turns off. Touch the screen or
+Deck stays lit while receiving live readings. Otherwise the backlight
+turns off after a minute without input. Touch the screen or
 press a button to wake it, then release before using a control.
 
 Tap **Restart** and confirm, or press and release Power followed by Volume Up.

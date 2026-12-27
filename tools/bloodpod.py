@@ -5,16 +5,19 @@ import ctypes
 import errno
 import fcntl
 import math
+import os
+import pwd
 import re
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import time
 from typing import NamedTuple
 import zlib
 
 
-def device():
+def device(*, optional=False):
     # pid.codes 1209:0001 is shared by private test devices. Require the
     # product string as well, then verify the protocol on the opened handle.
     matches = []
@@ -28,6 +31,8 @@ def device():
                 matches.append(Path(f"/dev/bus/usb/{int(field('busnum')):03}/{int(field('devnum')):03}"))
         except FileNotFoundError:
             continue
+    if optional and not matches:
+        return None
     if len(matches) != 1:
         sys.exit(f"Expected one BloodPod USB device, found {len(matches)}")
     return matches[0]
@@ -775,7 +780,7 @@ def input_state(fd):
         if exc.errno == errno.EPIPE:
             sys.exit("The running kernel does not support USB input.")
         raise
-    screen = {0: "Home", 0x100: "Console", 0x200: "System", 0x400000: "Files"}.get(view & ~0x400)
+    screen = {0: "Home", 0x100: "Console", 0x200: "System", 0x400000: "Files", 0x20000000: "Deck"}.get(view & ~0x400)
     if not screen or result > 2:
         sys.exit("Invalid BloodPod input state")
     return held, result, screen + (" (restart prompt)" if view & 0x400 else "")
@@ -843,6 +848,8 @@ def bounded(low, high):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    companion = commands.add_parser("deck", help="start the Linux desktop companion")
+    companion.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
     for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
         commands.add_parser(name)
     commands.add_parser("storage", help="temporarily clock FMSS and read NAND IDs on CE0 and CE1")
@@ -895,9 +902,89 @@ def arguments(argv=None):
     return parser.parse_args(argv)
 
 
+def cpu_sensor():
+    for chip in sorted(Path("/sys/class/hwmon").glob("hwmon*")):
+        try:
+            if (chip / "name").read_text().strip() in {"k10temp", "coretemp", "zenpower", "cpu_thermal"}:
+                for sensor in sorted(chip.glob("temp*_input")):
+                    if os.access(sensor, os.R_OK):
+                        return str(sensor)
+        except OSError:
+            continue
+    return ""
+
+
+# EX_TEMPFAIL signals a lost USB session. Other failures (wrong firmware,
+# permissions, a second companion) must be reported, not retried forever.
+RECONNECT = 75
+
+
+def watch_deck():
+    while True:
+        path = device(optional=True)
+        if path is not None:
+            command = [sys.executable, "-I", str(Path(__file__).resolve()), "deck", "--session"]
+            if os.geteuid() != 0 and not os.access(path, os.W_OK):
+                command.insert(0, "sudo")
+            result = subprocess.call(command)
+            if result == 0:
+                return
+            if result != RECONNECT:
+                sys.exit(result)
+        time.sleep(0.5)
+
+
+def deck_session():
+    # Rediscover after sudo. A device can disappear even between the
+    # sysfs scan, opening the node and the first descriptor request.
+    try:
+        path = device(optional=True)
+        if path is None:
+            sys.exit(RECONNECT)
+        with path.open("r+b", buffering=0) as handle:
+            deck(handle)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENODEV, errno.ESHUTDOWN, errno.ETIMEDOUT, errno.EIO):
+            sys.exit(RECONNECT)
+        raise
+
+
+def deck(handle):
+    status(handle)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("A Deck companion is already running.")
+    # sudo is only needed to open usbfs. Drop all elevated credentials
+    # before reading the profile or running the companion.
+    if os.geteuid() == 0:
+        uid = int(os.environ.get("SUDO_UID", 0))
+        if not uid:
+            sys.exit("Run make deck as a regular user.")
+        user = pwd.getpwuid(uid)
+        os.initgroups(user.pw_name, user.pw_gid)
+        os.setgid(user.pw_gid)
+        os.setuid(uid)
+        os.environ.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name,
+                          PATH=f"{user.pw_dir}/.local/bin:{user.pw_dir}/.blood/bin:" + os.environ["PATH"])
+    os.chdir(Path(__file__).resolve().parents[1])
+    os.set_inheritable(handle.fileno(), True)
+    profile = Path(".local/deck.json")
+    try:
+        os.execv("build/bloodpod-deck", ["bloodpod-deck", str(handle.fileno()), cpu_sensor(),
+                                          str(profile) if profile.exists() else ""])
+    except FileNotFoundError:
+        sys.exit("Build the companion with make companion first.")
+
+
 def main():
     options = arguments()
     command = options.command
+    if command == "deck":
+        if options.session:
+            return deck_session()
+        print("Watching for BloodPod. Ctrl-C stops the companion.", file=sys.stderr)
+        return watch_deck()
     with device().open("r+b", buffering=0) as handle:
         if command in ("tap", "drag", "press", "screen"):
             print(drive(handle, options))

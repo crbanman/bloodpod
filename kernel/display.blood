@@ -87,7 +87,7 @@ pub fn paint(
         rect(mut frame, 12, 66, 296, 272, BACKGROUND)
     }
     if changed & SCREEN != 0 {
-        if changed & FILES != 0 {
+        if changed & (FILES | DECK) != 0 {
             rect(mut frame, 16, 338, 288, 142, BACKGROUND)
             rect(mut frame, 16, 338, 288, 1, RULE)
         }
@@ -95,7 +95,7 @@ pub fn paint(
             system_layout(mut frame)
         } else if controls & CONSOLE != 0 {
             console_layout(mut frame, touch)
-        } else if controls & FILES == 0 {
+        } else if controls & (FILES | DECK) == 0 {
             home_layout(mut frame)
         }
         // A reused page can have the same prompt over a different screen.
@@ -112,14 +112,20 @@ pub fn paint(
         hex_word(mut frame, 7, timer, ACCENT)
         if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
-    if controls & FILES != 0 && controls & PROMPT != 0 && changed & (SCREEN | PROMPT) != 0 {
+    if controls & (FILES | DECK) != 0 && controls & PROMPT != 0 && changed & (SCREEN | PROMPT) != 0 {
         rect(mut frame, 16, 66, 288, 272, BACKGROUND)
         rect(mut frame, 16, 338, 288, 1, RULE)
-        stamp(mut frame, 3, b"FILES                   ", 5)
+        if controls & DECK != 0 { stamp(mut frame, 3, b"DECK                    ", 4) }
+        else { stamp(mut frame, 3, b"FILES                   ", 5) }
     }
-    if controls & (FILES | PROMPT) == FILES {
-        if changed & (SCREEN | PROMPT | FILE_KEY) != 0 || page[15] != log[FILE_LOG + REVISION] {
-            file_layout(mut frame, log[FILE_LOG..], (controls & FILE_KEY) >> 24)
+    if controls & (DECK | PROMPT) == DECK {
+        if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[DECK_LOG + VERSION] {
+            deck_layout(mut frame, log[DECK_LOG..], (controls & APP_KEY) >> 24)
+            page[15] = log[DECK_LOG + VERSION]
+        }
+    } else if controls & (FILES | PROMPT) == FILES {
+        if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[FILE_LOG + REVISION] {
+            file_layout(mut frame, log[FILE_LOG..], (controls & APP_KEY) >> 24)
             page[15] = log[FILE_LOG + REVISION]
         }
     } else if changed & (PROMPT | PANEL_KEYS | SCREEN | SOUND_MASK | PRESS_PLAY) != 0 { restart_panel(mut frame, controls, changed) }

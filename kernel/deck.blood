@@ -1,0 +1,188 @@
+// Desktop link in the diagnostics tail. A single outstanding action is
+// enough for three mutually exclusive jobs. Never queue a tap across
+// disconnect, reconnect, or a job that was already running on touch-down.
+priv const DECK_LOG: u32 = FILE_LOG + 2688
+priv const SESSION: u32 = 0
+priv const STAMP: u32 = 1
+priv const VERSION: u32 = 2
+priv const SEQUENCE: u32 = 3
+priv const PENDING: u32 = 4
+priv const STATUS: u32 = 5
+priv const ARMED: u32 = 6
+priv const SAMPLES: u32 = 7
+priv const HISTORY: u32 = 8
+priv const COLUMNS: u32 = 48
+priv const DRAWN_VERSION: u32 = HISTORY+COLUMNS
+priv const LABELS: u32 = DRAWN_VERSION+1 // Two words per eight-character label.
+priv const STATS: u32 = LABELS+6
+priv const PANEL_SLOT: u32 = STATS+1
+priv const STAGED_MEMORY: u32 = PANEL_SLOT+1
+priv const STAGED: u32 = STAGED_MEMORY+1
+priv const PANEL_MEMORY: u32 = STAGED+1
+priv const PANEL_READING: u32 = PANEL_MEMORY+1
+priv const PANEL_COUNT: u32 = PANEL_READING+1
+priv const PANEL_VIEW: u32 = 2
+priv const SHOW_STATS: u32 = 4
+priv const BACK: u32 = 5
+priv const BLOCKED: u32 = 6
+priv const LINK_TIMEOUT: u32 = 3_000_000
+
+// Each chart stores its count followed by 48 samples.
+priv fn scroll_chart(mut log: [u32], count: u32, reading: u32) {
+    for i in 1u32..COLUMNS { log[count+i] = log[count+i+1] }
+    log[count+COLUMNS] = reading
+    if log[count] < COLUMNS { log[count] += 1 }
+}
+
+@overflow(wrap)
+priv fn deck_offline(mut d: [u32], base: u32) {
+    d[base+SESSION] = 0
+    d[base+SAMPLES] = 0
+    d[base+PANEL_COUNT] = 0
+    d[base+PANEL_READING] = 0
+    d[base+STAGED] = 0
+    d[base+ARMED] = BLOCKED
+    d[base+PENDING] = 0
+    d[base+STATUS] = 0
+    d[base+VERSION] += 1
+}
+
+// EP0 requests carry one typed message in wValue and wIndex. A read
+// never consumes an event. Only a matching claim may start one job.
+@overflow(wrap)
+priv fn deck_exchange(mut log: [u32], mut tx: [u32], op: u32, value: u32, index: u32, now: u32) -> u32 {
+    let base = DECK_LOG
+    let stall = 0xffffffffu32
+    if log[base+SESSION] != 0 && now-log[base+STAMP] >= LINK_TIMEOUT { deck_offline(mut log, base) }
+    if op == 0x73c0 {
+        if value != 0x4250 || index > 1 { return stall }
+        if index == 1 {
+            deck_offline(mut log, base)
+            for i in LABELS..STATS { log[base+i] = 0 }
+            log[base+PANEL_SLOT] = 0
+            log[base+SESSION] = 1
+            log[base+STAMP] = now
+        }
+    } else if log[base+SESSION] == 0 { return stall }
+    else if op == 0x76c0 {
+        // Labels are immutable after the first sample. A new mapping
+        // requires a new session, which cancels any captured shortcut.
+        if index > 12 || log[base+SAMPLES] != 0 { return stall }
+        if index == 12 {
+            if value < 1 || value > 3 { return stall }
+            log[base+PANEL_SLOT] = value
+        } else {
+            for i in 0u32..2 {
+                let ch = (value >> (8*i)) & 255
+                if ch < 32 || ch > 126 { return stall }
+            }
+            let at = base+LABELS+index/2
+            let shift = (index%2)*16
+            log[at] = (log[at] & (0xffffffff ^ (65535 << shift))) | (value << shift)
+        }
+    } else if op == 0x77c0 || op == 0x78c0 {
+        // Returning to the grid can race the host query. Discard late
+        // replies without breaking the rest of the USB session.
+        if log[base+PANEL_SLOT] == 0 { return stall }
+        if log[base+STATS] == PANEL_VIEW {
+            if op == 0x77c0 {
+                if value > index { return stall }
+                log[base+STAGED_MEMORY] = value | (index << 16)
+                log[base+STAGED] = 1
+            } else {
+                let load = value & 255
+                let temp = value >> 8
+                if log[base+STAGED] == 0 || (load > 100 && load != 255) ||
+                    (temp > 150 && temp != 255) || (index > 999 && index != 65535) { return stall }
+                log[base+STAGED] = 0
+                log[base+PANEL_MEMORY] = log[base+STAGED_MEMORY]
+                log[base+PANEL_READING] = value | (index << 16)
+                if load == 255 { log[base+PANEL_COUNT] = 0 }
+                else { scroll_chart(mut log, base+PANEL_COUNT, load) }
+                log[base+VERSION] += 1
+            }
+        }
+    } else if op == 0x74c0 {
+        // Low bytes are CPU %, memory %, and degrees C (255 unavailable).
+        let job = index >> 8
+        if value & 255 > 100 || value >> 8 > 100 || (index & 255 > 150 && index & 255 != 255) ||
+            job > 15 || (job != 0 && (job & 3 == 0 || job < 4)) { return stall }
+        log[base+STAMP] = now
+        log[base+STATUS] = job
+        if log[base+STATS] == PANEL_VIEW && log[base+PANEL_SLOT] == 0 { log[base+STATS] = 0 }
+        scroll_chart(mut log, base+SAMPLES, value | ((index & 255) << 16))
+        log[base+VERSION] += 1
+    } else {
+        if op != 0x75c0 || log[base+PENDING] == 0 || log[base+SEQUENCE] != (value | (index << 16)) { return stall }
+        log[base+STATUS] = 4 | log[base+PENDING]
+        log[base+PENDING] = 0
+        log[base+VERSION] += 1
+    }
+    tx[0] = 0x334b5042 // BPK3
+    tx[1] = log[base+SEQUENCE]
+    tx[2] = log[base+PENDING]
+    tx[3] = log[base+STATUS]
+    if log[base+STATS] == PANEL_VIEW && log[base+PANEL_SLOT] != 0 { tx[3] |= 0x100 }
+    if op == 0x74c0 && log[REMOTE+4] & (SCREEN | PROMPT) == DECK {
+        log[LIGHT+2] = 0
+        log[LIGHT+4] = now
+    }
+    16
+}
+
+@overflow(wrap)
+@export("deck_poll")
+pub fn deck_poll(mut state: [u32], mut d: [u32], now: u32) -> u32 {
+    if (d[SESSION] == 0 && d[SAMPLES] != 0) || (d[SESSION] != 0 && now-d[STAMP] >= LINK_TIMEOUT) {
+        deck_offline(mut d, 0)
+    }
+    let view = state[5]
+    if view & (SCREEN | PROMPT) != DECK {
+        if view & SCREEN != DECK {
+            d[STATS] = 0
+            d[STAGED] = 0
+        }
+        d[ARMED] = 0
+        return 0
+    }
+    let key = (view & APP_KEY) >> 24
+    let local = if d[STATS] == 0 { SHOW_STATS } else { BACK }
+    let ready = d[STATS] == 0 && key >= 1 && key <= 3 && d[SAMPLES] != 0 &&
+        d[LABELS+(key-1)*2] != 0 && d[PENDING] == 0 && d[STATUS] >> 2 != 1
+    if view & APP_ACT != 0 {
+        state[5] &= 0xffffffff ^ (APP_KEY | APP_ACT)
+        if key == local {
+            d[STATS] = if key == BACK { 0 } else { 1 }
+            d[STAGED] = 0
+            d[VERSION] += 1
+        } else if ready && key == d[ARMED] {
+            if key == d[PANEL_SLOT] {
+                d[STATS] = PANEL_VIEW
+                d[PANEL_COUNT] = 0
+                d[PANEL_READING] = 0
+            } else {
+                d[PENDING] = key
+                d[SEQUENCE] += 1
+            }
+            d[VERSION] += 1
+        }
+        d[ARMED] = 0
+    } else if key == 0 { d[ARMED] = 0 }
+    else if !ready { d[ARMED] = BLOCKED }
+    else if d[ARMED] == 0 { d[ARMED] = key }
+    if d[DRAWN_VERSION] == d[VERSION] { return 0 }
+    d[DRAWN_VERSION] = d[VERSION]
+    1
+}
+
+priv fn tile_x(slot: u32) -> u64 { 16+(slot%2).to_u64()*148 }
+priv fn tile_y(slot: u32) -> u64 { 116+(slot/2).to_u64()*146 }
+
+priv fn deck_target(pos: u32, pad: u64) -> u32 {
+    for slot in 0u32..4 {
+        if inside(pos, tile_x(slot), tile_y(slot), 140, 138, pad) {
+            return if slot == 0 { SHOW_STATS } else { slot }
+        }
+    }
+    if inside(pos, 16, 408, 288, 56, pad) { BACK } else { 0 }
+}

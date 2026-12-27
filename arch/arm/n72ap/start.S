@@ -207,6 +207,14 @@ poll_power:
     mov r5, r0
     tst r5, #2
     bne restart
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    push {r8, lr}              @ Timer F and alignment padding
+    bl deck_poll
+    add sp, sp, #8
+    orr r5, r5, r0
     bl files_turn
     orr r5, r5, r0
 redraw:

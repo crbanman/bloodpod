@@ -17,15 +17,25 @@ GDB ?= gdb-multiarch
 
 .PHONY: verify test deploy kernel fit smoke uboot-smoke recovery-smoke toolchain-test
 
-verify: test smoke
+verify: test smoke companion
+	cd companion && blood check && blood lint
 	blood check
 	blood lint
 	git diff --check $$(git hash-object -t tree /dev/null) --
 
 test:
 	blood test
+	cd companion && blood test
 	bash tests/deploy.sh
 	python3 tests/diagnostics.py
+
+.PHONY: companion deck
+companion:
+	mkdir -p build
+	cd companion && blood build -o ../build/bloodpod-deck
+
+deck: companion
+	python3 -I tools/bloodpod.py deck
 
 # The only target that sends an image to physical hardware.
 deploy: verify

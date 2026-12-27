@@ -64,6 +64,7 @@ pub fn usb_setup(
     if op == 0x0500 && value < 128 && params == 0 && log[0] == 0 { return 0x10000 | value }
     if op == 0x0900 && value <= 1 && params == 0 {
         shot[1] = 0
+        log[DECK_LOG+SESSION] = 0
         if log[REMOTE + 1] != 0 { log[REMOTE] = ABANDON }
         log[0] = value
         return 0
@@ -114,6 +115,9 @@ pub fn usb_setup(
     if op == 0x70c0 || op == 0x71c0 || op == 0x60c0 || op == 0x6340 || op == 0x64c0 {
         log[15] = now
         return TRANSFER
+    }
+    if op & 255 == 0xc0 && op >= 0x73c0 && op <= 0x78c0 && size == 16 {
+        return deck_exchange(mut log, mut tx, op, value, index, now)
     }
     if request == 0x425068c0 && params == 0x280000 {
         for i in 0u32..9 { tx[i] = log[DISPLAY + i] }

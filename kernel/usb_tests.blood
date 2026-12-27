@@ -1,4 +1,4 @@
-priv fn empty_log() -> [u32; 868] { [0u32; 868] }
+priv fn empty_log() -> [u32; 3684] { [0u32; 3684] }
 
 test "EP0 honors descriptor lengths and rejects unknown descriptors" {
     let log = empty_log()

@@ -184,22 +184,22 @@ pub fn files_poll(
     let busy = log[AUDIO] != 0 || log[USER_REPORT] == RUNNING
     let result = 0u32
     if f[MOUNT] == FS_RAM && f[LIST_VERSION] != disk[DISK_VERSION] &&
-        !(view & FILE_ACT != 0 && view & FILE_KEY == 0) {
+        !(view & APP_ACT != 0 && view & APP_KEY == 0) {
         // Never deliver the release of an old tap to a replacement row.
-        state[5] &= 0xffffffff ^ (FILE_ACT | FILE_KEY)
+        state[5] &= 0xffffffff ^ (APP_ACT | APP_KEY)
         fs_close(mut h)
         ram_listing(mut f, disk, f[BOOK])
         return 1
     }
-    if view & FILE_ACT != 0 {
-        state[5] &= 0xffffffff ^ (FILE_ACT | FILE_KEY)
-        let button = (view & FILE_KEY) >> 24
+    if view & APP_ACT != 0 {
+        state[5] &= 0xffffffff ^ (APP_ACT | APP_KEY)
+        let button = (view & APP_KEY) >> 24
         if button == 0 { f[HAS_SYSTEM] = if read_program(seq) { 1 } else { 0 } }
         result = file_action(mut f, mut s, button, mut h, disk)
     }
     if result == 0 {
         if f[FS_STAGE] == 0 { return 0 }
-        state[5] &= 0xffffffff ^ FILE_KEY
+        state[5] &= 0xffffffff ^ APP_KEY
         if busy || view & PROMPT != 0 { return 0 }
         if log[AUDIO + 1] == DMA_STUCK { result = 47 }
         else if !read_program(seq) { result = 14 }

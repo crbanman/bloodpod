@@ -501,6 +501,41 @@ Request 0x71 reads one 64-byte chunk or a shorter tail. The host checks
 the directory version and file CRC32 before writing the local copy.
 These commands can only address RAM.
 
+The [Deck link](../../kernel/deck.blood) uses vendor IN requests with
+16-byte replies. Four little-endian words carry `BPK3`, an event sequence,
+a pending action and job status. The Linux [companion](../../companion/main.blood)
+polls at 100 ms intervals and sends a sample about once a second.
+
+| Request | wValue | wIndex |
+| --- | --- | --- |
+| 0x73 | 0x4250 | 1 opens a fresh session, 0 reads without consuming |
+| 0x74 | CPU % in the low byte, RAM % in the high byte | Temperature in °C or 255 in the low byte, job status in the high byte |
+| 0x75 | Sequence low half | Sequence high half |
+| 0x76 | Two printable ASCII label bytes, low byte first | Pair number 0–11 |
+| 0x76 | Optional live panel slot (1–3) | 12 |
+| 0x77 | Used memory in MiB | Total MiB or zero if unavailable |
+| 0x78 | Load % in the low byte, temperature in °C in the high byte | Power in watts or 65535 |
+
+Actions 1–3 select slots in a host-local profile. The host sends four
+pairs per label, padded with spaces, before the first sample. Unsent
+slots stay disabled. Executable paths and arguments stay on the host.
+
+A live panel tap sets bit 8 of the status word instead of queuing an
+action. While that bit is set the companion stages memory with 0x77 and
+publishes the full reading with 0x78. A temperature of 255 means unknown.
+Load 255 clears the panel history and reports unavailable data. Leaving
+the panel clears the request bit and any staged memory. The iPod ignores
+late readings on other screens.
+
+The low status byte is zero when idle. Otherwise it carries the action
+in bits 0–1 and running, passed or failed (1–3) in
+bits 2–3. The companion must claim the exact sequence with 0x75 before
+launching a child. Claiming consumes the event, so a lost response can
+drop a tap but cannot run it twice. A USB reset, new session or three
+seconds without a sample discards pending work. The launcher opens usbfs
+and drops privileges. The [Linux ioctl shim](../../companion/usb.c) keeps
+that descriptor out of child processes.
+
 Request 0x6a selects a published ID in wValue. A wIndex of 0x534c starts a
 muted check. A wIndex of 0x5441 offers the clip on Home until the next
 publication attempt. Only a physical tap starts audible output. Request

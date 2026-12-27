@@ -1,0 +1,9 @@
+Package {
+    name: "companion"
+    toolchain: "0.0.22"
+    entry: "companion.main"
+    ffi: Ffi {
+        symbols: ["deck_transfer"]
+        linux: Link { c_sources: ["usb.c"] }
+    }
+}

@@ -14,8 +14,10 @@
 .equ DISPLAY_WORDS, 12
 .global AUDIO_WORDS
 .equ AUDIO_WORDS, 18
+.global DECK_WORDS
+.equ DECK_WORDS, 128
 .equ FILE_WORDS, 2688          @ Browser, six data forks and one 4 KiB file block
-.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS
+.equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS + DECK_WORDS
 
 .section .bss, "aw", %nobits
 .balign 64
@@ -70,6 +72,9 @@ audio_state:
     .space AUDIO_WORDS * 4
 file_state:
     .space FILE_WORDS * 4
+.global deck_state
+deck_state:
+    .space DECK_WORDS * 4
 .balign 64
 ram_disk:
     .space 1072 * 4 + 768 * 1024   @ Directory, page owners and 192 data blocks
@@ -105,7 +110,7 @@ files_turn:
     ldr r2, =diagnostics
     ldr r0, =event_state
     ldr r1, =STATE_WORDS
-    ldr r3, =(DIAG_WORDS - FILE_WORDS)
+    ldr r3, =(DIAG_WORDS - FILE_WORDS - DECK_WORDS)
     bl files_poll
     add sp, sp, #64
     pop {r4, pc}
@@ -371,6 +376,8 @@ bus_reset:
     ldr r1, =diagnostics
     mov r0, #0
     str r0, [r1]               @ forget configuration, preserve log
+    ldr r1, =deck_state
+    str r0, [r1]               @ invalidate the desktop session
     ldr r1, =remote_input
     mov r2, #0x200             @ ABANDON any pending or held USB input
     str r2, [r1]

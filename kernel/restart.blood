@@ -31,7 +31,7 @@ priv fn route(view: u32, input: Input) -> u32 {
         }
         if input.value == POWER { return base | RESTART }
     }
-    if input.kind == DOWN && (prompt || base & FILES == 0) {
+    if input.kind == DOWN && (prompt || base & (FILES | DECK) == 0) {
         let hit = panel_target(prompt, input.value, 0)
         if hit != 0 { return base | hit }
     }

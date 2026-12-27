@@ -1,0 +1,262 @@
+namespace companion
+
+priv extern service Usb {
+    fn transfer(fd: i32, request: u32, value: u32, index: u32, mut reply: [u32]) -> i32 = "deck_transfer"
+}
+
+@derive(Copy)
+priv struct Cpu { total: u64, idle: u64 }
+
+priv fn number(raw: str) -> u64 {
+    std.num.parse_u64(raw) ?? 0
+}
+
+// The first eight fields include iowait and steal. Guest ticks are
+// already included in user and nice, so don't count them twice.
+priv fn cpu_ticks(raw: str) -> Cpu {
+    let end = raw.find("\n") ?? raw.len()
+    let ticks = [0u64; 8]
+    let count = 0u64
+    let total = 0u64
+    for field in raw[0..end].clone().split(" ") {
+        if field == "cpu" || field == "" { continue }
+        if count == 8 { break }
+        ticks[count] = number(field)
+        total += ticks[count]
+        count += 1
+    }
+    Cpu { total, idle: ticks[3]+ticks[4] }
+}
+
+priv fn usage(before: Cpu, after: Cpu) -> u32 {
+    if before.total >= after.total || after.idle < before.idle { return 0 }
+    let ticks = after.total-before.total
+    let idle = after.idle-before.idle
+    if idle >= ticks { return 0 }
+    (((ticks-idle)*100+ticks/2)/ticks).to_u32()
+}
+
+priv fn memory(raw: str) -> u32 {
+    let total = 0u64
+    for line in raw.lines() {
+        if line.starts_with("MemTotal:") { total = number(line[9..].trim().split(" ")[0]) }
+        if line.starts_with("MemAvailable:") && total != 0 {
+            let free = number(line[13..].trim().split(" ")[0])
+            if free <= total { return ((total-free)*100/total).to_u32() }
+        }
+    }
+    0
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+priv fn temperature(path: str) -> u32 needs { std.sys.Fs } {
+    if path == "" { return 255 }
+    let raw = number(read(path).trim())
+    if raw == 0 || raw > 150000 { 255 } else { ((raw+500)/1000).to_u32() }
+}
+
+// The panel uses fixed-width readings. Missing data stays distinct from
+// idle load, zero watts and an empty memory pool.
+@derive(Copy)
+priv struct Reading { load: u32, used: u32, total: u32, temp: u32, watts: u32 }
+
+priv fn unavailable() -> Reading {
+    Reading { load: 255, used: 0, total: 0, temp: 255, watts: 65535 }
+}
+
+priv fn gpu_reading(csv: str) -> Reading {
+    let fields = csv.trim().split(",")
+    if fields.len() != 5 { return unavailable() }
+    let load = std.num.parse_u64(fields[0].trim()) ?? 255
+    if load > 100 { return unavailable() }
+    let used = std.num.parse_u64(fields[1].trim()) ?? 65536
+    let total = number(fields[2].trim())
+    let temp = std.num.parse_u64(fields[3].trim()) ?? 255
+    let watts = std.num.parse_u64(fields[4].trim().split(".")[0]) ?? 65535
+    let memory_ok = used <= total && total <= 65535
+    Reading {
+        load: load.to_u32(),
+        used: if memory_ok { used.to_u32() } else { 0 },
+        total: if memory_ok { total.to_u32() } else { 0 },
+        temp: if temp <= 150 { temp.to_u32() } else { 255 },
+        watts: if watts <= 999 { watts.to_u32() } else { 65535 },
+    }
+}
+
+priv fn gpu() -> Reading needs { std.sys.Process } {
+    let cmd = std.sys.command("nvidia-smi")
+    std.sys.arg(mut cmd, "--id=0")
+    std.sys.arg(mut cmd, "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw")
+    std.sys.arg(mut cmd, "--format=csv,noheader,nounits")
+    std.sys.timeout(mut cmd, 700_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => { return unavailable() } }
+    if (out.status != std.sys.Exit.Code { code: 0 }) { return unavailable() }
+    gpu_reading(out.stdout)
+}
+
+priv fn exchange(fd: i32, op: u32, value: u32, index: u32, mut reply: [u32]) -> bool needs { Usb } {
+    Usb.transfer(fd, op, value, index, mut reply) == 16 && reply[0] == 0x334b5042 && reply[2] <= 3
+}
+
+priv fn sample(fd: i32, sensor: str, job: u32, mut last: Cpu, mut reply: [u32]) -> bool needs { Usb, std.sys.Fs } {
+    let cpu = cpu_ticks(read("/proc/stat"))
+    let load = usage(last, cpu)
+    last = cpu
+    let ram = memory(read("/proc/meminfo"))
+    exchange(fd, 0x74, load | (ram << 8), temperature(sensor) | (job << 8), mut reply)
+}
+
+@derive(std.Json)
+priv struct Shortcut { label: str, argv: Vec<str> = [], panel: str = "" }
+
+priv fn shortcuts(raw: str) -> Option<Vec<Shortcut>> {
+    let keys: Vec<Shortcut> = std.json.decode(raw) catch { std.json.Bad { .. } => { return .None } }
+    if keys.len() > 3 { return .None }
+    let panel = false
+    for key in keys {
+        if key.label.trim() == "" || key.label.len() > 8 { return .None }
+        if key.panel != "" {
+            if panel || key.panel != "gpu" || !key.argv.is_empty() { return .None }
+            panel = true
+        } else if key.argv.is_empty() || key.argv[0] == "" { return .None }
+        for ch in key.label.chars() {
+            if ch < 32 || ch > 126 { return .None }
+        }
+        for arg in key.argv {
+            if arg.contains("\x00") { return .None }
+        }
+    }
+    .Some(move keys)
+}
+
+priv fn publish(fd: i32, keys: [Shortcut], mut reply: [u32]) -> bool needs { Usb } {
+    for i in 0..keys.len() {
+        if keys[i].panel != "" && !exchange(fd, 0x76, i.to_u32()+1, 12, mut reply) { return false }
+        let text = "${keys[i].label}        "
+        for j in 0..4 {
+            let pair = text.byte(2*j).to_u32() | (text.byte(2*j+1).to_u32() << 8)
+            if !exchange(fd, 0x76, pair, (4*i+j).to_u32(), mut reply) { return false }
+        }
+    }
+    true
+}
+
+// No shell or host paths from the wire. Keep publishing during a long
+// shortcut and let the child inherit the terminal for diagnostics.
+priv fn execute(fd: i32, sensor: str, id: u32, key: Shortcut, mut last: Cpu) -> bool
+    needs { Usb, std.sys.Host } fails { std.sys.IoError }
+{
+    std.sys.Stdio.eprintln("Deck requested ${key.label}")
+    let command = std.sys.command(key.argv[0])
+    for i in 1..key.argv.len() { std.sys.arg(mut command, key.argv[i]) }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(command, opts)?
+    let reply = [0u32; 4]
+    let next = std.sys.Clock.now()+1_000_000_000
+    loop {
+        let done = child.try_wait() catch { std.sys.IoError { .. } => { child.abort(); return false } }
+        if done is .Some(_) { break }
+        if std.sys.Clock.now() >= next {
+            if !sample(fd, sensor, id | 4, mut last, mut reply[..]) { child.abort(); return false }
+            next = std.sys.Clock.now()+1_000_000_000
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let result = child.close_exit()?
+    result == std.sys.Exit.Code { code: 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let raw = std.sys.Env.arg(0) ?? ""
+    let descriptor = number(raw)
+    if descriptor < 3 || descriptor > 1048576 { return 1 }
+    let fd = descriptor.to_i32()
+    let sensor = std.sys.Env.arg(1) ?? ""
+    let path = std.sys.Env.arg(2) ?? ""
+    let .Some(keys) = shortcuts(if path == "" { "[]" } else { read(path) }) else {
+        std.sys.Stdio.eprintln("Invalid $path. Expected up to three shortcuts with printable labels (1-8 characters) and either argv or one gpu panel.")
+        return 1
+    }
+    let last = cpu_ticks(read("/proc/stat"))
+    let reply = [0u32; 4]
+    provide { Usb } {
+        let first = Usb.transfer(fd, 0x73, 0x4250, 1, mut reply[..])
+        if first == -1 { return 75 }
+        if first != 16 || reply[0] != 0x334b5042 || reply[2] != 0 {
+            std.sys.Stdio.eprintln("This kernel does not support Deck shortcuts.")
+            return 1
+        }
+        if !publish(fd, keys.view_of(), mut reply[..]) { return 75 }
+        std.sys.Stdio.eprintln("Deck connected. Open Deck on the iPod. Ctrl-C stops the companion.")
+        let has_panel = false
+        for key in keys {
+            if key.panel == "gpu" { has_panel = true }
+        }
+        let panel_due = 0u64
+        let job = 0u32
+        let next = std.sys.Clock.now()+250_000_000
+        loop {
+            std.sys.Clock.sleep(std.time.millis(100))
+            if std.sys.Clock.now() >= next {
+                if !sample(fd, sensor, job, mut last, mut reply[..]) { break }
+                next = std.sys.Clock.now()+1_000_000_000
+            } else if !exchange(fd, 0x73, 0x4250, 0, mut reply[..]) { break }
+            if has_panel && reply[3] & 0x100 != 0 {
+                let now = std.sys.Clock.now()
+                if now >= panel_due {
+                    let r = gpu()
+                    if !exchange(fd, 0x77, r.used, r.total, mut reply[..]) ||
+                        !exchange(fd, 0x78, r.load | (r.temp << 8), r.watts, mut reply[..]) { break }
+                    panel_due = now+1_000_000_000
+                }
+            } else { panel_due = 0 }
+            let id = reply[2]
+            if id == 0 { continue }
+            if id.to_u64() > keys.len() || keys[id-1].panel != "" { return 1 }
+            let seq = reply[1]
+            if !exchange(fd, 0x75, seq & 65535, seq >> 16, mut reply[..]) ||
+                reply[1] != seq || reply[3] != (id | 4) { break }
+            let ok = execute(fd, sensor, id, keys[id-1], mut last) ?? false
+            job = id | (if ok { 8u32 } else { 12u32 })
+            next = 0
+        }
+    }
+    std.sys.Stdio.eprintln("Deck disconnected. Waiting for USB.")
+    75
+}
+
+test "host samples exclude guest time and count available memory" {
+    let before = cpu_ticks("cpu  20 0 10 60 10 0 0 0 8 0\ncpu0  6 0 6 42")
+    let after = cpu_ticks("cpu  40 0 20 120 20 0 0 0 12 0\n")
+    assert(usage(before, after) == 30)
+    assert(memory("MemTotal:  100 kB\nMemFree: 5 kB\nMemAvailable:  25 kB\n") == 75)
+}
+
+test "the local shortcut profile fits the tiles and never splits command arguments" {
+    let .Some(keys) = shortcuts(r#"[{"label":"BUILD","argv":["make","my target"]}]"#) else { assert(false); return }
+    assert(keys[0].argv[1] == "my target")
+    assert(shortcuts(r#"[{"label":"BAD","argv":[]}]"#) is .None)
+    assert(shortcuts(r#"[{"label":"TOO LONG!","argv":["true"]}]"#) is .None)
+    assert(shortcuts(r#"[{"label":"é","argv":["true"]}]"#) is .None)
+    assert(shortcuts("[]") is .Some(_))
+}
+
+test "a live panel is distinct from an executable shortcut" {
+    assert(shortcuts(r#"[{"label":"GPU","panel":"gpu"},{"label":"TIME","argv":["date"]}]"#) is .Some(_))
+    assert(shortcuts(r#"[{"label":"GPU","panel":"gpu","argv":["true"]}]"#) is .None)
+    assert(shortcuts(r#"[{"label":"ONE","panel":"gpu"},{"label":"TWO","panel":"gpu"}]"#) is .None)
+    assert(shortcuts(r#"[{"label":"GPU","panel":"other"}]"#) is .None)
+}
+
+test "GPU readings distinguish an idle device from missing or invalid telemetry" {
+    let r = gpu_reading("0, 6, 10240, 41, 18.68\n")
+    assert(r.load == 0 && r.used == 6 && r.total == 10240 && r.temp == 41 && r.watts == 18)
+    let partial = gpu_reading("100, 24, 12, N/A, [Not Supported]")
+    assert(partial.load == 100 && partial.total == 0 && partial.temp == 255 && partial.watts == 65535)
+    assert(gpu_reading("").load == 255 && gpu_reading("101, 0, 0, 50, 25").load == 255)
+}

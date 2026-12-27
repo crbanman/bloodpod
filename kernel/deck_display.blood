@@ -1,0 +1,199 @@
+priv const MINT: u32 = 0x67dab5
+priv const AMBER: u32 = 0xffbd60
+
+// Four-by-four blocks reuse the same glyphs as the console.
+priv fn large_digit(mut frame: [u32], x: u64, y: u64, ch: u8, ink: u32) {
+    let bits = glyph(ch)
+    for row in 0..7 {
+        for col in 0..5 {
+            if bits & (0x1000000000000000u64 >> col.to_u32()) != 0 {
+                rect(mut frame, x+4*col, y+4*row, 4, 4, ink)
+            }
+        }
+        bits = bits << 8
+    }
+}
+
+priv fn deck_value(mut frame: [u32], x: u64, y: u64, value: u32, unit: u8, ink: u32) {
+    let digits = b"0123456789"
+    for i in 0..3 {
+        let divisor = if i == 0 { 100u32 } else if i == 1 { 10u32 } else { 1u32 }
+        if value > 999 || (value == 255 && unit != 'W') {
+            if i != 0 { large_digit(mut frame, x+24*i, y, '-', QUIET) }
+        } else if value >= divisor || i == 2 {
+            let n = if i == 0 { value/100 } else if i == 1 { value/10%10 } else { value%10 }
+            large_digit(mut frame, x+24*i, y, digits[n], FOREGROUND)
+        }
+    }
+    letter(mut frame, x+74, y+14, unit, ink, BACKGROUND)
+}
+
+priv fn shortcut_label(d: [u32], key: u32) -> [u8; 8] {
+    let name = b"        "
+    for i in 0u32..8 {
+        let ch = (d[LABELS+2*(key-1)+i/4] >> (8*(i%4))) & 255
+        if ch != 0 { name[i] = ch.to_u8() }
+    }
+    name
+}
+
+priv fn deck_tile(mut frame: [u32], slot: u32, name: [u8; 8], panel: bool, held: bool, ink: u32) {
+    let x = tile_x(slot)
+    let y = tile_y(slot)
+    let paper = if held { ink } else { SURFACE }
+    let mark = if held { BACKGROUND } else { ink }
+    rect(mut frame, x, y, 140, 138, paper)
+    if slot == 0 {
+        let heights = [18u64, 32, 24, 40]
+        for i in 0..4 { rect(mut frame, x+48+i*12, y+70-heights[i], 8, heights[i], mark) }
+    } else if panel {
+        for i in 0..4 {
+            rect(mut frame, x+56+i*8, y+26, 4, 48, mark)
+            rect(mut frame, x+46, y+36+i*8, 48, 4, mark)
+        }
+        rect(mut frame, x+52, y+32, 36, 36, mark)
+        rect(mut frame, x+56, y+36, 28, 28, paper)
+        rect(mut frame, x+62, y+42, 16, 16, mark)
+    } else {
+        large_digit(mut frame, x+48, y+36, '0', mark)
+        large_digit(mut frame, x+72, y+36, '0'+slot.to_u8(), mark)
+    }
+    let len = 8u64
+    while len > 0 && name[len-1] == ' ' { len -= 1 }
+    let text = if held { BACKGROUND } else if ink == RULE { QUIET } else { FOREGROUND }
+    for i in 0..len { letter(mut frame, x+71-6*len+i*12, y+94, name[i], text, paper) }
+}
+
+priv fn shortcuts_layout(mut frame: [u32], d: [u32], pressed: u32) {
+    let live = d[SAMPLES] != 0
+    let job = d[STATUS] & 3
+    let stage = d[STATUS] >> 2
+    let busy = d[PENDING] != 0 || stage == 1
+    let result = if stage == 1 { AMBER } else if stage == 2 { MINT } else { ACCENT }
+    deck_tile(mut frame, 0, b"STATS   ", false, pressed == SHOW_STATS, MINT)
+    for i in 1u32..4 {
+        let bound = live && d[LABELS+2*(i-1)] != 0
+        let panel = d[PANEL_SLOT] == i
+        let ink = if !bound { RULE } else if i == job { result } else if busy { RULE } else if panel { AMBER } else { ACCENT }
+        let name = if !live { b"OFFLINE " } else if bound { shortcut_label(d, i) } else { b"EMPTY   " }
+        deck_tile(mut frame, i, name, panel, pressed == i && !busy && bound, ink)
+    }
+    if !live { line(mut frame, 20, b"run make deck on host   ", QUIET) }
+    else if d[PENDING] != 0 { line(mut frame, 20, b"sending...              ", AMBER) }
+    else if job == 0 { line(mut frame, 20, b"SHORTCUTS          ready", QUIET) }
+    else {
+        let name = shortcut_label(d, job)
+        for i in 0..8 { put_char(mut frame, i, 20, name[i], FOREGROUND) }
+        let status = if stage == 1 { b"                 running" }
+            else if stage == 2 { b"                    done" } else { b"                  failed" }
+        line(mut frame, 20, status, result)
+    }
+}
+
+priv fn deck_layout(mut frame: [u32], d: [u32], pressed: u32) {
+    rect(mut frame, 12, 66, 296, 414, BACKGROUND)
+    let live = d[SAMPLES] != 0
+    if live {
+        line(mut frame, 3, b"                USB LIVE", MINT)
+        rect(mut frame, 190, 85, 8, 8, MINT)
+    } else { line(mut frame, 3, b"                 NO HOST", QUIET) }
+    if d[STATS] == 0 {
+        stamp(mut frame, 3, b"DECK                    ", 4)
+        shortcuts_layout(mut frame, d, pressed)
+        return
+    }
+    if d[STATS] == PANEL_VIEW { panel_layout(mut frame, d) }
+    else { host_layout(mut frame, d, live) }
+    let paper = if pressed == BACK { ACCENT } else { SURFACE }
+    let ink = if pressed == BACK { BACKGROUND } else { FOREGROUND }
+    rect(mut frame, 16, 408, 288, 56, paper)
+    let label = b"< SHORTCUTS"
+    for i in 0..11 { letter(mut frame, 95+i*12, 429, label[i], ink, paper) }
+}
+
+priv fn host_layout(mut frame: [u32], d: [u32], live: bool) {
+    stamp(mut frame, 3, b"STATS                   ", 5)
+    let sample = d[HISTORY+COLUMNS-1]
+    line(mut frame, 6, b"CPU                     ", ACCENT)
+    deck_value(mut frame, 218, 132, if live { sample & 255 } else { 255 }, '%', ACCENT)
+    deck_chart(mut frame, d[SAMPLES..], 136, ACCENT)
+    line(mut frame, 17, b"RAM          TEMP       ", QUIET)
+    deck_value(mut frame, 63, 350, if live { sample >> 8 & 255 } else { 255 }, '%', MINT)
+    deck_value(mut frame, 218, 350, if live { sample >> 16 } else { 255 }, 'C', AMBER)
+}
+
+priv fn deck_chart(mut frame: [u32], chart: [u32], height: u32, ink: u32) {
+    // Label the scale so idle workloads remain legible without making
+    // a small spike look like a saturated host.
+    let peak = 0u32
+    for i in (COLUMNS-chart[0])..COLUMNS {
+        let load = chart[1+i] & 255
+        if load > peak { peak = load }
+    }
+    let scale = if peak <= 10 { 10u32 } else if peak <= 25 { 4u32 } else if peak <= 50 { 2u32 } else { 1u32 }
+    if chart[0] != 0 {
+        let range = match scale {
+            10 => b"     0-10%              ",
+            4 => b"     0-25%              ",
+            2 => b"     0-50%              ",
+            _ => b"     0-100%             ",
+        }
+        line(mut frame, 6, range, QUIET)
+    }
+    for i in 0u32..COLUMNS {
+        let x = 16+i.to_u64()*6
+        let bar = if i+chart[0] < COLUMNS { 0u32 } else { (chart[1+i] & 255)*scale*(height-2)/100+2 }
+        rect(mut frame, x, 180, 4, height.to_u64(), SURFACE)
+        rect(mut frame, x, (180+height-bar).to_u64(), 4, bar.to_u64(), ink)
+    }
+}
+
+priv fn memory_digits(mut frame: [u32], right: u64, amount: u32) {
+    let digits = b"0123456789"
+    let n = amount
+    for i in 0..5 {
+        put_char(mut frame, right-i, 13, digits[n%10], FOREGROUND)
+        n /= 10
+        if n == 0 { break }
+    }
+}
+
+priv fn panel_layout(mut frame: [u32], d: [u32]) {
+    if d[PANEL_SLOT] == 0 {
+        stamp(mut frame, 3, b"PANEL                   ", 5)
+    } else {
+        let name = shortcut_label(d, d[PANEL_SLOT])
+        let title = b"                        "
+        let len = 0u64
+        for i in 0..8 {
+            title[i] = name[i]
+            if name[i] != ' ' { len = i+1 }
+        }
+        stamp(mut frame, 3, title, len)
+    }
+    let reading = d[PANEL_READING]
+    if d[PANEL_COUNT] == 0 {
+        if d[SAMPLES] == 0 { line(mut frame, 11, b"    Waiting for host    ", QUIET) }
+        else if reading & 255 == 255 { line(mut frame, 11, b"    Data unavailable    ", AMBER) }
+        else { line(mut frame, 11, b"       Sampling...      ", QUIET) }
+        return
+    }
+    line(mut frame, 6, b"LOAD                    ", MINT)
+    deck_value(mut frame, 218, 132, reading & 255, '%', MINT)
+    deck_chart(mut frame, d[PANEL_COUNT..], 84, MINT)
+    let used = d[PANEL_MEMORY] & 65535
+    let total = d[PANEL_MEMORY] >> 16
+    if total == 0 { line(mut frame, 13, b"VRAM                  --", QUIET) }
+    else {
+        line(mut frame, 13, b"VRAM         /       MiB", QUIET)
+        memory_digits(mut frame, 11, used)
+        memory_digits(mut frame, 19, total)
+        for i in 0u32..COLUMNS {
+            let ink = if i*total < COLUMNS*used { ACCENT } else { RULE }
+            rect(mut frame, 16+i.to_u64()*6, 310, 4, 8, ink)
+        }
+    }
+    line(mut frame, 17, b"TEMP         PWR        ", QUIET)
+    deck_value(mut frame, 63, 350, (reading >> 8) & 255, 'C', AMBER)
+    deck_value(mut frame, 218, 350, reading >> 16, 'W', MINT)
+}
