@@ -75,7 +75,7 @@ test "touch rejects corrupt headers, checksums and truncated finger tables" {
 }
 
 test "controller boot checks acknowledgements and negotiates alternating frame queries" {
-    let s: [u32; 10] = [0; 10]
+    let s = [0u32; 44]
     let p: [u32; 1024] = [0; 1024]
     let cal: [u32; 256] = [0; 256]
     cal[0] = 123
@@ -134,7 +134,7 @@ test "controller boot checks acknowledgements and negotiates alternating frame q
 }
 
 test "a failed firmware acknowledgement stops before calibration" {
-    let s: [u32; 10] = [0; 10]
+    let s = [0u32; 44]
     let p: [u32; 16] = [0; 16]
     s[0] = 6
     assert(touch_step(mut s[..], mut p[..], []) == 0xffffffff)
@@ -142,7 +142,11 @@ test "a failed firmware acknowledgement stops before calibration" {
 }
 
 test "bad length 00 11 backs off and recovers on a fresh interrupt" {
-    let s: [u32; 10] = [18, 0x80a000ef, 0, 128, 0x2eb, 0, 0, 0, 0, 0]
+    let s = [0u32; 44]
+    s[0] = 18
+    s[1] = 0x80a000ef
+    s[3] = 128
+    s[4] = 0x2eb
     let p: [u32; 1024] = [0; 1024]
     for i in 0..6 {
         assert(touch_step(mut s[..], mut p[..], []) == 0xc0010)
@@ -164,7 +168,7 @@ test "bad length 00 11 backs off and recovers on a fresh interrupt" {
 }
 
 test "short pressure drops preserve the displayed contact across timer wrap" {
-    let s: [u32; 10] = [0; 10]
+    let s = [0u32; 44]
     s[1] = 0x80a000ef
     s[8] = touch_value(mut s[..], 0, 0xfffffff0)
     s[1] = 0
@@ -178,7 +182,7 @@ test "a zero-force finger end releases before the next quick tap" {
     p[21] = 1
     p[30] = 7
     seal_sample(mut p[..])
-    let s = [0u32; 10]
+    let s = [0u32; 44]
     s[1] = 0x801c01c5
     s[8] = touch_value(mut s[..], 0, 1000)
     s[1] = touch_contact(p[..], 0x1eb)
@@ -197,4 +201,92 @@ test "a tap aimed at the lower left control maps near its center" {
     let x = (point >> 16) & 511
     let y = point & 511
     assert(x >= 32 && x <= 48 && y >= 432 && y <= 448)
+}
+
+priv fn touch_contact(packet: [u32], command: u32) -> u32 {
+    let s = [0u32; 44]
+    read_contacts(mut s[..], packet, command)
+}
+
+test "IDs survive reordering, pressure loss and lift independently" {
+    let s = [0u32; 44]
+    let p = [0u32; 87]
+    sample_contact(mut p[..])
+    p[29] = 207
+    p[47] = 1
+    p[49] = 1
+    seal_sample(mut p[..])
+    let a = read_contacts(mut s[..], p[..], 0x1eb)
+    let b = 0x80ab00ddu32
+    assert(a != b && s[POINTS] == a && s[POINTS+1] == b)
+    s[1] = a
+    s[8] = touch_value(mut s[..], 0, 1000)
+    s[CHANGED] = 0
+    for i in 29u32..57 {
+        let tmp = p[i]
+        p[i] = p[i+28]
+        p[i+28] = tmp
+    }
+    assert(read_contacts(mut s[..], p[..], 0x1eb) == a && s[CHANGED] == 0)
+    p[47] = 0
+    assert(read_contacts(mut s[..], p[..], 0x1eb) == 0xffffffff)
+    assert(s[STRONG] == 3 && s[POINTS+1] == b)
+    seal_sample(mut p[..])
+    s[1] = read_contacts(mut s[..], p[..], 0x1eb)
+    assert(touch_value(mut s[..], 0, 60999) == a && s[POINTS+1] == b)
+    assert(touch_value(mut s[..], 0, 61000) == a && s[POINTS+1] == 0)
+    p[47] = 1
+    seal_sample(mut p[..])
+    assert(read_contacts(mut s[..], p[..], 0x1eb) == a && s[POINTS+1] == b)
+    p[58] = 7
+    p[75] = 0
+    p[77] = 0
+    seal_sample(mut p[..])
+    assert(read_contacts(mut s[..], p[..], 0x1eb) == b)
+    assert(s[POINTS] == 0 && s[POINTS+1] == b && s[HANDOFF] == 1)
+    p[30] = 7
+    p[47] = 0
+    p[49] = 0
+    seal_sample(mut p[..])
+    assert(read_contacts(mut s[..], p[..], 0x1eb) == FINGER_END)
+    assert(s[PRIMARY] == 0 && s[HANDOFF] == 0)
+}
+
+test "a second finger can move alone and keep the app open without inheriting a shell tap" {
+    let t = [0u32; 44]
+    let state = [0u32; 17]
+    state[3] = CONTROLS_READY
+    let q = [0u32; 10]
+    let remote = [0u32; 5]
+    let light = [0u32; 10]
+    let audio = [0u32; 18]
+    let page = [0u32; 320]
+    let d = [0u32; 384]
+    let spec = AppSpec { tag: 1, screen: 0x60, view: 0, grants: USE_INPUT | USE_MULTITOUCH | USE_FULLSCREEN }
+    let p = [0u32; 87]
+    sample_contact(mut p[..])
+    p[29] = 12
+    p[47] = 1
+    p[49] = 1
+    state[5] = spec.screen
+    state[APP_GRANTS] = spec.grants
+    for i in 0u32..4 {
+        if i == 1 { p[62] += 1 }
+        if i == 2 { p[30] = 7; p[47] = 0; p[49] = 0 }
+        if i == 3 { p[58] = 7; p[75] = 0; p[77] = 0 }
+        seal_sample(mut p[..])
+        t[1] = read_contacts(mut t[..], p[..], 0x1eb)
+        let action = dispatch(mut state[..], mut q[..], mut t[..], mut remote[..], mut light[..], mut audio[..], 100+i, 4, 1)
+        assert(action & 1 == 1)
+        snapshot(mut page[..], spec, state[..], t[..], [], d[..], 0)
+        assert((page[7] != 0) == (i < 2) && (page[8] != 0) == (i < 3))
+        assert((state[5] & APP_ACT != 0) == (i == 3))
+    }
+    state[5] = SYSTEM | PRESS_MORE
+    state[7] = TRACKING
+    t[HANDOFF] = 1
+    t[8] = 0x811801b0
+    t[1] = t[8]
+    let _ = dispatch(mut state[..], mut q[..], mut t[..], mut remote[..], mut light[..], mut audio[..], 105, 4, 1)
+    assert(state[7] == 0 && state[5] == SYSTEM)
 }

@@ -41,7 +41,7 @@ priv const FINGER_END: u32 = 2
 
 // Bit 31 marks a contact so the top left corner is distinct from release (zero).
 // Validate the entire record table before considering any one contact.
-priv fn touch_contact(packet: [u32], command: u32) -> u32 {
+priv fn read_contacts(mut s: [u32], packet: [u32], command: u32) -> u32 {
     let invalid = 0xffffffffu32
     if packet.len < 7 || packet.len > 1024 { return invalid }
     if packet[0] != 0xea && !(packet[0] == 0xeb && command & 255 == 0xeb) { return invalid }
@@ -51,7 +51,7 @@ priv fn touch_contact(packet: [u32], command: u32) -> u32 {
     if size < 2 || size + 3 > tail || byte_sum(packet, 5, size + 3) != (packet[tail] | (packet[tail + 1] << 8)) {
         return invalid
     }
-    if size == 2 { return 0 }
+    if size == 2 { return update_contacts(mut s, packet, 0, 0, 0) }
     if size < 26 || (packet[5] != 0x43 && packet[5] != 0x44) { return invalid }
     let header = packet[7]
     let count = packet[21]
@@ -59,16 +59,81 @@ priv fn touch_contact(packet: [u32], command: u32) -> u32 {
     if header < 18 || (count != 0 && stride < 28) || header + count * stride > size - 2 {
         return invalid
     }
+    return update_contacts(mut s, packet, header, count, stride)
+}
+
+// Track by controller ID, never by record order. Zero is a valid ID, so
+// store ID+1. Keep the first finger as the single-touch pointer until lift.
+priv const FINGERS: u32 = 10
+priv const POINTS: u32 = 10
+priv const IDS: u32 = 20
+priv const SEEN_AT: u32 = 30
+priv const STRONG: u32 = 40
+priv const PRIMARY: u32 = 41
+priv const CHANGED: u32 = 42
+priv const HANDOFF: u32 = 43
+
+priv fn clear_finger(mut s: [u32], slot: u32) {
+    s[IDS+slot] = 0
+    s[POINTS+slot] = 0
+    s[CHANGED] = 1
+    if s[PRIMARY] == slot+1 {
+        s[PRIMARY] = 0
+        s[HANDOFF] = 1
+    }
+}
+
+priv fn primary_point(mut s: [u32]) -> u32 {
+    if s[PRIMARY] == 0 {
+        for i in 0u32..FINGERS {
+            if s[IDS+i] != 0 { s[PRIMARY] = i+1; break }
+        }
+    }
+    if s[PRIMARY] == 0 { s[HANDOFF] = 0; return 0 }
+    s[POINTS+s[PRIMARY]-1]
+}
+
+priv fn update_contacts(mut s: [u32], packet: [u32], header: u32, count: u32, stride: u32) -> u32 {
+    // Reserve surviving slots before assigning any newly arriving IDs.
+    let ended = false
+    for slot in 0u32..FINGERS {
+        let key = s[IDS+slot]
+        if key == 0 { continue }
+        let keep = false
+        for i in 0u32..count {
+            let p = 5 + header + i * stride
+            if packet[p]+1 != key { continue }
+            keep = packet[p+1] != 7 || little16(packet, p+18) != 0 || little16(packet, p+20) != 0
+            break
+        }
+        if !keep { clear_finger(mut s, slot); ended = true }
+    }
+    s[STRONG] = 0
     for i in 0u32..count {
         let p = 5 + header + i * stride
         let major = little16(packet, p + 18)
         let minor = little16(packet, p + 20)
-        if count == 1 && packet[p + 1] == 7 && major == 0 && minor == 0 { return FINGER_END }
-        if major != 0 && minor != 0 {
-            let x = touch_axis(little16(packet, p + 4), TOUCH_X_OFFSET, 319)
-            let y = 479 - touch_axis(little16(packet, p + 6), TOUCH_Y_OFFSET, 479)
-            return 0x80000000 | (x << 16) | y
+        if major == 0 || minor == 0 {
+            if packet[p+1] == 7 && major == 0 && minor == 0 { ended = true }
+            continue
         }
+        let key = packet[p]+1
+        let slot = FINGERS
+        for j in 0u32..FINGERS {
+            if s[IDS+j] == key { slot = j; break }
+            if s[IDS+j] == 0 && slot == FINGERS { slot = j }
+        }
+        if slot == FINGERS { continue }
+        let x = touch_axis(little16(packet, p + 4), TOUCH_X_OFFSET, 319)
+        let y = 479 - touch_axis(little16(packet, p + 6), TOUCH_Y_OFFSET, 479)
+        let point = CONTACT | (x << 16) | y
+        if s[POINTS+slot] != point { s[CHANGED] = 1 }
+        s[POINTS+slot] = point
+        s[IDS+slot] = key
+        s[STRONG] |= 1 << slot
     }
-    0
+    let point = primary_point(mut s)
+    if point == 0 && ended { return FINGER_END }
+    if s[STRONG] == 0 { return 0 }
+    point
 }

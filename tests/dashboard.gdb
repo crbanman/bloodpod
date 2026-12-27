@@ -259,4 +259,25 @@ if $shell[15] != 0
     echo Removed app still has a Home tile\n
     quit 1
 end
+
+# The fullscreen app gets the former Home button, the far corner and
+# every pixel in between. The physical Home key still exits.
+python publish_app(open("touch.app", "rb").read())
+start_app 0
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+grid_input 0x01125a40 32 0x01000060
+if ((unsigned int*)&user_data)[7] != 0x81120020 || *(unsigned int*)($fb+32*320*4) != 0xff4258
+    echo Fullscreen app did not get the Home hitbox or paint to the left edge\n
+    quit 1
+end
+grid_input 0x013f5b40 479 0x01000060
+if *(unsigned int*)($end-4) != 0xff4258
+    echo Fullscreen crosshair did not reach the last pixel\n
+    quit 1
+end
+grid_input 0x42505d40 0 0x60
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+grid_input 0x43547c40 0x3148 0
 set {unsigned int}$state = 0xffffffff

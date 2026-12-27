@@ -24,7 +24,7 @@ test "one turn handles a tick, stable button and contact together without a seco
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let start = 0xfff80000u32
     s[8] = start
     assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], start, 0, 1) == 0)
@@ -43,7 +43,7 @@ test "a stable restart release bypasses even a full queue" {
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     s[3] = CONTROLS_READY
     s[5] = CONSOLE | PROMPT | CHECK_RESTART
     for now in [0u32, 50000, 2050000] {
@@ -62,7 +62,7 @@ test "a button interrupts a confirmation tap even on the turn the finger lifts" 
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     s[3] = CONTROLS_READY
     s[5] = PROMPT | CHECK_RESTART
     touch[1] = 0x80e001b8
@@ -80,7 +80,7 @@ test "a button interrupts a confirmation tap even on the turn the finger lifts" 
 test "waking cannot confirm restart even with a held button and overlapping touch" {
     let state = [0u32; 15]
     let q = [0u32; 10]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]
@@ -111,7 +111,7 @@ test "waking cannot confirm restart even with a held button and overlapping touc
 test "explicit sleep ignores touch and volume until Power resumes or Home leaves" {
     let s = [0u32; 15]
     let q = [0u32; 10]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]

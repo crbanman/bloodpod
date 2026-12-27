@@ -469,7 +469,9 @@ for result, expected in ((2, None), (7, "previous image restored"), (10, "previo
 install = struct.pack("<4s5I4sII12s11I", b"BPA2", 1, 0x08012000, 92, 0x08012020, 320,
                       b"INK1", 0x43, 0xe12fff1e, b"INK         ", *range(11))
 reader["check_app"](install, True)
+reader["check_app"](install[:28] + struct.pack("<I", 0x183) + install[32:], True)
 for bad in (image, install[:24] + b"SYS1" + install[28:], install[:28] + bytes([33]) + install[29:],
+            install[:28] + struct.pack("<I", 0x81) + install[32:],
             install[:36] + bytes(12) + install[48:], install[:-4] + struct.pack("<I", 2048)):
     try:
         reader["check_app"](bad, True)

@@ -172,7 +172,9 @@ priv fn touch_step(mut s: [u32], mut p: [u32], cal: [u32]) -> u32 {
             return (12 << 16) | (size + 5)
         }
         20 => {
-            let result = touch_contact(p[0..(s[5] + 5)], s[4])
+            let length = s[5] + 5
+            let command = s[4]
+            let result = read_contacts(mut s, p[0..length], command)
             if result == 0xffffffff { return retry_touch(mut s, p) }
             return touch_done(mut s, result)
         }

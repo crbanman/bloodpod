@@ -59,6 +59,14 @@ priv fn route_buttons(mut state: [u32], view: u32, old: u32, keys: u32, now: u32
 
 priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u32 {
     if contact & 0x80000000 != 0 {
+        // Fullscreen apps own even the former Home hitbox. Physical keys
+        // and the power menu retain priority over the entire surface.
+        if view & GRID_SLOT != 0 && view & PROMPT == 0 && state[APP_GRANTS] & USE_FULLSCREEN != 0 {
+            if state[7] == TRACKING { return view }
+            if before > 1 || state[7] != 0 { return view }
+            state[7] = TRACKING
+            return (view & SCREEN) | GRID_CONTACT
+        }
         let position = contact & 0x01ff01ff
         if state[7] == TRACKING { return route(view, Input { kind: MOVE, value: position }) }
         // A held finger cannot start a new tap after an interruption.
@@ -80,6 +88,16 @@ priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u
 
 @overflow(wrap)
 priv fn touch_value(mut state: [u32], keys: u32, now: u32) -> u32 {
+    if state[PRIMARY] != 0 {
+        let fault = state[1] & 0x40000000 != 0
+        for i in 0u32..FINGERS {
+            if state[IDS+i] == 0 { continue }
+            if !fault && state[STRONG] & (1 << i) != 0 { state[SEEN_AT+i] = now }
+            else if fault || now - state[SEEN_AT+i] >= 60_000 { clear_finger(mut state, i) }
+        }
+        let point = primary_point(mut state)
+        if !fault { state[1] = if point == 0 { FINGER_END } else { point } }
+    }
     let ended = state[1] == FINGER_END
     if ended { state[1] = 0 }
     let value = state[1]

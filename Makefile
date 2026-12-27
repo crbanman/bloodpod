@@ -163,7 +163,7 @@ define check_frames
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
 
-smoke: fit build/ink.app
+smoke: fit build/ink.app build/touch.app
 	rm -f build/{contact,timeout,home,user-home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb && cmp marker.xrgb user-home.xrgb

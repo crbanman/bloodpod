@@ -1,0 +1,83 @@
+// Keep the high-water mark visible after both thumbs have lifted.
+priv const PEAK: u32 = 17
+priv const PANEL: u32 = 5
+priv const EDGE: u32 = 6
+
+priv fn number(mut page: [u32], x: u32, n: u32, color: u32) needs { Display } {
+    Display.draw(mut page, x, 22, color, 48+n/10)
+    Display.draw(mut page, x+12, 22, color, 48+n%10)
+}
+
+priv fn pad(mut page: [u32], left: u32, held: bool, jump: bool) needs { Fullscreen } {
+    let ink = if held { TEXT } else { RED }
+    Fullscreen.fill(mut page, left, 344, 144, 96, if held { RED } else { PANEL })
+    Fullscreen.fill(mut page, left, 436, 144, 4, ink)
+    for i in 0u32..6 {
+        if jump {
+            Fullscreen.fill(mut page, left+68-4*i, 376+4*i, 8, 4, ink)
+            Fullscreen.fill(mut page, left+72+4*i, 376+4*i, 8, 4, ink)
+        } else {
+            Fullscreen.fill(mut page, left+82-4*i, 388-4*i, 4, 8, ink)
+            Fullscreen.fill(mut page, left+82-4*i, 388+4*i, 4, 8, ink)
+        }
+    }
+    if jump { Fullscreen.fill(mut page, left+70, 384, 8, 24, ink) }
+    else { Fullscreen.fill(mut page, left+58, 388, 24, 8, ink) }
+}
+
+priv fn marker(mut page: [u32], slot: u32, point: u32) needs { Fullscreen, Display } {
+    let x = point >> 16 & 511
+    let y = point & 511
+    let colors = [RED, GREEN, GOLD, TEXT]
+    let ink = colors[slot%4]
+    // Crosshairs reach beyond a fingertip, even at the panel edges.
+    Fullscreen.fill(mut page, 0, y, 320, 1, ink)
+    Fullscreen.fill(mut page, x, 0, 1, 480, ink)
+    let left = if x < 12 { 0u32 } else if x > 308 { 296u32 } else { x-12 }
+    let top = if y < 12 { 0u32 } else if y > 468 { 456u32 } else { y-12 }
+    Fullscreen.fill(mut page, left, top, 24, 24, ink)
+    Display.draw(mut page, left+7, top+4, ink, 48+slot)
+}
+
+priv fn update(mut page: [u32]) needs { Display, Input, MultiTouch, Fullscreen } {
+    page[64] = 0
+    let count = 0u32
+    let pads = 0u32
+    for i in 0u32..CONTACTS {
+        let point = MultiTouch.contact(page, i)
+        if point == 0 { continue }
+        count += 1
+        let x = point >> 16 & 511
+        if point & 511 >= 336 { pads |= if x < 160 { 1u32 } else { 2u32 } }
+    }
+    if Input.buttons(page) & 3 != 0 || count > page[PEAK] { page[PEAK] = count }
+    line(mut page, 0, b"TOUCH      DOWN    PEAK ", TEXT)
+    number(mut page, 106, count, RED)
+    number(mut page, 208, page[PEAK], MUTED)
+    for i in 0u32..CONTACTS {
+        let on = MultiTouch.contact(page, i) != 0
+        Fullscreen.fill(mut page, 16+29*i, 56, 26, 5, if on { RED } else { EDGE })
+    }
+    for y in 0u32..5 {
+        for x in 0u32..7 {
+            Fullscreen.fill(mut page, 15+x*48, 98+y*50, 3, 3, EDGE)
+        }
+    }
+    if count == 0 {
+        line(mut page, 8, b"     HOLD BOTH PADS     ", TEXT)
+        line(mut page, 9, b"    OR DRAG ANYWHERE    ", MUTED)
+    }
+    pad(mut page, 12, pads & 1 != 0, false)
+    pad(mut page, 164, pads & 2 != 0, true)
+    line(mut page, 22, b"   HOME BUTTON TO EXIT  ", MUTED)
+    for i in 0u32..CONTACTS {
+        let point = MultiTouch.contact(page, i)
+        if point != 0 { marker(mut page, i, point) }
+    }
+}
+
+@export("touch_main")
+pub fn touch_main(mut page: [u32]) -> u32 {
+    provide { Display.Page, Input.Page, MultiTouch.Page, Fullscreen.Page } { update(mut page) }
+    1
+}

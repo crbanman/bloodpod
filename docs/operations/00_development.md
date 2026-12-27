@@ -146,10 +146,17 @@ To build your own, copy Ink into a new package in [the workspace](../../apps/wor
 Rename the package and its `<name>_main` export. Set a unique four-character
 uppercase alphanumeric tag, a label of up to ten characters and matching
 `needs` in `app.json`. Supply an 11 × 11 `icon.txt` using `#` and `.`.
-Use `Display` with optional `Input`, `Timer` and `Frames`. Leave the boot
+Use `Display` with optional `Input`, `Timer`, `Frames`, `MultiTouch` (requires
+`Input`) and `Fullscreen`. Leave the boot
 registry unchanged. The entire package must fit in 8 KiB.
 `make app APP=ink` builds locally. To install a prebuilt package, run
 `python3 tools/bloodpod.py install-app build/ink.app`.
+
+Run `make install-app APP=touch` for a [fullscreen input test](../../apps/touch/).
+Open Touch, hold one pad and tap the other. The crosshairs should move
+independently and the peak should reach at least two. Either volume key
+resets the peak. Physical Home exits. Remove it with
+`python3 tools/bloodpod.py remove-app TCH1`.
 
 ### Reload a bundled app
 
@@ -193,7 +200,7 @@ To bundle a grid app at boot, use [Flux](../../apps/flux/) as an example.
 Add the package to [the workspace](../../apps/workspace.blood) and an
 entry to `apps` with route `grid`, a unique four-character tag, its
 exported entry point and its services. The grid supports `Display`,
-`Input`, `Timer` and optionally `Frames` for animation. List its package
+`Input`, `Timer`, `Frames`, `MultiTouch` and `Fullscreen`. List its package
 name as a `target` in `home`.
 The six places fill left to right. Replace a tile to make room.
 Labels take up to ten uppercase letters, digits or spaces. Icons are

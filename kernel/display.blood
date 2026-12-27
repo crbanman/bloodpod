@@ -43,7 +43,8 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
     let samples = if count != 0 && controls & GRID_SLOT != 0 { layer_count(d[PUBLISHED+1]) } else { 0u32 }
     let start = if samples == 0 { PUBLISHED } else { PUBLISHED+samples+1 }
     count -= start-PUBLISHED
-    let full = fresh || page[16] != count || page[2] != samples
+    let fullscreen = foreground_spec(app, d).grants & USE_FULLSCREEN != 0
+    let full = fullscreen || fresh || page[16] != count || page[2] != samples
     page[2] = samples
     let rows = 0u32
     page[16] = count
@@ -55,7 +56,8 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
         page[16+i] = word
     }
     if full {
-        rect(mut frame, 12, 66, 296, if controls & GRID_SLOT != 0 { GRID_HEIGHT } else { 272u64 }, BACKGROUND)
+        if fullscreen { rect(mut frame, 0, 0, 320, 480, BACKGROUND) }
+        else { rect(mut frame, 12, 66, 296, if controls & GRID_SLOT != 0 { GRID_HEIGHT } else { 272u64 }, BACKGROUND) }
         if system { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
         // Reverse-video cells share a margin. Draw it before their ink.
         for i in 1u32..(count+1) {
@@ -84,7 +86,13 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
             footer_draw(mut frame, word)
             continue
         }
-        let reverse = word >> 21 & 7 == 3
+        let kind = word >> 21 & 7
+        if fullscreen && kind != 0 && kind != 3 {
+            rect(mut frame, (word & 511).to_u64(), (word >> 9 & 511).to_u64(),
+                box_width(word).to_u64(), box_height(word).to_u64(), palette[word >> 18 & 7])
+            continue
+        }
+        let reverse = kind == 3
         let ink = if reverse { BACKGROUND } else { palette[word >> 18 & 7] }
         letter(mut frame, (word & 511).to_u64(), (word >> 9 & 511).to_u64(), (word >> 24).to_u8(),
             ink, if reverse { ACCENT } else { BACKGROUND })
@@ -125,6 +133,17 @@ pub fn paint(
         changed = 0xffffffff
     }
     let switched = changed & SCREEN != 0
+    let fullscreen = controls & GRID_SLOT != 0 && controls & PROMPT == 0 &&
+        foreground_spec(screen_slot(controls & SCREEN, 0), log[DECK_LOG..]).grants & USE_FULLSCREEN != 0
+    if fullscreen {
+        if changed & VIEW_PAGE != 0 || page[1] != log[DECK_LOG+VERSION] || page[4] == 0 {
+            grid_layout(mut frame, log[DECK_LOG..], mut page, controls, true)
+            page[1] = log[DECK_LOG+VERSION]
+            page[4] = 1
+        }
+        return if switched { 2 } else { 0 }
+    }
+    if page[4] != 0 { changed = 0xffffffff; page[4] = 0 }
     if changed & VIEW_PAGE != 0 {
         layout(mut frame)
         if controls & PROMPT == 0 {

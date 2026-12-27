@@ -1,3 +1,4 @@
+#include "touch.h"
 .syntax unified
 .arm
 
@@ -7,7 +8,7 @@
 .balign 4
 .global touch_state
 touch_state:
-    .space 40
+    .space TOUCH_WORDS * 4
 packet:
     .space 4096             @ One word per 8-bit FIFO entry
 
@@ -27,7 +28,7 @@ touch_active:
     push {r4-r8, lr}
     ldr r4, =touch_state
     mov r0, r4
-    mov r1, #10
+    mov r1, #TOUCH_WORDS
     ldr r2, =packet
     mov r3, #1024
     ldr r6, =touch_image + 4

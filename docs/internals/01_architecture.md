@@ -232,6 +232,15 @@ contact in the app area and word 3 signals a completed lift once.
 A lost contact alone never authorizes a tap. Timer supplies uptime
 in seconds in word 2. Grid apps require IRQ preemption.
 
+Grid apps can add `MultiTouch` to `Input`. Words 7–16 then hold ten stable
+slots. Zero means vacant. A contact sets bit 31 and packs portrait x in
+bits 16–24 and y in bits 0–8. Read every slot since lifting one finger
+leaves a hole. Word 1 follows the first finger until it lifts, then a
+remaining finger. Word 3 signals the final routed lift. USB input uses
+slot zero. Grid apps without this grant keep words 7–16 for their own state.
+On the test N72, motion tracked smoothly with up to five fingers. With
+six, the controller sometimes went several seconds between reports.
+
 Grid apps with `Frames` also receive Timer F in microseconds, the observed
 flip count and the last paint duration in microseconds in words 4–6.
 Each submission lets the app prepare the next frame while the controller
@@ -258,10 +267,19 @@ normal and reverse-video glyphs on rows 3–21. Console and System use
 rows 3–14. System can also draw buttons, labels and meter segments
 in its brightness row.
 
+The `Fullscreen` grant replaces the header, blink marker and touch Home
+button with a 320 × 480 app surface. Physical Home and the power menu
+retain priority. Each submitted list repaints that surface from scratch.
+Glyphs can use any pixel origin that fits. Rectangles use kinds 1, 2
+and 4 with width minus one in bits 24–27 and height minus one in 28–31.
+Kind 2 scales width by 16 and kind 4 scales height by 16. The service
+splits larger fills across commands within the same 255-command limit.
+
 Grid apps with `Frames` can prefix the list with a layer header and
-n samples. Clear the 256 × 256 square at (32, 122) each frame. Only
-caption rows 3–4 and 19–21 remain available with a layer. The header
-includes n in its high byte. The low 24 bits select one format.
+n samples. Clear the 256 × 256 square at (32, 122) each frame. Framed apps
+can use caption rows 3–4 and 19–21 around a layer. Fullscreen apps
+can overlay it anywhere. The header stores n in its high byte. The low
+24 bits select one format.
 
 - [Vectors](../../kernel/vector.blood) use `0xe00000`. Each word packs
   x0, y0, x1 and y1 from low byte to high.
@@ -278,10 +296,10 @@ includes n in its high byte. The low 24 bits select one format.
   samples draw foreground segments over it. The same lattice fits
   96 × 457 per cell.
 
-Each scanout page refreshes only changed rows when geometry and styles
-match. Both charts can draw inside the panel. Only the GPU dashboard
-can draw inside the Hold button. The MMU
-denies access to scanout, devices and kernel state. A fault, invalid list
+For framed text each scanout page refreshes only changed rows when
+geometry and styles match. Both charts can draw inside the panel. Only
+the GPU dashboard can draw inside the Hold button. The MMU denies access
+to scanout, devices and kernel state. A fault, invalid list
 or eighth preemption returns to Home for Console and System or the Deck
 grid for the dashboard.
 
@@ -307,11 +325,12 @@ Only trusted hosts may supply code.
 
 [Standalone installs](../../kernel/install.blood) use `BPA2` with the same
 ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
-Word 7 requests Display (1) and optionally Input (2), Timer (4) or
-Frames (64). The size includes a 56-byte trailer with a space-padded
-12-byte label (ten visible characters) and eleven 32-bit icon rows
-(bit 10 on the left). The kernel validates the metadata and selects a
-matching or free slot after the bundle. Two slots have RAM backing only.
+Word 7 requests Display (1) and optionally Input (2), Timer (4),
+Frames (64), MultiTouch (128, requires Input) and Fullscreen (256).
+The size includes a 56-byte trailer with a space-padded 12-byte label
+(ten visible characters) and eleven 32-bit icon rows (bit 10 on the left).
+The kernel validates the metadata and selects a matching or free slot
+after the bundle. Two slots have RAM backing only.
 On first-frame acceptance the shell publishes the icon and grants,
 invalidates both Home histories by revision and returns to Home.
 Removing a tag revokes its route and grants. Its backing bytes are
@@ -500,7 +519,7 @@ the reply. A timeout deasserts chip select and disables touch polling.
 
 [Blood](../../kernel/zephyr.blood) sequences the [controller protocol](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/input/touchscreen/zephyr2.c)
 one transaction per poll. It checks the boot acknowledgements and interface
-limit, then validates length, framing, checksums and finger bounds. The first
+limit, then validates length, framing, checksums and finger bounds. Each
 finger with pressure on both axes maps to portrait pixels using the nominal
 5000 × 7500 surface reported by the test N72 (report 0xd9). Its origin
 correction comes from two passes over a 3 × 3 grid. For each tap take
@@ -510,12 +529,14 @@ samples before clamping and inverting Y. These offsets are empirical for
 this device. They leave the controller calibration unchanged. USB input
 already uses display pixels and skips this correction.
 
-A zero length means the queue is empty. A single finger reporting event 7
-with zero force on both axes ends the tap immediately. For ambiguous pressure
-drops keep the last contact for up to 60 ms. After a malformed reply the
-driver waits 2.5 ms and checks data-ready again. For alternating reads it
-discards a stale reply and repeats the same sequence until a valid frame
-or idle response arrives.
+A zero length means the queue is empty and preserves the last frame.
+Match active contacts by controller ID before reusing free slots. A missing
+ID or event 7 with both force axes zero releases that slot immediately.
+Filter ambiguous pressure drops independently for up to 60 ms. A handoff
+between fingers cancels a single-touch gesture outside a MultiTouch app.
+After a malformed reply the driver waits 2.5 ms and checks data-ready again.
+For alternating reads it discards a stale reply and repeats the same
+sequence until a valid frame or idle response arrives.
 
 ## NAND identification
 

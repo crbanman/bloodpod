@@ -13,6 +13,9 @@ priv const USE_TELEMETRY: u32 = 8
 priv const USE_SYSTEMINFO: u32 = 16
 priv const USE_BACKLIGHT: u32 = 32
 priv const USE_FRAMES: u32 = 64
+priv const USE_MULTITOUCH: u32 = 128
+priv const USE_FULLSCREEN: u32 = 256
+priv const APP_GRANTS: u32 = 16 // event_state word for the current input route
 
 @derive(Copy)
 priv struct AppSpec {

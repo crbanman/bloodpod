@@ -69,6 +69,14 @@ priv fn dispatch(
         // USB has a definite lift. Skip the physical pressure filter.
         contact = 0
     }
+    // A second finger cannot complete a shell tap begun by the first.
+    // A multi-touch app keeps its capture until the last finger lifts.
+    if touch[HANDOFF] != 0 && state[7] == TRACKING &&
+        !(view & GRID_SLOT != 0 && view & APP_KEY == GRID_CONTACT && state[APP_GRANTS] & USE_MULTITOUCH != 0) {
+        view = route(view, Input { kind: CANCEL, value: 0 })
+        state[7] = 0
+    }
+    touch[HANDOFF] = 0
     // Capture before the modal key shortcut or any gesture routing.
     // Keep sampling contacts during wake so the lift filter still works.
     let active = state[0] != 0 || keys != 0 || contact & CONTACT != 0
@@ -127,7 +135,10 @@ priv fn dispatch(
     state[5] = controls | (view & (VIEW_MASK | APP_ACT | LIGHT_ACTIONS))
     if view & (SCREEN | PROMPT) == 0 { state[5] |= sound }
     let touch_changed = before != touch[8] && view & (GRID_SLOT | CONSOLE) != 0 && (touch[0] != 0 || sample != 0 || held != 0)
-    if touch_changed || state[4] != old_phase || state[5] != previous { action | 1 } else { action }
+    let fingers_changed = touch[CHANGED] != 0 && view & GRID_SLOT != 0 &&
+        view & APP_KEY == GRID_CONTACT && state[APP_GRANTS] & USE_MULTITOUCH != 0
+    touch[CHANGED] = 0
+    if fingers_changed || touch_changed || state[4] != old_phase || state[5] != previous { action | 1 } else { action }
 }
 
 // Bit 0 requests paint, bit 1 restarts. Bits 2 and 3 defer or resume touch.

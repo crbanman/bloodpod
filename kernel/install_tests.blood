@@ -14,10 +14,12 @@ test "standalone packages cannot claim a system tag, a device service or malform
         assert(install_slot(image[..], d[..]) == 0)
     }
     image = sample_install()
-    for denied in [USE_BACKLIGHT, USE_SYSTEMINFO, USE_TELEMETRY, 128u32] {
+    for denied in [USE_BACKLIGHT, USE_SYSTEMINFO, USE_TELEMETRY, USE_MULTITOUCH, 512u32] {
         image[7] = USE_DISPLAY | denied
         assert(install_slot(image[..], d[..]) == 0)
     }
+    image[7] = USE_DISPLAY | USE_INPUT | USE_MULTITOUCH | USE_FULLSCREEN
+    assert(install_slot(image[..], d[..]) == slot)
     image[7] = USE_INPUT
     assert(install_slot(image[..], d[..]) == 0)
     image = sample_install()
@@ -32,7 +34,7 @@ test "standalone packages cannot claim a system tag, a device service or malform
 
 test "a failed update leaves the tile, grants and saved code together" {
     let log = empty_log()
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let stage = [0u32; 2048]
     let words = (APP_COUNT+INSTALL_LIMIT).to_u64() * (APP_BYTES/4).to_u64()
     let saved = Vec.filled(words, 0u32)
@@ -76,7 +78,7 @@ test "full slots refuse new tags and removal leaves the other tile in place" {
     assert(log[DECK_LOG+INSTALL_MASK] == 2 && install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+1)
     image[6] = 0x314b4e49
     assert(install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+2)
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     state[HOME_EXTRAS] = 2
     assert(route_touch(mut state[..], 0, 0, 0x80560176) == 0)
     let _ = route_touch(mut state[..], 0, 0x80560176, 0)

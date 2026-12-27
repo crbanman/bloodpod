@@ -1,0 +1,6 @@
+Package {
+    name: "touch"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["touch_main"] }
+}

@@ -27,7 +27,7 @@ test "USB drags use normal hit testing and a real finger takes priority" {
     let state = [0u32; 15]
     state[3] = CONTROLS_READY
     let q = [0u32; 10]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]
@@ -55,7 +55,7 @@ test "an expired USB hold cancels across timer wrap and cannot confirm a restart
     let state = [0u32; 15]
     state[3] = CONTROLS_READY
     let q = [0u32; 10]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]
@@ -80,10 +80,10 @@ test "an expired USB hold cancels across timer wrap and cannot confirm a restart
 }
 
 test "generic grid apps get an actual lift but no action on USB abandonment" {
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     state[3] = CONTROLS_READY
     let q = [0u32; 10]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]

@@ -35,7 +35,7 @@ test "a stale, malformed or corrupt publication leaves the running app and both 
 test "a bad first display list or exhausted time budget requests exactly one rollback" {
     let d = [0u32; 384]
     d[MAPPED] = DASHBOARD_APP
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let cache = [0u32; 6144]
     let light = [0u32; 10]
     let page = [0u32; 320]
@@ -70,7 +70,7 @@ test "loading during a split GPU sample keeps both halves and CPU-only updates l
 
 test "Console freezes a preempted sample and rejects drawing into the shell" {
     let d = [0u32; 384]
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let touch = [0u32; 10]
     let page = [0u32; 1024]
     let stage = [0u32; 2048]
@@ -109,7 +109,7 @@ test "Console freezes a preempted sample and rejects drawing into the shell" {
 
 test "a staged Console failure restores the old role and cannot replace its saved image" {
     let log = empty_log()
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let dest = [0u32; 2048]
     let banks = [0x31415042u32, 1, APP_BASE, 36, APP_BASE+32, 320, app_spec(CONSOLE_APP).tag, 0, 0xe12fff1e]
     let upload = [0u32, 1, 36, packet_crc(0, banks[..], 36)]
@@ -130,7 +130,7 @@ test "a staged Console failure restores the old role and cannot replace its save
 }
 
 test "Stats receives only current host telemetry and cannot draw over its Back button" {
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let d = [0u32; 384]
     let page = [77u32; 1024]
     let stage = [0u32; 2048]
@@ -162,7 +162,7 @@ test "Stats receives only current host telemetry and cannot draw over its Back b
 }
 
 test "animation waits for submission and panel wake, preserving a pending update" {
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let d = [0u32; 384]
     let log = empty_log()
     let page = [0u32; 320]
@@ -191,7 +191,7 @@ test "animation waits for submission and panel wake, preserving a pending update
 }
 
 test "a vector prefix requires the grant, a complete payload and captions outside the viewport" {
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let d = [0u32; 384]
     let page = [0u32; 320]
     let light = [0u32; 10]
@@ -211,7 +211,7 @@ test "a vector prefix requires the grant, a complete payload and captions outsid
 }
 
 test "the field layer accepts exactly 48 samples but rejects a 49th" {
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let d = [0u32; 384]
     let page = [0u32; 320]
     let light = [0u32; 10]
@@ -227,7 +227,7 @@ test "the field layer accepts exactly 48 samples but rejects a 49th" {
 }
 
 test "mixed layers bound both parts and reject an incomplete field" {
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let d = [0u32; 384]
     let page = [0u32; 320]
     let light = [0u32; 10]
@@ -244,7 +244,7 @@ test "mixed layers bound both parts and reject an incomplete field" {
 
 test "a mid-frame exit survives Home and distinguishes timeouts from user traps" {
     let log = empty_log()
-    let state = [0u32; 16]
+    let state = [0u32; 17]
     let tx = [0u32; 16]
     let shot = [0u32; 2]
     let page = [0u32; 320]

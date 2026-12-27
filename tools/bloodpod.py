@@ -132,7 +132,8 @@ def registered_apps():
 
 
 def valid_install(tag, grants, label):
-    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and grants & 1 and not grants & ~0x47
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and grants & 1 and not grants & ~0x1c7
+            and (not grants & 0x80 or grants & 2)
             and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
 
 

@@ -1,0 +1,12 @@
+test "ten simultaneous markers fit the display list and leave the peak after lift" {
+    let page = [0u32; 320]
+    for i in 0u32..CONTACTS {
+        page[7+i] = 0x80000000 | ((32*i) << 16) | (47*i)
+    }
+    assert(touch_main(mut page[..]) == 1)
+    assert(page[PEAK] == CONTACTS && page[64] <= 255)
+    for i in 0u32..CONTACTS { page[7+i] = 0 }
+    assert(touch_main(mut page[..]) == 1 && page[PEAK] == CONTACTS)
+    page[0] = 1
+    assert(touch_main(mut page[..]) == 1 && page[PEAK] == 0)
+}

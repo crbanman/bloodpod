@@ -123,6 +123,8 @@ dump binary memory contact.xrgb $fb $end
 # Keep data-ready high and inject subsequent reports at the driver boundary.
 set {unsigned int}0x3cf00144 = 32
 define lift
+    # No slot has pressure in this sample.
+    set ((unsigned int*)$s)[40] = 0
     set {unsigned int}($s + 4) = 0
     set {unsigned int}$timer = *(unsigned int*)$timer + 60000
 end

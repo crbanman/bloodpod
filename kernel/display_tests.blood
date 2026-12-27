@@ -210,3 +210,37 @@ test "mixed layers draw foreground strokes over the field and clear them on the 
     let _ = paint(mut pixels.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
     assert(pixels[250*320+160] == pixels[251*320+160] && pixels[250*320+32] == BACKGROUND)
 }
+
+test "fullscreen owns the edges until the power menu or Home takes over" {
+    let pixels = Vec.filled(320*480, 0u32)
+    let page = [0u32; 272]
+    let log = empty_log()
+    let app = APP_COUNT+1
+    let screen = app << 4
+    log[DECK_LOG+install_record(app)+1] = USE_DISPLAY | USE_FULLSCREEN
+    log[DECK_LOG+MAPPED] = app
+    let list = DECK_LOG+PUBLISHED
+    let dot = (1u32 << 21) | (4 << 18)
+    log[list] = 2
+    log[list+1] = dot
+    log[list+2] = dot | (479 << 9) | 319
+    for view in [screen, screen | PROMPT, screen, 0u32] {
+        let _ = paint(mut pixels.items.slice_mut(0, 320*480), 1, view, 0, mut page[..], [], log[..], 0)
+        if view == screen {
+            assert(pixels[0] == ACCENT && pixels[320*480-1] == ACCENT)
+            assert(pixels[27*320+222] == BACKGROUND && pixels[13*320+242] == BACKGROUND)
+        } else {
+            assert(pixels[0] == BACKGROUND && pixels[320*480-1] == BACKGROUND)
+            assert(pixels[27*320+222] == ACCENT)
+        }
+    }
+    assert(allowed_fullscreen(dot | (479 << 9) | 319))
+    assert(!allowed_fullscreen(dot | (479 << 9) | 320))
+    assert(!allowed_fullscreen(dot | (480 << 9)))
+    assert(!allowed_fullscreen(dot | (7 << 18)))
+    assert(!allowed_fullscreen(3 << 21))
+    assert(!allowed_fullscreen(310 | (465 << 9)))
+    assert(!allowed_fullscreen(0x0f400041))
+    assert(!allowed_fullscreen(0xf0800000 | (225 << 9)))
+    assert(!allowed_cell(dot, screen))
+}

@@ -1,3 +1,4 @@
+#include "touch.h"
 .syntax unified
 .arm
 .equ HISTORY_WORDS, 16 + 256  @ Per-buffer shell state and last Console list
@@ -215,7 +216,7 @@ poll_power:
     ldr r11, =REMOTE_WORDS
     push {r8, r10, r11}        @ Timer F and USB input slice
     ldr r10, =touch_state
-    mov r11, #10
+    mov r11, #TOUCH_WORDS
     push {r10, r11}
     bl event_turn
     add sp, sp, #40
@@ -240,7 +241,7 @@ poll_power:
     mov r11, #2048
     push {r10, r11}
     ldr r10, =touch_state
-    mov r11, #10
+    mov r11, #TOUCH_WORDS
     push {r10, r11}
     ldr r10, =user_data
     mov r11, #1024
@@ -412,6 +413,7 @@ uptime_seconds:
     .space 4                   @ Fractional microseconds
     .space 16                  @ Marker and touch deadlines, two words each
     .space 4                   @ Published RAM app mask
+    .space 4                   @ Foreground input grants
 .equ STATE_WORDS, (. - event_state) / 4
 .global event_queue, EVENT_WORDS
 event_queue:

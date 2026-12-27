@@ -44,7 +44,7 @@ test "a plug or an unreadable jack blocks speaker output and playback pins a sin
 test "only a fresh local Play Sound tap starts a loaded clip, once per release" {
     let s = [0u32; 15]
     let q = [0u32; 10]
-    let touch = [0u32; 10]
+    let touch = [0u32; 44]
     let remote = [0u32; 5]
     let light = [0u32; 10]
     let audio = [0u32; 18]

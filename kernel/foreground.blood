@@ -67,6 +67,7 @@ pub fn app_turn(
     let screen = state[5] & SCREEN
     let app = screen_slot(screen, d[STATS])
     let spec = foreground_spec(app, d)
+    state[APP_GRANTS] = spec.grants
     let grid = screen != DECK
     // A disappearing contact can also be a cancelled or expired USB
     // gesture. Forward only routed lifts, once, even across preemption.
@@ -157,6 +158,16 @@ priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log
             } else {
                 let active = state[5] & APP_KEY == GRID_CONTACT
                 page[1] = if active { touch[8] } else { 0 }
+                if spec.grants & USE_MULTITOUCH != 0 {
+                    for i in 0u32..FINGERS {
+                        let point = touch[POINTS+i]
+                        // A synthetic USB gesture has no hardware slot.
+                        if i == 0 && touch[PRIMARY] == 0 { point = page[1] }
+                        if spec.grants & USE_FULLSCREEN == 0 &&
+                            !inside(point & 0x01ff01ff, 12, 66, 296, GRID_HEIGHT, 0) { point = 0 }
+                        page[7+i] = if active { point } else { 0 }
+                    }
+                }
                 page[3] = d[PANEL_TAP]
             }
         }
@@ -193,6 +204,26 @@ priv fn allowed_cell(word: u32, screen: u32) -> bool {
         y >= 82 && y <= bottom && (y-82)%20 == 0
 }
 
+// Fullscreen lists use absolute glyph positions and palette rectangles.
+// Width and height are 1..16. Kinds 2 and 4 stretch one axis by 16.
+priv fn box_width(word: u32) -> u32 {
+    ((word >> 24 & 15)+1) * (if word >> 21 & 7 == 2 { 16u32 } else { 1u32 })
+}
+
+priv fn box_height(word: u32) -> u32 {
+    ((word >> 28)+1) * (if word >> 21 & 7 == 4 { 16u32 } else { 1u32 })
+}
+
+priv fn allowed_fullscreen(word: u32) -> bool {
+    let x = word & 511
+    let y = word >> 9 & 511
+    let kind = word >> 21 & 7
+    if word >> 18 & 7 == 7 { return false }
+    if kind == 0 { return x+10 <= 320 && y+16 <= 480 }
+    if kind == 3 { return word >> 18 & 7 == 0 && x >= 4 && y >= 4 && x+14 <= 320 && y+18 <= 480 }
+    (kind == 1 || kind == 2 || kind == 4) && x+box_width(word) <= 320 && y+box_height(word) <= 480
+}
+
 // Commit a whole list while user mode is stopped. Scanout and repaint
 // use only the checked kernel copy, even if the next event is preempted.
 @overflow(wrap)
@@ -221,11 +252,12 @@ pub fn app_result(
             d[PUBLISHED+i] = word
             continue
         }
-        if samples != 0 {
+        if samples != 0 && spec.grants & USE_FULLSCREEN == 0 {
             let y = word >> 9 & 511
             if y > 102 && y < 402 { return stop_app(mut d, mut state, 10) }
         }
         let valid = if spec.screen == DECK { allowed_draw(word, spec.view == PANEL_VIEW && spec.grants & USE_INPUT != 0) }
+            else if spec.grants & USE_FULLSCREEN != 0 { allowed_fullscreen(word) }
             else { allowed_cell(word, spec.screen) || (spec.grants & USE_BACKLIGHT != 0 && allowed_footer(word)) }
         if !valid { return stop_app(mut d, mut state, 10) }
         d[PUBLISHED+i] = word
