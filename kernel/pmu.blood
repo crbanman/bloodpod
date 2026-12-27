@@ -24,7 +24,7 @@ priv fn pmu_step(phase: u32, request: u32) -> u32 needs { Board } {
 // brightness change must never postpone the next battery sample.
 @export("power_poll")
 @overflow(wrap)
-pub fn power_poll(mut bat: [u32], mut light: [u32], now: u32, panel: u32) {
+pub fn power_poll(mut bat: [u32], mut light: [u32], now: u32, panel: u32, mut apps: [u32]) {
     if (bat[0] != 0 || bat[5] != 0) && now - light[5] < 1000 { return }
     provide { Board } {
         if bat[0] == 0 || bat[5] != 0 || now - bat[6] >= 2_000_000 {
@@ -34,7 +34,10 @@ pub fn power_poll(mut bat: [u32], mut light: [u32], now: u32, panel: u32) {
             battery_reply(mut bat, reply)
         } else {
             let request = light_request(light, now)
-            if request == LIGHT_WAIT || (request == LIGHT_ON && panel != 0) { return }
+            if request == LIGHT_WAIT || (request == LIGHT_ON && panel != 0) {
+                if motion_poll(mut apps, now) { light[5] = Board.read(TIMER_F) }
+                return
+            }
             let reply = pmu_step(LIGHT_PHASE, request)
             light[5] = Board.read(TIMER_F)
             light_reply(mut light, request, reply, light[5])

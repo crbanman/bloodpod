@@ -1,0 +1,6 @@
+Package {
+    name: "tilt"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["tilt_main"] }
+}

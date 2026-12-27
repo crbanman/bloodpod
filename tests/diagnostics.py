@@ -470,8 +470,10 @@ install = struct.pack("<4s5I4sII12s11I", b"BPA2", 1, 0x08012000, 92, 0x08012020,
                       b"INK1", 0x43, 0xe12fff1e, b"INK         ", *range(11))
 reader["check_app"](install, True)
 reader["check_app"](install[:28] + struct.pack("<I", 0x183) + install[32:], True)
+reader["check_app"](install[:28] + struct.pack("<I", 0x301) + install[32:], True)
 for bad in (image, install[:24] + b"SYS1" + install[28:], install[:28] + bytes([33]) + install[29:],
             install[:28] + struct.pack("<I", 0x81) + install[32:],
+            install[:28] + struct.pack("<I", 0x401) + install[32:],
             install[:36] + bytes(12) + install[48:], install[:-4] + struct.pack("<I", 2048)):
     try:
         reader["check_app"](bad, True)
@@ -502,3 +504,12 @@ attempt = Mock(side_effect=[empty + ink, TimeoutError(), empty + struct.pack("<I
 with patch.dict(report.__globals__, status=Mock(), control=attempt), contextlib.redirect_stdout(io.StringIO()):
     reader["remove_app"](None, "INK1")
     assert attempt.call_args_list[1].args == (None, 0x7c, 0x4e49, 0x314b, 0)
+
+# A motion query must not initiate a sensor transaction or unsigned-wrap Z.
+motion = reader["motion"]
+snapshot = struct.pack("<7I", 1, 5, 0x073b, 123, 0x80c802ff, 9, 0)
+with patch.dict(motion.__globals__, status=Mock(), control=Mock(return_value=snapshot)) as scope:
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        motion(None)
+    scope["control"].assert_called_once_with(None, 0x7d, 0x4250, 0, 28)
+    assert "X -18  Y -36  Z +1008 mg" in out.getvalue()

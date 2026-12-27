@@ -5,8 +5,8 @@
 The [local patch](../../toolchain/armv6.patch) adds a freestanding ARM1176 target to
 Blood 0.0.22. Blood emits 32-bit little-endian ARM IR. Clang must accept the target
 without overriding it. The build asks Blood for library exports so the board owns
-the entry point. The target sysroot contains only unsigned integer cast
-intrinsics from the pinned source. No host runtime or unwinding support is linked.
+the entry point. The target sysroot contains unsigned integer casts and conversions
+between `u32` and `i32` from the pinned source. No host runtime or unwinding support is linked.
 
 Keep the C boundary to integer scalars and slices. The patch refuses by-value C
 aggregates. Blood 0.0.22 shares its last OS selection bit between freestanding code
@@ -241,6 +241,16 @@ slot zero. Grid apps without this grant keep words 7–16 for their own state.
 On the test N72, motion tracked smoothly with up to five fingers. With
 six, the controller sometimes went several seconds between reports.
 
+Grid apps with [Motion](../../apps/services/motion.blood) receive the latest
+complete accelerometer reading at entry. Word 17 packs signed X, Y and Z
+bytes from low to high with bit 31 set. Zero means waiting and 1 means
+unavailable. Word 18 holds Timer F microseconds at completion or zero
+without a reading. New readings request a turn even without `Frames`.
+Apps without the grant retain both words for private state. The service
+and USB tool convert sensor bytes to portrait coordinates in thousandths
+of a g. Positive X points right, positive Y toward Home and Z reads
+about −1000 with the screen facing up.
+
 Grid apps with `Frames` also receive Timer F in microseconds, the observed
 flip count and the last paint duration in microseconds in words 4–6.
 Each submission lets the app prepare the next frame while the controller
@@ -326,7 +336,7 @@ Only trusted hosts may supply code.
 [Standalone installs](../../kernel/install.blood) use `BPA2` with the same
 ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
 Word 7 requests Display (1) and optionally Input (2), Timer (4),
-Frames (64), MultiTouch (128, requires Input) and Fullscreen (256).
+Frames (64), MultiTouch (128, requires Input), Fullscreen (256) and Motion (512).
 The size includes a 56-byte trailer with a space-padded 12-byte label
 (ten visible characters) and eleven 32-bit icon rows (bit 10 on the left).
 The kernel validates the metadata and selects a matching or free slot
@@ -392,6 +402,19 @@ After confirmation or an acknowledged host restart, startup follows
 and writes 0x00100000 to [WDTCON](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L983-L991)
 at 0x3c800000. If execution continues, the CPU parks with status 4.
 This requires a running kernel and leaves the boot selection unchanged.
+
+## Accelerometer
+
+[Motion](../../kernel/motion.blood) shares I²C0 with the PMU and audio.
+Only a visible foreground app with the grant requests samples. An install
+trial leaves the sensor alone. Check the [N72 board address](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/arch/arm/boot/dts/samsung/s5l8720-n72.dts#L764-L782)
+0x1d for [LIS331DL](https://www.mouser.com/datasheet/2/389/stmicroelectronics_cd00172345-1206059.pdf)
+ID 0x3b before saving and changing CTRL_REG1. Verify 100 Hz, ±2 g
+and all three axes, then wait 40 ms. Read X, Y and Z in separate bus
+turns behind battery and backlight work. Axes can span sensor updates.
+Retry transient errors from X for up to 60 ms after the last reading.
+Discard incomplete readings. Restore and verify the saved control byte
+on sleep, the power menu or app exit. Restart allows one bounded restore.
 
 ## Battery and backlight
 
@@ -709,6 +732,11 @@ slot records. Each contains slot number, tag, grants and the padded
 label. Empty records contain just the slot number. Vendor OUT 0x7c
 takes the low and high halves of the tag in wValue and wIndex and
 removes it only from idle Home.
+
+Vendor IN 0x7d with wValue 0x4250 and index 0 reads seven words without
+starting the sensor. They give demand, phase, chip ID and saved control
+byte in the low half, timestamp, packed axes, sample count and fault.
+The fault high half identifies the failed phase.
 
 The [Deck link](../../kernel/deck.blood) uses vendor IN requests with
 16-byte replies. Four little-endian words carry `BPK3`, an event sequence,

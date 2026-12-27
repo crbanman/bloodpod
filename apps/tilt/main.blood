@@ -1,0 +1,84 @@
+// A tilt controller. Keep the moving bead inside the scale at steep angles.
+priv fn offset(mg: i32) -> i32 {
+    if mg < -600 { return -120 }
+    if mg > 600 { return 120 }
+    mg/5
+}
+
+priv fn reading(mut page: [u32], x: u32, mg: i32) needs { Display } {
+    let neg = mg < 0
+    let n = if neg { (-mg).to_u32() } else { mg.to_u32() }
+    Display.draw(mut page, x, 404, MUTED, if neg { 45u32 } else { 43u32 })
+    for i in 0u32..4 {
+        Display.draw(mut page, x+48-12*i, 404, TEXT, 48+n%10)
+        n /= 10
+    }
+}
+
+priv fn bead(mut page: [u32], x: u32, y: u32, color: u32) needs { Fullscreen } {
+    let half = [6u32, 10, 12, 14, 14, 14, 12, 10, 6]
+    for i in 0u32..9 {
+        Fullscreen.fill(mut page, x-half[i], y+3*i-13, half[i]*2, 3, color)
+    }
+    Fullscreen.fill(mut page, x-7, y-7, 6, 4, TEXT)
+}
+
+priv fn update(mut page: [u32]) needs { Display, Input, Motion, Fullscreen } {
+    page[64] = 0
+    line(mut page, 0, b"TILT                    ", REVERSE)
+    if !Motion.ready(page) {
+        if Motion.failed(page) { line(mut page, 10, b"   SENSOR UNAVAILABLE   ", RED) }
+        else { line(mut page, 10, b"       STARTING         ", MUTED) }
+        return
+    }
+    let x = Motion.x(page)
+    let y = Motion.y(page)
+    let z = Motion.z(page)
+    // Filter only the dot. Games can pick their own response curve and
+    // neutral grip without changing the raw readings for other apps.
+    if page[19] != Motion.micros(page) {
+        if page[19] == 0 {
+            page[20] = x.to_u32()
+            page[21] = y.to_u32()
+        } else {
+            page[20] = ((2*page[20].to_i32()+x)/3).to_u32()
+            page[21] = ((2*page[21].to_i32()+y)/3).to_u32()
+        }
+        page[19] = Motion.micros(page)
+    }
+    if Input.action(page) != 0 {
+        page[22] = page[20]
+        page[23] = page[21]
+    }
+    let dx = offset(page[20].to_i32()-page[22].to_i32())
+    let dy = offset(page[21].to_i32()-page[23].to_i32())
+    let level = dx*dx+dy*dy <= 36
+    if level { line(mut page, 0, b"                CENTERED", GREEN) }
+    else { line(mut page, 0, b"         CENTER THE DROP", MUTED) }
+    // One tick per 0.10 g. The outer corners mark the travel limits.
+    for i in 0u32..13 {
+        let length = if i%3 == 0 { 12u32 } else { 5u32 }
+        Fullscreen.fill(mut page, 39+i*20, 209-length, 2, length*2, 6)
+        Fullscreen.fill(mut page, 159-length, 89+i*20, length*2, 2, 6)
+    }
+    for i in 0u32..2 {
+        for j in 0u32..2 {
+            Fullscreen.fill(mut page, 16+i*272, 66+j*286, 16, 2, MUTED)
+            Fullscreen.fill(mut page, 16+i*286, 66+j*272, 2, 16, MUTED)
+            Fullscreen.fill(mut page, 139+i*32, 189+j*40, 10, 2, TEXT)
+            Fullscreen.fill(mut page, 139+i*40, 189+j*32, 2, 10, TEXT)
+        }
+    }
+    bead(mut page, (160+dx).to_u32(), (210+dy).to_u32(), if level { GREEN } else { RED })
+    line(mut page, 18, b"   X        Y        Z  ", MUTED)
+    reading(mut page, 28, x)
+    reading(mut page, 130, y)
+    reading(mut page, 232, z)
+    line(mut page, 21, b"mg   TAP zero  HOME exit", MUTED)
+}
+
+@export("tilt_main")
+pub fn tilt_main(mut page: [u32]) -> u32 {
+    provide { Display.Page, Input.Page, Motion.Page, Fullscreen.Page } { update(mut page) }
+    1
+}

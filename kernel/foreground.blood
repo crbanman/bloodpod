@@ -23,6 +23,7 @@ priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
         d[LAST_STOP+3] = reason
     }
     let legacy = if reason == SLICE_LIMIT { EXPIRED } else { reason }
+    d[MOTION] = 0
     clear_panel(mut d, 0)
     if state[5] & GRID != 0 {
         state[5] &= 15
@@ -68,6 +69,11 @@ pub fn app_turn(
     let app = screen_slot(screen, d[STATS])
     let spec = foreground_spec(app, d)
     state[APP_GRANTS] = spec.grants
+    // A trial renders once without powering hardware. Only a visible
+    // foreground app can keep the accelerometer awake.
+    d[MOTION] = if spec.grants & USE_MOTION != 0 && d[APP_RESULT] != TRIAL &&
+        probe != RUNNING && state[5] & PROMPT == 0 && !light_sleeping(log[LIGHT+2]) &&
+        log[DISPLAY+PANEL_PHASE] == 0 { 1 } else { 0 }
     let grid = screen != DECK
     // A disappearing contact can also be a cancelled or expired USB
     // gesture. Forward only routed lifts, once, even across preemption.
@@ -139,6 +145,10 @@ pub fn app_turn(
 
 // Only the kernel supplies input pointers and selects the snapshot fields.
 priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log: [u32], d: [u32], now: u32) {
+    if spec.grants & USE_MOTION != 0 {
+        page[17] = if d[MOTION] == 0 { 0 } else if d[MOTION_ERROR] != 0 { 1 } else { d[MOTION_XYZ] }
+        page[18] = if page[17] & SAMPLE_VALID != 0 { d[MOTION_STAMP] } else { 0 }
+    }
     if spec.grants & USE_FRAMES != 0 {
         page[4] = now
         page[5] = log[DISPLAY+5]

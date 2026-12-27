@@ -147,7 +147,7 @@ Rename the package and its `<name>_main` export. Set a unique four-character
 uppercase alphanumeric tag, a label of up to ten characters and matching
 `needs` in `app.json`. Supply an 11 × 11 `icon.txt` using `#` and `.`.
 Use `Display` with optional `Input`, `Timer`, `Frames`, `MultiTouch` (requires
-`Input`) and `Fullscreen`. Leave the boot
+`Input`), `Fullscreen` and `Motion`. Leave the boot
 registry unchanged. The entire package must fit in 8 KiB.
 `make app APP=ink` builds locally. To install a prebuilt package, run
 `python3 tools/bloodpod.py install-app build/ink.app`.
@@ -157,6 +157,15 @@ Open Touch, hold one pad and tap the other. The crosshairs should move
 independently and the peak should reach at least two. Either volume key
 resets the peak. Physical Home exits. Remove it with
 `python3 tools/bloodpod.py remove-app TCH1`.
+
+Run `make install-app APP=tilt` and open [Tilt](../../apps/tilt/).
+Lower each edge in turn. The dot should move toward that edge and
+reach the end of the scale at 0.6 g from neutral in either direction.
+Tap to make the current grip neutral. This only affects the dot until
+you exit Tilt. The numbers always show the unadjusted readings.
+`python3 tools/bloodpod.py motion` reads the latest sample in thousandths
+of a g. Press Home and check that the sensor returns to idle and the
+count stops. Remove Tilt with `python3 tools/bloodpod.py remove-app TLT1`.
 
 ### Reload a bundled app
 
@@ -200,7 +209,7 @@ To bundle a grid app at boot, use [Flux](../../apps/flux/) as an example.
 Add the package to [the workspace](../../apps/workspace.blood) and an
 entry to `apps` with route `grid`, a unique four-character tag, its
 exported entry point and its services. The grid supports `Display`,
-`Input`, `Timer`, `Frames`, `MultiTouch` and `Fullscreen`. List its package
+`Input`, `Timer`, `Frames`, `MultiTouch`, `Fullscreen` and `Motion`. List its package
 name as a `target` in `home`.
 The six places fill left to right. Replace a tile to make room.
 Labels take up to ten uppercase letters, digits or spaces. Icons are
@@ -518,8 +527,8 @@ are compiler identifiers, distinct from source line numbers. `make deploy`
 saves the kernel ELF under `build/symbols/` before sending the FIT. Keep that
 directory to investigate older builds. The current ELF also works if its ID matches.
 
-- Inspect the target triple and layout in `build/ir/`. Only unsigned integer
-  casts from std are available to the kernel. A missing runtime symbol needs
+- Inspect the target triple and layout in `build/ir/`. The target supports unsigned
+  integer casts and conversions between `u32` and `i32`. A missing runtime symbol needs
   a real board implementation or a change in the calling code.
 - Check `readelf -A -l build/bloodpod.elf` for architecture and load ranges.
 - On a checksum mismatch inspect `build/frame.xrgb`, `build/marker.xrgb`,

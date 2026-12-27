@@ -132,7 +132,7 @@ def registered_apps():
 
 
 def valid_install(tag, grants, label):
-    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and grants & 1 and not grants & ~0x1c7
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and grants & 1 and not grants & ~0x3c7
             and (not grants & 0x80 or grants & 2)
             and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
 
@@ -515,6 +515,21 @@ class DisplaySample(NamedTuple):
     mode: int
     bank: int
     time_us: int
+
+
+def motion(fd):
+    status(fd)
+    enabled, phase, chip, stamp, xyz, samples, fault = struct.unpack(
+        "<7I", control(fd, 0x7d, 0x4250, 0, 28))
+    phases = ("idle", "save", "configure", "verify", "settling", "read X", "read Y", "read Z",
+              "restore", "check restore", "retry")
+    if phase >= len(phases) or enabled > 1:
+        sys.exit("Invalid motion report")
+    print(f"Motion {phases[phase]}  requested={enabled}  id={chip & 255:02X}  "
+          f"saved={chip >> 8 & 255:02X}  samples={samples}  fault={fault:08X}")
+    if enabled and xyz & 0x80000000:
+        x, y, z = struct.unpack("<bbb", xyz.to_bytes(4, "little")[:3])
+        print(f"X {18*x:+d}  Y {-18*y:+d}  Z {-18*z:+d} mg  at {stamp} us")
 
 
 def display_sample(fd):
@@ -1062,6 +1077,7 @@ def arguments(argv=None):
     measure = commands.add_parser("idle", help="sample interrupt rate and time in the wait loop")
     measure.add_argument("--seconds", type=bounded(1, 60), default=5)
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
+    commands.add_parser("motion", help="read the foreground accelerometer sample and sensor state")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
     ram = commands.add_parser("ram", help="manage named files on the volatile RAM disk")
@@ -1198,6 +1214,8 @@ def main():
             idle(handle, options.seconds)
         elif command == "brightness":
             brightness(handle)
+        elif command == "motion":
+            motion(handle)
         elif command == "battery":
             battery(handle)
         elif command == "timer":

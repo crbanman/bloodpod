@@ -1,0 +1,131 @@
+// Seven words at the end of the foreground service state: demand, phase,
+// ID/config and pending X/Y, sample time, complete XYZ, count, fault.
+priv const MOTION: u32 = LAST_STOP+4
+priv const MOTION_PHASE: u32 = MOTION+1
+priv const MOTION_CONFIG: u32 = MOTION+2
+priv const MOTION_STAMP: u32 = MOTION+3
+priv const MOTION_XYZ: u32 = MOTION+4
+priv const MOTION_COUNT: u32 = MOTION+5
+priv const MOTION_ERROR: u32 = MOTION+6
+priv const LIS331: u32 = 0x1d
+priv const LIS_ID: u32 = 0x3b
+priv const LIS_RUN: u32 = 0x47 // 100 Hz, normal power, ±2 g, XYZ
+priv const SAMPLE_VALID: u32 = 0x80000000
+
+priv const IDENTIFY: u32 = 0
+priv const SAVE_CTRL: u32 = 1
+priv const ENABLE_XYZ: u32 = 2
+priv const VERIFY_XYZ: u32 = 3
+priv const SETTLE_XYZ: u32 = 4
+priv const READ_X: u32 = 5
+priv const READ_Y: u32 = 6
+priv const READ_Z: u32 = 7
+priv const RESTORE_CTRL: u32 = 8
+priv const VERIFY_CTRL: u32 = 9
+priv const MOTION_FAULT: u32 = 10
+
+// Share the bounded single-register exchanges used by the PMU.
+priv fn motion_transfer(phase: u32, saved: u32) -> u32 needs { Board } {
+    if phase == IDENTIFY { return i2c_byte(LIS331, 0x0f, PMU_ERROR) }
+    if phase == ENABLE_XYZ { return i2c_byte(LIS331, 0x20, LIS_RUN) }
+    if phase == RESTORE_CTRL { return i2c_byte(LIS331, 0x20, saved) }
+    let reg = match phase {
+        SETTLE_XYZ | READ_X => 0x29u32
+        READ_Y => 0x2b
+        READ_Z => 0x2d
+        _ => 0x20
+    }
+    i2c_byte(LIS331, reg, PMU_ERROR)
+}
+
+// Preserve the original control byte even after an ambiguous write failure.
+// Back off on a failed restore instead of monopolizing the PMU bus.
+@overflow(wrap)
+priv fn motion_due(mut m: [u32], now: u32) -> bool {
+    let age = now-m[MOTION_STAMP]
+    if m[MOTION] == 0 {
+        m[MOTION_XYZ] = 0
+        if m[MOTION_PHASE] <= ENABLE_XYZ || m[MOTION_PHASE] == MOTION_FAULT {
+            m[MOTION_PHASE] = IDENTIFY
+            m[MOTION_ERROR] = 0
+            return false
+        }
+        if m[MOTION_PHASE] < RESTORE_CTRL { m[MOTION_PHASE] = RESTORE_CTRL }
+    }
+    if m[MOTION_PHASE] == MOTION_FAULT {
+        if age < 1_000_000 { return false }
+        m[MOTION_PHASE] = IDENTIFY
+    }
+    if m[MOTION_PHASE] == RESTORE_CTRL && m[MOTION_ERROR] >> 16 >= RESTORE_CTRL && age < 1_000_000 { return false }
+    if m[MOTION_PHASE] == SETTLE_XYZ { return age >= 40_000 }
+    if m[MOTION_PHASE] == READ_X { return age >= 14_000 }
+    true
+}
+
+@overflow(wrap)
+priv fn motion_reply(mut m: [u32], reply: u32, now: u32) {
+    let phase = m[MOTION_PHASE]
+    // A missed ACK is usually transient on this board. Start again at X
+    // on the next bus turn. Never extend the deadline on a partial read.
+    if phase >= SETTLE_XYZ && phase <= READ_Z && reply >= (PMU_ERROR | 3) &&
+        reply <= (PMU_ERROR | 6) && now-m[MOTION_STAMP] < 60_000 {
+        m[MOTION_PHASE] = READ_X
+        return
+    }
+    // Keep the previous timestamp and sample together until Z arrives.
+    if reply < PMU_ERROR && (phase == SETTLE_XYZ || phase == READ_X) {
+        m[MOTION_CONFIG] = (m[MOTION_CONFIG] & 0xffff) | (reply << 16)
+        m[MOTION_PHASE] = READ_Y
+        return
+    }
+    if reply < PMU_ERROR && phase == READ_Y {
+        m[MOTION_CONFIG] |= reply << 24
+        m[MOTION_PHASE] = READ_Z
+        return
+    }
+    m[MOTION_STAMP] = now
+    if reply < PMU_ERROR {
+        if phase == READ_Z {
+            m[MOTION_XYZ] = SAMPLE_VALID | (m[MOTION_CONFIG] >> 16) | (reply << 16)
+            m[MOTION_COUNT] += 1
+            m[MOTION_ERROR] = 0
+            m[MOTION_PHASE] = READ_X
+            return
+        }
+        if phase == IDENTIFY { m[MOTION_CONFIG] = reply }
+        if phase == SAVE_CTRL { m[MOTION_CONFIG] |= reply << 8 }
+        if phase == VERIFY_CTRL && reply == (m[MOTION_CONFIG] >> 8 & 255) {
+            m[MOTION_PHASE] = if m[MOTION_ERROR] == 0 { IDENTIFY } else { MOTION_FAULT }
+            return
+        }
+        if (phase == IDENTIFY && reply == LIS_ID) || phase == SAVE_CTRL || phase == ENABLE_XYZ ||
+            (phase == VERIFY_XYZ && reply == LIS_RUN) || phase == RESTORE_CTRL {
+            m[MOTION_PHASE] += 1
+            return
+        }
+    }
+    m[MOTION_XYZ] = 0
+    m[MOTION_ERROR] = (phase << 16) | 0x1000 | reply
+    m[MOTION_PHASE] = if phase < ENABLE_XYZ { MOTION_FAULT } else { RESTORE_CTRL }
+}
+
+priv fn motion_poll(mut d: [u32], now: u32) -> bool needs { Board } {
+    if !motion_due(mut d, now) { return false }
+    let phase = d[MOTION_PHASE]
+    let reply = motion_transfer(phase, d[MOTION_CONFIG] >> 8 & 255)
+    motion_reply(mut d, reply, Board.read(TIMER_F))
+    if d[MOTION] != 0 && ((phase == READ_Z && reply < PMU_ERROR) || d[MOTION_ERROR] != 0) { d[PANEL_NEW] = 1 }
+    true
+}
+
+// A host restart can bypass the normal return through Home. Allow one
+// bounded restore attempt without making reboot depend on a working bus.
+@export("motion_stop")
+pub fn motion_stop(d: [u32]) {
+    if d[MOTION_PHASE] > ENABLE_XYZ && d[MOTION_PHASE] <= VERIFY_CTRL {
+        provide { Board } {
+            Board.delay(1000)
+            let _ = motion_transfer(RESTORE_CTRL, d[MOTION_CONFIG] >> 8 & 255)
+        }
+    }
+}

@@ -101,6 +101,11 @@ pub fn usb_setup(
         return 32
     }
     let pinned = log[AUDIO] != 0 || log[AUDIO + 1] == DMA_STUCK
+    if request == 0x42507dc0 && params == 0x1c0000 {
+        for i in 0u32..7 { tx[i] = log[DECK_LOG+MOTION+i] }
+        tx[2] &= 0xffff // Keep partial X and Y private until Z arrives.
+        return 28
+    }
     if request == 0x425079c0 && params == 0x180000 {
         tx[0] = 0x314c5042 // BPL1
         tx[1] = APP_BYTES

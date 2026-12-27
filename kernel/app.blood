@@ -15,6 +15,7 @@ priv const USE_BACKLIGHT: u32 = 32
 priv const USE_FRAMES: u32 = 64
 priv const USE_MULTITOUCH: u32 = 128
 priv const USE_FULLSCREEN: u32 = 256
+priv const USE_MOTION: u32 = 512
 priv const APP_GRANTS: u32 = 16 // event_state word for the current input route
 
 @derive(Copy)

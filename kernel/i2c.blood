@@ -1,4 +1,4 @@
-// N72 U-Boot leaves I2C0 configured for the PMU, codec and amplifier.
+// N72 U-Boot leaves I2C0 configured for the PMU, audio and accelerometer.
 // A gated controller can hang a load. Check both gates before touching it.
 priv const I2C0: u32 = 0x3c600000
 priv const PMU_ERROR: u32 = 0x100

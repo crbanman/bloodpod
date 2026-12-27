@@ -1,0 +1,80 @@
+test "accelerometer checks the identity, waits for startup and restores the saved byte on release" {
+    let m = [0u32; 384]
+    assert(!motion_due(mut m[..], 0))
+    m[MOTION] = 1
+    motion_reply(mut m[..], 0x32, 1000)
+    assert(m[MOTION_PHASE] == MOTION_FAULT && !motion_due(mut m[..], 1001))
+    assert(motion_due(mut m[..], 1_001_000) && m[MOTION_PHASE] == IDENTIFY)
+    motion_reply(mut m[..], LIS_ID, 1_001_000)
+    motion_reply(mut m[..], 7, 1_002_000)
+    assert(m[MOTION_CONFIG] == 0x73b && m[MOTION_PHASE] == ENABLE_XYZ)
+    motion_reply(mut m[..], 0, 1_003_000)
+    motion_reply(mut m[..], LIS_RUN, 0xfffffff0)
+    assert(!motion_due(mut m[..], 39983) && motion_due(mut m[..], 39984))
+    motion_reply(mut m[..], 1, 40_000)
+    motion_reply(mut m[..], 0, 41_000)
+    assert(m[MOTION_XYZ] == 0)
+    motion_reply(mut m[..], 200, 42_000)
+    assert(m[MOTION_XYZ] == 0x80c80001)
+    assert(m[MOTION_PHASE] == READ_X && m[MOTION_COUNT] == 1 && m[MOTION_ERROR] == 0)
+    assert(!motion_due(mut m[..], 55_999) && motion_due(mut m[..], 56_000))
+    m[MOTION] = 0
+    assert(motion_due(mut m[..], 56_001) && m[MOTION_PHASE] == RESTORE_CTRL && m[MOTION_XYZ] == 0)
+    motion_reply(mut m[..], 0, 57_000)
+    assert(m[MOTION_PHASE] == VERIFY_CTRL)
+    motion_reply(mut m[..], 7, 58_000)
+    assert(m[MOTION_PHASE] == IDENTIFY && !motion_due(mut m[..], 59_000))
+}
+
+test "a failed axis read drops the whole sample and a failed restore backs off" {
+    let m = [0u32; 384]
+    m[MOTION] = 1
+    m[MOTION_PHASE] = READ_X
+    m[MOTION_CONFIG] = 0x073b
+    m[MOTION_XYZ] = 0x80abcdef
+    m[MOTION_COUNT] = 7
+    m[MOTION_STAMP] = 0xffff0000 // past the retry window across wrap
+    motion_reply(mut m[..], PMU_ERROR | 6, 100)
+    assert(m[MOTION_PHASE] == RESTORE_CTRL && m[MOTION_XYZ] == 0 && m[MOTION_COUNT] == 7 && m[MOTION_ERROR] != 0)
+    assert(motion_due(mut m[..], 1200))
+    motion_reply(mut m[..], 0, 1200)
+    motion_reply(mut m[..], LIS_RUN, 2500)
+    assert(m[MOTION_PHASE] == RESTORE_CTRL && !motion_due(mut m[..], 4000))
+    assert(motion_due(mut m[..], 1_002_500))
+}
+
+test "motion words belong only to a granted foreground app" {
+    let d = [0u32; 384]
+    let page = [77u32; 320]
+    d[MOTION] = 1
+    d[MOTION_STAMP] = 123
+    d[MOTION_XYZ] = 0x80c80001
+    let spec = AppSpec { tag: 1, screen: 0x60, view: 0, grants: USE_DISPLAY }
+    snapshot(mut page[..], spec, [], [], [], d[..], 0)
+    assert(page[17] == 77 && page[18] == 77)
+    spec.grants |= USE_MOTION
+    snapshot(mut page[..], spec, [], [], [], d[..], 0)
+    assert(page[17] == 0x80c80001 && page[18] == 123)
+    d[MOTION] = 0
+    snapshot(mut page[..], spec, [], [], [], d[..], 0)
+    assert(page[17] == 0 && page[18] == 0)
+}
+
+test "a brief I2C miss restarts at X and keeps the last reading until the deadline" {
+    let m = [0u32; 384]
+    m[MOTION] = 1
+    m[MOTION_PHASE] = READ_X
+    m[MOTION_STAMP] = 0xfffffff0
+    m[MOTION_XYZ] = 0x80abcdef
+    m[MOTION_CONFIG] = 0x073b
+    motion_reply(mut m[..], 0x11, 17_000)
+    motion_reply(mut m[..], PMU_ERROR | 5, 19_000)
+    assert(m[MOTION_PHASE] == READ_X && m[MOTION_ERROR] == 0)
+    assert(m[MOTION_STAMP] == 0xfffffff0 && m[MOTION_XYZ] == 0x80abcdef)
+    motion_reply(mut m[..], 2, 21_000)
+    motion_reply(mut m[..], 3, 23_000)
+    motion_reply(mut m[..], 4, 25_000)
+    assert(m[MOTION_XYZ] == 0x80040302 && m[MOTION_STAMP] == 25_000)
+    motion_reply(mut m[..], PMU_ERROR | 3, 85_000)
+    assert(m[MOTION_PHASE] == RESTORE_CTRL && m[MOTION_XYZ] == 0 && m[MOTION_ERROR] != 0)
+}

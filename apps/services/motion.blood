@@ -1,0 +1,25 @@
+// Acceleration including gravity, in thousandths of a g. In portrait,
+// lowering the right edge gives +X and lowering Home gives +Y.
+// Face up gives negative Z.
+// The sample and timestamp are frozen together at entry to the app.
+pub service Motion {
+    fn ready(page: [u32]) -> bool;
+    fn failed(page: [u32]) -> bool;
+    fn micros(page: [u32]) -> u32;
+    fn x(page: [u32]) -> i32;
+    fn y(page: [u32]) -> i32;
+    fn z(page: [u32]) -> i32;
+}
+
+priv fn axis(byte: u32) -> i32 {
+    ((byte << 24).to_i32() >> 24) * 18
+}
+
+pub layer Motion.Page: Motion {
+    fn ready(page: [u32]) -> bool { page[17] & 0x80000000 != 0 }
+    fn failed(page: [u32]) -> bool { page[17] == 1 }
+    fn micros(page: [u32]) -> u32 { page[18] }
+    fn x(page: [u32]) -> i32 { axis(page[17]) }
+    fn y(page: [u32]) -> i32 { -axis(page[17] >> 8) }
+    fn z(page: [u32]) -> i32 { -axis(page[17] >> 16) }
+}

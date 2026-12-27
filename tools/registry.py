@@ -12,7 +12,7 @@ ROUTES = {
     "deck.panel": ("DECK", "PANEL_VIEW"),
     "deck.stats": ("DECK", "CPU_VIEW"),
 }
-SERVICES = ("Display", "Input", "Timer", "Telemetry", "SystemInfo", "Backlight", "Frames", "MultiTouch", "Fullscreen")
+SERVICES = ("Display", "Input", "Timer", "Telemetry", "SystemInfo", "Backlight", "Frames", "MultiTouch", "Fullscreen", "Motion")
 TABLE = Path("kernel/registry.blood")
 
 
@@ -39,7 +39,7 @@ def validate(apps):
         if ("Display" not in needs or needs.difference(SERVICES) or len(needs) != len(app["needs"])
                 or ("Telemetry" in needs) != route.startswith("deck.")
                 or (needs & {"SystemInfo", "Backlight"} and route != "home.system")
-                or (needs & {"Frames", "MultiTouch", "Fullscreen"} and route != "grid")
+                or (needs & {"Frames", "MultiTouch", "Fullscreen", "Motion"} and route != "grid")
                 or (needs & {"Backlight", "MultiTouch"} and "Input" not in needs)):
             sys.exit(f"Invalid service grants for {name}")
 

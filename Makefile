@@ -69,7 +69,7 @@ build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
 	mkdir -p build/arm/intrinsics/std
 	echo 'Workspace { members: ["std"] }' > build/arm/intrinsics/workspace.blood
 	echo 'Package { name: "std", trust: .Std, batches: [ Batch { name: "std", include: ["std/*.blood"] } ] }' > build/arm/intrinsics/std/package.blood
-	grep -E '^pub fn std\.u[0-9]+\.to_u[0-9]+\(.* = @intrinsic\("cast"\);$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
+	grep -E '^pub fn std\.(u[0-9]+\.to_u[0-9]+|u32\.to_i32|i32\.to_u32)\(.* = @intrinsic\("cast"\);$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
 	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
 
 APP ?= dashboard
@@ -163,7 +163,7 @@ define check_frames
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
 
-smoke: fit build/ink.app build/touch.app
+smoke: fit build/ink.app build/touch.app build/tilt.app
 	rm -f build/{contact,timeout,home,user-home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb && cmp marker.xrgb user-home.xrgb

@@ -190,11 +190,13 @@ poll_power:
     ldr r2, [r4]
     ldr r3, =display_state
     ldr r3, [r3, #48]           @ Panel phase interlocks backlight enable
-    push {r2, r3}
+    ldr r10, =deck_state
+    ldr r11, =DECK_WORDS
+    push {r2, r3, r10, r11}
     ldr r2, =backlight_state
     ldr r3, =LIGHT_WORDS
     bl power_poll
-    add sp, sp, #8
+    add sp, sp, #16
     @ A compare latched during paint or device polling belongs to this
     @ turn. Drain it before dispatch, while no app slice is active.
     ldr r0, =timer_stats
@@ -347,6 +349,9 @@ run_user:
 
 restart:
     bl silence_audio
+    ldr r0, =deck_state
+    ldr r1, =DECK_WORDS
+    bl motion_stop
     ldr r1, =0x3c800000  @ WDTCON, same reset request as N72 U-Boot
     mov r0, #0x100000
     str r0, [r1]

@@ -1,0 +1,37 @@
+test "Tilt handles startup, faults, signed extremes and the neutral point" {
+    let page = [0u32; 320]
+    for sample in [0u32, 1u32, 0x80000000u32, 0x80807f80u32, 0x807f807fu32] {
+        page[17] = sample
+        page[18] += 1
+        assert(tilt_main(mut page[..]) == 1 && page[64] > 0 && page[64] <= 255)
+    }
+    provide { Motion.Page } {
+        assert(Motion.x(page[..]) == 2286 && Motion.y(page[..]) == 2304 && Motion.z(page[..]) == -2286)
+    }
+}
+
+test "a tap centers the dot without changing the signed reading" {
+    let page = [0u32; 320]
+    page[17] = 0x80001af0
+    page[18] = 4000
+    assert(tilt_main(mut page[..]) == 1)
+    assert(page[20].to_i32() == -288 && page[21].to_i32() == -468 && page[22] == 0)
+    page[3] = 1
+    assert(tilt_main(mut page[..]) == 1)
+    assert(page[22] == page[20] && page[23] == page[21])
+    provide { Motion.Page } { assert(Motion.x(page[..]) == -288) }
+}
+
+test "lowering opposite edges moves the dot equal distances in screen coordinates" {
+    let page = [0u32; 320]
+    provide { Motion.Page } {
+        // The N72 reports negative sensor Y with the Home button down.
+        page[17] = 0x8000ec14
+        let right = offset(Motion.x(page[..]))
+        let down = offset(Motion.y(page[..]))
+        assert(right > 0 && down == right)
+        page[17] = 0x800014ec
+        assert(offset(Motion.x(page[..])) == -right && offset(Motion.y(page[..])) == -down)
+        assert(offset(600) == 120 && offset(-600) == -120)
+    }
+}
