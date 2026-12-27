@@ -6,11 +6,37 @@ priv const APP_CRC: u32 = APP_ID+1
 priv const APP_RESULT: u32 = APP_CRC+1
 priv const MAPPED: u32 = APP_RESULT+1
 priv const PREVIOUS_APP: u32 = MAPPED+1
-priv const DASHBOARD_APP: u32 = 1
-priv const CONSOLE_APP: u32 = 2
-priv const SYSTEM_APP: u32 = 3
-priv const SYSTEM_TAG: u32 = 0x31535953
-priv const CONSOLE_TAG: u32 = 0x314e4f43
+priv const USE_DISPLAY: u32 = 1
+priv const USE_INPUT: u32 = 2
+priv const USE_TIMER: u32 = 4
+priv const USE_TELEMETRY: u32 = 8
+priv const USE_SYSTEMINFO: u32 = 16
+priv const USE_BACKLIGHT: u32 = 32
+
+@derive(Copy)
+priv struct AppSpec {
+    priv tag: u32
+    priv screen: u32
+    priv view: u32
+    priv grants: u32
+}
+
+priv fn tagged_slot(tag: u32) -> u32 {
+    for slot in 1u32..(APP_COUNT+1) {
+        if app_spec(slot).tag == tag { return slot }
+    }
+    0
+}
+
+priv fn screen_slot(screen: u32, view: u32) -> u32 {
+    if screen == 0 { return 0 }
+    for slot in 1u32..(APP_COUNT+1) {
+        let spec = app_spec(slot)
+        if spec.screen == screen && spec.view == view { return slot }
+    }
+    0
+}
+
 priv const SWITCH_APP: u32 = 16
 priv const TRIAL: u32 = 1
 priv const ACCEPTED: u32 = 2
@@ -29,12 +55,7 @@ pub fn load_app(
     let size = state[2]
     if id == 0 || id != state[1] || size <= 32 || size > APP_BYTES || size & 3 != 0 ||
         dest.len != APP_BYTES/4 || start > banks.len.to_u32() || size/4 > banks.len.to_u32()-start { return 0 }
-    let app = match banks[start+6] {
-        0 => DASHBOARD_APP,
-        CONSOLE_TAG => CONSOLE_APP,
-        SYSTEM_TAG => SYSTEM_APP,
-        _ => 0u32,
-    }
+    let app = tagged_slot(banks[start+6])
     if banks[start] != 0x31415042 || banks[start+1] != 1 || banks[start+2] != APP_BASE ||
         banks[start+3] != size || banks[start+4] != APP_BASE+32 || banks[start+5] != 320 ||
         app == 0 || banks[start+7] != 0 || packet_crc(0, banks[start..], size) != state[3] { return 0 }
@@ -44,7 +65,7 @@ pub fn load_app(
     for i in 0u32..(APP_BYTES/4) {
         dest[i] = if i < size/4 { banks[start+i] } else { 0 }
     }
-    let panel = app == DASHBOARD_APP
+    let spec = app_spec(app)
     log[base+PREVIOUS_APP] = log[base+MAPPED]
     log[base+MAPPED] = app
     // Discard any suspended call. app_turn clears user data and stack
@@ -56,8 +77,8 @@ pub fn load_app(
     // A split GPU sample belongs to the link. Its second half can
     // arrive after this switch while the same panel is still open.
     clear_panel(mut log, base)
-    log[base+STATS] = if panel { PANEL_VIEW } else { 0 }
-    if !panel { log[base+STAGED] = 0 }
+    log[base+STATS] = spec.view
+    if spec.view != PANEL_VIEW { log[base+STAGED] = 0 }
     log[base+PANEL_FAULT] = 0
     log[base+ARMED] = BLOCKED
     log[base+PANEL_NEW] = 1
@@ -66,8 +87,7 @@ pub fn load_app(
     log[base+APP_ID] = id
     log[base+APP_CRC] = state[3]
     log[base+APP_RESULT] = TRIAL
-    let target = if panel { DECK } else if app == SYSTEM_APP { SYSTEM } else { CONSOLE }
-    shell[5] = (shell[5] & (0xffffffff ^ SCREEN)) | target
+    shell[5] = (shell[5] & (0xffffffff ^ SCREEN)) | spec.screen
     log[LIGHT+2] = 0
     log[LIGHT+4] = now
     1

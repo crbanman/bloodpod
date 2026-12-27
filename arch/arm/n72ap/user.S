@@ -189,12 +189,8 @@ slice_done:
     add sp, sp, #24
     pop {r4-r12, pc}
 
-.section .bundle.dashboard, "a"
-.incbin "build/dashboard.app"
-.section .bundle.console, "a"
-.incbin "build/console.app"
-.section .bundle.system, "a"
-.incbin "build/system.app"
+.section .bundle, "a"
+.incbin "build/apps.bundle"
 
 @ The two immutable maps differ only in the physical backing of the
 @ app and staging windows. IRQs are masked and user mode is stopped.

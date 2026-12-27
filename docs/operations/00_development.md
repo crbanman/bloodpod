@@ -19,7 +19,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | --- | --- |
 | Run host tests and simulated DFU transfers | `make test` |
 | Build the Linux companion without connecting to USB | `make companion` |
-| Build one bundled app locally | `make app APP=system`, `APP=console` or `APP=dashboard` |
+| Build one bundled app locally | `make app APP=stats` |
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
 | Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
@@ -123,30 +123,38 @@ launcher. No service is installed.
 ### Reload a bundled app
 
 The boot image includes [System](../../apps/system/main.blood),
-[Console](../../apps/console/main.blood) and the
+[Console](../../apps/console/main.blood), [CPU Stats](../../apps/stats/main.blood)
+and the
 [GPU dashboard](../../apps/dashboard/main.blood). Edit one package
 and run its command while BloodPod is connected over USB.
 
 ```sh
 make run-app APP=system
 make run-app APP=console
+make run-app APP=stats
 make run-app APP=dashboard
 ```
 
 Each command builds just that app, opens it and waits for the kernel
 to accept its first display list. System and Console work without a companion.
-For live GPU readings, keep `make deck` running with the profile above.
+Run `make deck` for CPU history. Add the GPU tile above for live GPU readings.
 Use only trusted builds and hosts. USB carries unauthenticated native code.
 
 Replacements stay in RAM until reboot. Switching apps clears their
 working state. A malformed image leaves the running app alone. A failed
 first call restores the previous image. Later faults stop the app.
-Reopen System or Console from Home or the dashboard from Deck.
+Reopen System or Console from Home and either chart from Deck.
 Only System can request a brightness step, once per matching **−** or **+**
 tap. The kernel rejects unauthorized requests with code 12.
 
 The upload replaces the anonymous RAM transfer, including any prepared
 audio clip. Named RAM files survive. The host may use sudo for USB access.
+
+The [app registry](../../apps/registry.json) fixes each package's entry
+symbol, USB tag, shell location and service grants. Builds regenerate
+[the kernel table](../../kernel/registry.blood) and check each `update`
+function's `needs` against its grants. Run `make registry` for this check
+alone. Reboot with a new kernel to change the registry or shared page layout.
 
 ### Live USB diagnostics
 
@@ -240,7 +248,7 @@ boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
 includes 84 KiB for both page tables and alignment, 512 KiB for USB transfers,
-768 KiB of RAM disk data, 24 KiB of app overrides and separate 600 KiB
+768 KiB of RAM disk data, 32 KiB of app overrides and separate 600 KiB
 buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.

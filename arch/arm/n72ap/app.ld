@@ -9,7 +9,7 @@ SECTIONS {
         LONG(SIZEOF(.image))
         LONG(app_main)
         LONG(320)        /* words in the shared page slice */
-        LONG(app_kind)   /* dashboard, CON1 or SYS1 */
+        LONG(app_kind)   /* registered slot tag */
         LONG(0)
         KEEP(*(.text.*_main))
         *(.text* .rodata*)

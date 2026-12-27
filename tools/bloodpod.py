@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import errno
 import fcntl
+import json
 import math
 import os
 import pwd
@@ -128,9 +129,10 @@ APP_LIMIT = 8192
 
 def check_app(data):
     if 32 < len(data) <= APP_LIMIT and len(data) % 4 == 0:
+        apps = json.loads((Path(__file__).resolve().parents[1] / "apps/registry.json").read_text())
         header = struct.unpack_from("<4s5I4sI", data)
         if (header[:6] == (b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320)
-                and header[6] in (bytes(4), b"CON1", b"SYS1") and header[7] == 0):
+                and header[6] in {a["tag"].encode().ljust(4, b"\0") for a in apps} and header[7] == 0):
             return
     sys.exit("Expected a bundled BloodPod app image (BPA1)")
 

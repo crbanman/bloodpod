@@ -65,7 +65,11 @@ test "the chart scrolls and losing the host clears a reused display page" {
         assert(deck_exchange(mut log[..], mut tx[..], 0x74c0, i | (100 << 8), 150, i) == 16)
     }
     assert(log[DECK_LOG+HISTORY] & 255 == 53 && log[DECK_LOG+SAMPLES] == COLUMNS)
+    log[DECK_LOG+MAPPED] = STATS_APP
+    log[DECK_LOG+PUBLISHED] = 1
+    log[DECK_LOG+PUBLISHED+1] = 298 | (180 << 9) | (20 << 18) | (136 << 24)
     let _ = paint(mut live.items.slice_mut(0, 320*480), 0, DECK, 0, mut page[..], [], log[..], 0)
+    assert(live[180*320+298] == ACCENT)
     deck_offline(mut log[..], DECK_LOG)
     let _ = paint(mut live.items.slice_mut(0, 320*480), 0, DECK, 0, mut page[..], [], log[..], 0)
     let _ = paint(mut clean.items.slice_mut(0, 320*480), 0, DECK, 0, mut other[..], [], log[..], 0)

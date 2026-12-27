@@ -24,7 +24,7 @@ verify: test smoke companion
 	blood lint
 	git diff --check $$(git hash-object -t tree /dev/null) --
 
-test:
+test: registry
 	blood test
 	cd companion && blood test
 	cd apps && blood test
@@ -73,10 +73,11 @@ build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
 	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
 
 APP ?= dashboard
-# A zero tag selects the dashboard. Console and System have dedicated slots.
-APP_KIND_console := 0x314e4f43
-APP_KIND_system := 0x31535953
-APP_KIND = $(or $(APP_KIND_$*),0)
+APPS := $(shell python3 tools/registry.py names)
+.PHONY: registry
+registry:
+	python3 tools/registry.py generate
+
 .PHONY: app run-app FORCE
 app: build/$(APP).app
 
@@ -84,7 +85,7 @@ run-app: app
 	python3 -I tools/bloodpod.py run-app build/$(APP).app
 
 # Compile just one package. Keep its build files separate from the kernel.
-build/%.app: build/arm/casts/sysroot.k2 FORCE
+build/%.app: build/arm/casts/sysroot.k2 FORCE | registry
 	[[ '$*' =~ ^[a-z][a-z0-9_]*$$ && -f apps/$*/package.blood ]]
 	rm -rf build/apps/$*
 	mkdir -p build/apps/$*/obj
@@ -93,10 +94,11 @@ build/%.app: build/arm/casts/sysroot.k2 FORCE
 	cd build/apps/$*/obj && clang $(ARM) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/app.S -o build/apps/$*/obj/app.o
 	clang $(ARM) -c $(BOARD)/memset.S -o build/apps/$*/obj/memset.o
-	ld.lld -m armelf --gc-sections --defsym=app_main=$*_main --defsym=app_kind=$(APP_KIND) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
+	ld.lld -m armelf --gc-sections $$(python3 tools/registry.py link $*) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
 	objcopy -I elf32-little -O binary -j .image $@.elf $@
 
-kernel: build/arm/casts/sysroot.k2 build/dashboard.app build/console.app build/system.app
+kernel: build/arm/casts/sysroot.k2 $(APPS:%=build/%.app) | registry
+	python3 tools/registry.py bundle
 	rm -rf build/pkg build/ir build/obj
 	mkdir -p build/pkg build/obj
 	tar --exclude='*_tests.blood' -cf - package.blood kernel | tar -xf - -C build/pkg

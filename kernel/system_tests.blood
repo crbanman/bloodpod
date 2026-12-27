@@ -4,7 +4,7 @@ test "only a completed System step can spend a matching release, once" {
     let light = [0u32; 10]
     light[0] = 96
     state[5] = SYSTEM
-    for role in [CONSOLE_APP, DASHBOARD_APP, SYSTEM_APP] {
+    for role in [CONSOLE_APP, DASHBOARD_APP, STATS_APP, SYSTEM_APP] {
         d[MAPPED] = role
         d[LIGHT_GRANT] = 2
         assert(submit_request(mut d[..], state[..], mut light[..], 2) == (role == SYSTEM_APP))

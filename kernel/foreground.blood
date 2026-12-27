@@ -44,14 +44,13 @@ pub fn app_turn(
     dirty: u32, probe: u32, touch: [u32], mut staging: [u32], bundle: [u32], overrides: [u32], log: [u32],
 ) -> u32 {
     let draw = deck_poll(mut state, mut d, now)
-    let console = state[5] & SCREEN == CONSOLE
-    let system = state[5] & SCREEN == SYSTEM
-    let grid = console || system
-    let app = if console { CONSOLE_APP } else if system { SYSTEM_APP }
-        else if d[STATS] == PANEL_VIEW { DASHBOARD_APP } else { 0u32 }
+    let screen = state[5] & SCREEN
+    let app = screen_slot(screen, d[STATS])
+    let spec = app_spec(app)
+    let grid = screen != DECK
     let tap = (state[5] & LIGHT_ACTIONS) >> 16
     state[5] &= 0xffffffff ^ LIGHT_ACTIONS
-    if !system || state[5] & PROMPT != 0 {
+    if spec.grants & USE_BACKLIGHT == 0 || state[5] & PROMPT != 0 {
         d[LIGHT_PENDING] = 0
         d[LIGHT_GRANT] = 0
     } else if tap != 0 { d[LIGHT_PENDING] = tap }
@@ -90,31 +89,40 @@ pub fn app_turn(
         d[PANEL_RUN] = 1
     }
     page[REQUEST] = 0
-    if system {
-        d[LIGHT_GRANT] = d[LIGHT_PENDING]
-        d[LIGHT_PENDING] = 0
-        system_snapshot(mut page, state, touch, log, d[LIGHT_GRANT])
-    } else if console {
-        page[0] = state[5] & 15
-        page[1] = touch[8]
-        page[2] = now
-        page[3] = touch[0]
-    } else {
-        page[0] = d[PANEL_READING]
-        page[1] = d[PANEL_MEMORY]
-        page[2] = state[9]
-        page[3] = d[PANEL_TAP]
-        page[4] = d[PANEL_NEW]
-    }
+    d[LIGHT_GRANT] = d[LIGHT_PENDING]
+    d[LIGHT_PENDING] = 0
+    snapshot(mut page, spec, state, touch, log, d, now)
     d[PANEL_TAP] = 0
     d[PANEL_NEW] = 0
     page[64] = 0
     action | 2
 }
 
+// Service grants come from the boot image. A replacement can choose a
+// registered slot but cannot add services or supply its own input pointers.
+priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log: [u32], d: [u32], now: u32) {
+    if spec.grants & USE_TIMER != 0 { page[2] = if spec.screen == CONSOLE { now } else { state[9] } }
+    if spec.grants & USE_INPUT != 0 {
+        if spec.screen == DECK { page[3] = d[PANEL_TAP] }
+        else if spec.screen == SYSTEM {
+            page[0] = (state[5] & (PRESS_LESS | PRESS_MORE)) >> 14
+            page[3] = d[LIGHT_GRANT]
+        } else {
+            page[0] = state[5] & 15
+            page[1] = touch[8]
+            page[3] = touch[0]
+        }
+    }
+    if spec.grants & USE_SYSTEMINFO != 0 { system_snapshot(mut page, touch, log) }
+    if spec.grants & USE_BACKLIGHT != 0 {
+        page[14] = if log[LIGHT+3] == 0 { (log[LIGHT]+LIGHT_STEP-1)/LIGHT_STEP } else { 0 }
+    }
+    if spec.grants & USE_TELEMETRY != 0 { telemetry_snapshot(mut page, d, spec.view) }
+}
+
 // Only palette glyphs, large digits and four-pixel columns. A command
 // must fit entirely in the content area or in the app's own button.
-priv fn allowed_draw(word: u32) -> bool {
+priv fn allowed_draw(word: u32, button: bool) -> bool {
     let x = word & 511
     let y = word >> 9 & 511
     let kind = word >> 21 & 7
@@ -123,7 +131,7 @@ priv fn allowed_draw(word: u32) -> bool {
     let width = if kind == 0 { 10u32 } else if kind == 1 { 20u32 } else { 4u32 }
     let height = if kind == 0 { 16u32 } else if kind == 1 { 28u32 } else { value }
     if x+width > 304 || height == 0 { return false }
-    (x >= 16 && y >= 110 && y+height <= 400) || (x >= 164 && y >= 408 && y+height <= 464)
+    (x >= 16 && y >= 110 && y+height <= 400) || (button && x >= 164 && y >= 408 && y+height <= 464)
 }
 
 // Normal and reverse-video cells on a 24-column grid. The stamp
@@ -149,13 +157,14 @@ pub fn app_result(
         return 0
     }
     if result != 1 { return stop_app(mut d, mut state, result) }
+    let spec = app_spec(d[MAPPED])
+    if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED) }
     let count = page[64]
     if count == 0 || count > 255 { return stop_app(mut d, mut state, 10) }
     for i in 1u32..(count+1) {
         let word = page[64+i]
-        let valid = if d[MAPPED] == SYSTEM_APP { allowed_cell(word) || allowed_footer(word) }
-            else if d[MAPPED] == CONSOLE_APP { allowed_cell(word) }
-            else { allowed_draw(word) }
+        let valid = if spec.screen == DECK { allowed_draw(word, spec.view == PANEL_VIEW && spec.grants & USE_INPUT != 0) }
+            else { allowed_cell(word) || (spec.grants & USE_BACKLIGHT != 0 && allowed_footer(word)) }
         if !valid { return stop_app(mut d, mut state, 10) }
         d[PUBLISHED+i] = word
     }

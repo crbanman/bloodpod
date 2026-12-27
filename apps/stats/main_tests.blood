@@ -1,0 +1,26 @@
+priv fn contains_draw(page: [u32], x: u32, y: u32, style: u32, value: u32) -> bool {
+    for i in 65u32..(65+page[64]) {
+        if page[i] == (x | (y << 9) | (style << 18) | (value << 24)) { return true }
+    }
+    false
+}
+
+test "Stats scales the full host history and drops it when the link goes away" {
+    let page = [0u32; 320]
+    page[0] = 0xff640a
+    page[4] = 1
+    page[COUNT] = 48
+    page[HISTORY+47] = 10
+    assert(stats_main(mut page[..]) == 1 && page[64] < 255)
+    assert(contains_draw(page[..], 298, 180, BAR+RED, 136))
+    assert(contains_draw(page[..], 266, 350, LARGE+MUTED, 45))
+    page[HISTORY] = 100
+    let _ = stats_main(mut page[..])
+    assert(contains_draw(page[..], 298, 301, BAR+RED, 15))
+    page[0] = 0xffffffff
+    page[4] = 0
+    page[COUNT] = 0
+    let _ = stats_main(mut page[..])
+    assert(!contains_draw(page[..], 298, 301, BAR+RED, 15))
+    assert(contains_draw(page[..], 266, 132, LARGE+MUTED, 45))
+}

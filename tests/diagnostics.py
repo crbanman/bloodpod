@@ -429,6 +429,7 @@ image = struct.pack("<4s8I", b"BPA1", 1, 0x08012000, 36, 0x08012020, 320, 0, 0, 
 reader["check_app"](image)
 reader["check_app"](image[:24] + b"CON1" + image[28:])
 reader["check_app"](image[:24] + b"SYS1" + image[28:])
+reader["check_app"](image[:24] + b"CPU1" + image[28:])
 for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), image[:24] + b"CON2" + image[28:]):
     try:
         reader["check_app"](bad)

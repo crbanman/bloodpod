@@ -1,0 +1,6 @@
+[
+  {"name":"dashboard", "entry":"dashboard_main", "tag":"",     "route":"deck.panel", "needs":["Display", "Input", "Timer", "Telemetry"]},
+  {"name":"console",   "entry":"console_main",   "tag":"CON1", "route":"home.console", "needs":["Display", "Input", "Timer"]},
+  {"name":"system",    "entry":"system_main",    "tag":"SYS1", "route":"home.system", "needs":["Display", "Input", "Timer", "SystemInfo", "Backlight"]},
+  {"name":"stats",     "entry":"stats_main",     "tag":"CPU1", "route":"deck.stats", "needs":["Display", "Telemetry"]}
+]

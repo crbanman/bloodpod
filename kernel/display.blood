@@ -39,7 +39,7 @@ priv fn layout(mut frame: [u32]) {
 // positions and styles match, only rows with new glyphs need repainting.
 priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, fresh: bool) {
     let system = controls & SYSTEM != 0
-    let app = if system { SYSTEM_APP } else { CONSOLE_APP }
+    let app = screen_slot(controls & SCREEN, 0)
     let count = if d[MAPPED] == app { d[PUBLISHED] } else { 0u32 }
     let full = fresh || page[16] != count
     let rows = 0u32

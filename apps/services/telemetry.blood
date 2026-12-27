@@ -1,0 +1,71 @@
+pub service Telemetry {
+    fn fresh(page: [u32]) -> bool;
+    fn count(page: [u32]) -> u32;
+    fn load(page: [u32], column: u32) -> u32;
+    fn reading(page: [u32]) -> u32;
+    fn memory(page: [u32]) -> u32;
+}
+pub layer Telemetry.Page: Telemetry {
+    fn count(page: [u32]) -> u32 { page[COUNT] }
+    fn load(page: [u32], column: u32) -> u32 { page[HISTORY+column] }
+    fn fresh(page: [u32]) -> bool { page[4] != 0 }
+    fn reading(page: [u32]) -> u32 { page[0] }
+    fn memory(page: [u32]) -> u32 { page[1] }
+}
+
+pub fn label(mut page: [u32], y: u32, ink: u32, text: [u8; 24]) needs { Display } {
+    for i in 0u32..24 {
+        if text[i] != ' ' { Display.draw(mut page, 16+12*i, y, ink, text[i].to_u32()) }
+    }
+}
+
+pub fn digits(mut page: [u32], x: u32, y: u32, value: u32, style: u32) needs { Display } {
+    let step = if style == LARGE { 24u32 } else { 12u32 }
+    let n = value
+    let at = x
+    loop {
+        Display.draw(mut page, at, y, style, 48+n%10)
+        n /= 10
+        if n == 0 { break }
+        at -= step
+    }
+}
+
+pub fn measurement(mut page: [u32], x: u32, y: u32, value: u32, unit: u32, ink: u32) needs { Display } {
+    if value > 999 {
+        Display.draw(mut page, x-24, y, LARGE+MUTED, 45)
+        Display.draw(mut page, x, y, LARGE+MUTED, 45)
+    } else { digits(mut page, x, y, value, LARGE) }
+    Display.draw(mut page, x+26, y+14, ink, unit)
+}
+
+// The host supplies CPU history even when the panel was closed.
+// The GPU panel maintains the same layout locally so it can freeze it.
+pub const COUNT: u32 = 9
+pub const HISTORY: u32 = 10
+
+pub fn chart(mut page: [u32], height: u32, ink: u32, scale_label: bool) needs { Telemetry, Display } {
+    let count = Telemetry.count(page)
+    let peak = 0u32
+    for i in (48-count)..48 {
+        if Telemetry.load(page, i) > peak { peak = Telemetry.load(page, i) }
+    }
+    let scale = if peak <= 10 { 10u32 } else if peak <= 25 { 4u32 } else if peak <= 50 { 2u32 } else { 1u32 }
+    if scale_label && count != 0 {
+        let range = match scale {
+            10 => b"     0-10%              ",
+            4 => b"     0-25%              ",
+            2 => b"     0-50%              ",
+            _ => b"     0-100%             ",
+        }
+        label(mut page, 142, MUTED, range)
+    }
+    for i in 0u32..48 {
+        let x = 16+i*6
+        Display.draw(mut page, x, 180, BAR+5, height)
+        if i+count >= 48 {
+            let h = Telemetry.load(page, i)*scale*(height-2)/100+2
+            Display.draw(mut page, x, 180+height-h, BAR+ink, h)
+        }
+    }
+}

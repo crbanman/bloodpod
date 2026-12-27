@@ -1,0 +1,28 @@
+// Generated from apps/registry.json by make registry.
+priv const APP_COUNT: u32 = 4
+priv const DASHBOARD_APP: u32 = 1
+priv const CONSOLE_APP: u32 = 2
+priv const SYSTEM_APP: u32 = 3
+priv const STATS_APP: u32 = 4
+
+priv fn app_spec(slot: u32) -> AppSpec {
+    match slot {
+        DASHBOARD_APP => AppSpec {
+            tag: 0x00000000, screen: DECK, view: PANEL_VIEW,
+            grants: USE_DISPLAY | USE_INPUT | USE_TIMER | USE_TELEMETRY,
+        },
+        CONSOLE_APP => AppSpec {
+            tag: 0x314e4f43, screen: CONSOLE, view: 0,
+            grants: USE_DISPLAY | USE_INPUT | USE_TIMER,
+        },
+        SYSTEM_APP => AppSpec {
+            tag: 0x31535953, screen: SYSTEM, view: 0,
+            grants: USE_DISPLAY | USE_INPUT | USE_TIMER | USE_SYSTEMINFO | USE_BACKLIGHT,
+        },
+        STATS_APP => AppSpec {
+            tag: 0x31555043, screen: DECK, view: CPU_VIEW,
+            grants: USE_DISPLAY | USE_TELEMETRY,
+        },
+        _ => AppSpec { tag: 0, screen: 0, view: 0, grants: 0 },
+    }
+}

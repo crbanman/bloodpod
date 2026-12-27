@@ -14,20 +14,6 @@ priv fn large_digit(mut frame: [u32], x: u64, y: u64, ch: u8, ink: u32) {
     }
 }
 
-priv fn deck_value(mut frame: [u32], x: u64, y: u64, value: u32, unit: u8, ink: u32) {
-    let digits = b"0123456789"
-    for i in 0..3 {
-        let divisor = if i == 0 { 100u32 } else if i == 1 { 10u32 } else { 1u32 }
-        if value > 999 || (value == 255 && unit != 'W') {
-            if i != 0 { large_digit(mut frame, x+24*i, y, '-', QUIET) }
-        } else if value >= divisor || i == 2 {
-            let n = if i == 0 { value/100 } else if i == 1 { value/10%10 } else { value%10 }
-            large_digit(mut frame, x+24*i, y, digits[n], FOREGROUND)
-        }
-    }
-    letter(mut frame, x+74, y+14, unit, ink, BACKGROUND)
-}
-
 priv fn shortcut_label(d: [u32], key: u32) -> [u8; 8] {
     let name = b"        "
     for i in 0u32..8 {
@@ -104,8 +90,7 @@ priv fn deck_layout(mut frame: [u32], d: [u32], pressed: u32) {
         return
     }
     let panel = d[STATS] == PANEL_VIEW
-    if panel { panel_layout(mut frame, d, pressed == HOLD_KEY) }
-    else { host_layout(mut frame, d, live) }
+    panel_layout(mut frame, d, panel, pressed == HOLD_KEY)
     let held = pressed == BACK || (!panel && (pressed == HOLD_KEY || pressed == FOOTER_CENTER))
     let paper = if held { ACCENT } else { SURFACE }
     let ink = if held { BACKGROUND } else { FOREGROUND }
@@ -119,45 +104,9 @@ priv fn deck_layout(mut frame: [u32], d: [u32], pressed: u32) {
     }
 }
 
-priv fn host_layout(mut frame: [u32], d: [u32], live: bool) {
-    stamp(mut frame, 3, b"STATS                   ", 5)
-    let sample = d[HISTORY+COLUMNS-1]
-    line(mut frame, 6, b"CPU                     ", ACCENT)
-    deck_value(mut frame, 218, 132, if live { sample & 255 } else { 255 }, '%', ACCENT)
-    deck_chart(mut frame, d[SAMPLES..], 136, ACCENT)
-    line(mut frame, 17, b"RAM          TEMP       ", QUIET)
-    deck_value(mut frame, 63, 350, if live { sample >> 8 & 255 } else { 255 }, '%', MINT)
-    deck_value(mut frame, 218, 350, if live { sample >> 16 } else { 255 }, 'C', AMBER)
-}
-
-priv fn deck_chart(mut frame: [u32], chart: [u32], height: u32, ink: u32) {
-    // Label the scale so idle workloads remain legible without making
-    // a small spike look like a saturated host.
-    let peak = 0u32
-    for i in (COLUMNS-chart[0])..COLUMNS {
-        let load = chart[1+i] & 255
-        if load > peak { peak = load }
-    }
-    let scale = if peak <= 10 { 10u32 } else if peak <= 25 { 4u32 } else if peak <= 50 { 2u32 } else { 1u32 }
-    if chart[0] != 0 {
-        let range = match scale {
-            10 => b"     0-10%              ",
-            4 => b"     0-25%              ",
-            2 => b"     0-50%              ",
-            _ => b"     0-100%             ",
-        }
-        line(mut frame, 6, range, QUIET)
-    }
-    for i in 0u32..COLUMNS {
-        let x = 16+i.to_u64()*6
-        let bar = if i+chart[0] < COLUMNS { 0u32 } else { (chart[1+i] & 255)*scale*(height-2)/100+2 }
-        rect(mut frame, x, 180, 4, height.to_u64(), SURFACE)
-        rect(mut frame, x, (180+height-bar).to_u64(), 4, bar.to_u64(), ink)
-    }
-}
-
-priv fn panel_layout(mut frame: [u32], d: [u32], held: bool) {
-    if d[PANEL_SLOT] == 0 {
+priv fn panel_layout(mut frame: [u32], d: [u32], panel: bool, held: bool) {
+    if !panel { stamp(mut frame, 3, b"STATS                   ", 5) }
+    else if d[PANEL_SLOT] == 0 {
         stamp(mut frame, 3, b"PANEL                   ", 5)
     } else {
         let name = shortcut_label(d, d[PANEL_SLOT])
@@ -169,14 +118,14 @@ priv fn panel_layout(mut frame: [u32], d: [u32], held: bool) {
         }
         stamp(mut frame, 3, title, len)
     }
-    if d[PUBLISHED] == 0 {
+    if d[PUBLISHED] == 0 || d[MAPPED] != screen_slot(DECK, d[STATS]) {
         if d[SAMPLES] == 0 { line(mut frame, 11, b"    Waiting for host    ", QUIET) }
         else { line(mut frame, 11, b"       Sampling...      ", QUIET) }
         return
     }
     let palette = [FOREGROUND, QUIET, MINT, AMBER, ACCENT, SURFACE, RULE]
     let button = if held { RULE } else { SURFACE }
-    rect(mut frame, 164, 408, 140, 56, button)
+    if panel { rect(mut frame, 164, 408, 140, 56, button) }
     for i in 1u32..(d[PUBLISHED]+1) {
         let word = d[PUBLISHED+i]
         let x = (word & 511).to_u64()

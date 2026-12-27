@@ -32,12 +32,7 @@ SECTIONS {
         *(.rodata*)
         . = ALIGN(4);
         app_bundle = .;
-        KEEP(*(.bundle.dashboard))
-        . = app_bundle + 8K;
-        KEEP(*(.bundle.console))
-        . = app_bundle + 16K;
-        KEEP(*(.bundle.system))
-        . = app_bundle + 24K;
+        KEEP(*(.bundle))
         bundle_words = ABSOLUTE((. - app_bundle) / 4);
         /* Only the private FIT builder fills the controller read program. */
         . = ALIGN(64);

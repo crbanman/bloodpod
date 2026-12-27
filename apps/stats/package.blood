@@ -1,0 +1,6 @@
+Package {
+    name: "stats"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["stats_main"] }
+}

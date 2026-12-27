@@ -26,8 +26,7 @@ captured over USB from the iPod. Open any image to see it at full size.
   Run [`make deck`](docs/operations/00_development.md#desktop-companion)
   for live [CPU stats](docs/screenshots/stats.png). The example profile
   adds a [GPU dashboard](docs/screenshots/gpu.png) and two command shortcuts.
-  The [dashboard](apps/dashboard/main.blood) runs in ARM user mode. Tap
-  **Hold** to freeze a reading and **Resume** to catch up.
+  On the GPU dashboard, tap **Hold** to freeze a reading and **Resume** to catch up.
 - **[Files](docs/screenshots/files.png)** previews text and hex on a
   [writable RAM disk](docs/operations/00_development.md#named-ram-files).
   With the private NAND read program, switch between RAM and the read-only
@@ -56,10 +55,11 @@ capture PNG screenshots, follow the kernel log, check timer wakeups and
 restart a responsive iPod. Upload a short audio clip and tap **Play Sound**
 on Home to hear it through the [built-in speaker](docs/operations/00_development.md#built-in-speaker).
 
-[System](apps/system/main.blood), [Console](apps/console/main.blood) and
-the [GPU dashboard](apps/dashboard/main.blood) ship as separate user-mode
-Blood apps. [Reload an app over USB](docs/operations/00_development.md#reload-a-bundled-app)
-with a command like `make run-app APP=system`. Replacements survive switching
+[System](apps/system/main.blood), [Console](apps/console/main.blood),
+[CPU Stats](apps/stats/main.blood) and the [GPU dashboard](apps/dashboard/main.blood)
+ship as separate user-mode Blood apps.
+[Reload an app over USB](docs/operations/00_development.md#reload-a-bundled-app)
+with a command like `make run-app APP=stats`. Replacements survive switching
 apps and last until reboot.
 
 The `user-test` command runs a built-in

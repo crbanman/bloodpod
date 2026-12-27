@@ -162,6 +162,20 @@ end
 maintenance packet Qqemu.PhyMemMode:0
 python check_image(system_app)
 maintenance packet Qqemu.PhyMemMode:1
+# A fourth replacement uses the same user entry and switch path. CPU
+# history is visible immediately, without a GPU sample or a Hold button.
+set $deck[7] = 1
+set $deck[55] = 0x002b324b
+python stats_app = tagged("stats", b"cpu!")
+python publish_app(stats_app)
+start_app 0x20000000
+if $deck[63] != 1 || $deck[76] != 2 || $deck[80] < 48 || *(unsigned int*)($fb + 4*(315*320+298)) != 0xff4258
+    echo CPU Stats did not submit its chart through the common app entry\n
+    quit 1
+end
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(stats_app)
+maintenance packet Qqemu.PhyMemMode:1
 set {unsigned int}$state = 0xffffffff
 set $deck[0] = 0
 set $shell[5] = 0

@@ -16,6 +16,17 @@ pub layer Timer.Page: Timer {
     fn sample(page: [u32]) -> u32 { page[2] }
 }
 
+// Style low bits select a palette entry. The high bits select a glyph,
+// double-size digit four-pixel column or reverse-video cell.
+pub const TEXT: u32 = 0
+pub const MUTED: u32 = 1
+pub const GREEN: u32 = 2
+pub const GOLD: u32 = 3
+pub const RED: u32 = 4
+pub const LARGE: u32 = 8
+pub const BAR: u32 = 16
+pub const REVERSE: u32 = 24
+
 pub service Display {
     fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32);
 }

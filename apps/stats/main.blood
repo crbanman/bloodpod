@@ -1,0 +1,18 @@
+priv fn update(mut page: [u32]) needs { Telemetry, Display } {
+    let sample = Telemetry.reading(page)
+    let live = Telemetry.fresh(page)
+    let temp = sample >> 16 & 255
+    page[64] = 0
+    label(mut page, 142, RED, b"CPU                     ")
+    measurement(mut page, 266, 132, if live { sample & 255 } else { 1000 }, 37, RED)
+    chart(mut page, 136, RED, true)
+    label(mut page, 362, MUTED, b"RAM          TEMP       ")
+    measurement(mut page, 111, 350, if live { sample >> 8 & 255 } else { 1000 }, 37, GREEN)
+    measurement(mut page, 266, 350, if !live || temp == 255 { 1000 } else { temp }, 67, GOLD)
+}
+
+@export("stats_main")
+pub fn stats_main(mut page: [u32]) -> u32 {
+    provide { Telemetry.Page, Display.Page } { update(mut page) }
+    1
+}

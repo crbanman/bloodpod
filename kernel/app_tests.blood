@@ -111,7 +111,7 @@ test "a staged Console failure restores the old role and cannot replace its save
     let log = empty_log()
     let state = [0u32; 16]
     let dest = [0u32; 2048]
-    let banks = [0x31415042u32, 1, APP_BASE, 36, APP_BASE+32, 320, CONSOLE_TAG, 0, 0xe12fff1e]
+    let banks = [0x31415042u32, 1, APP_BASE, 36, APP_BASE+32, 320, app_spec(CONSOLE_APP).tag, 0, 0xe12fff1e]
     let upload = [0u32, 1, 36, packet_crc(0, banks[..], 36)]
     let page = [0u32; 1024]
     let cache = [0u32; 6144]
@@ -127,4 +127,36 @@ test "a staged Console failure restores the old role and cannot replace its save
     assert(app_turn(mut state[..], mut log[DECK_LOG..], mut page[..], 0, 2, 1, 0,
         touch[..], mut dest[..], [], cache[..], []) == 1)
     assert(state[5] == 0 && log[DECK_LOG+MAPPED] == DASHBOARD_APP)
+}
+
+test "Stats receives only current host telemetry and cannot draw over its Back button" {
+    let state = [0u32; 16]
+    let d = [0u32; 352]
+    let page = [77u32; 1024]
+    let stage = [0u32; 2048]
+    let light = [0u32; 10]
+    let cache = [0u32; 8192]
+    state[5] = DECK | POWER
+    state[9] = 123
+    d[SESSION] = 1
+    d[STATS] = CPU_VIEW
+    d[MAPPED] = STATS_APP
+    d[PANEL_TAP] = 1
+    d[PANEL_NEW] = 1
+    d[PANEL_MEMORY] = 1234
+    d[SAMPLES] = 1
+    d[HISTORY+COLUMNS-2] = 55
+    d[HISTORY+COLUMNS-1] = 0x2b3264
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 0, 0,
+        [], mut stage[..], [], cache[..], []) == 2)
+    assert(page[0] == 0x2b3264 && page[4] == 1 && page[9] == 1 && page[57] == 100)
+    assert(page[1] == 0 && page[2] == 0 && page[3] == 0 && page[56] == 0)
+    deck_offline(mut d[..], 0)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 0, 0,
+        [], mut stage[..], [], cache[..], []) == 3)
+    assert(page[0] == 0xffffffff && page[4] == 0 && page[9] == 0 && page[57] == 0)
+    page[64] = 1
+    page[65] = 180 | (429 << 9) | (65 << 24)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+    assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
 }

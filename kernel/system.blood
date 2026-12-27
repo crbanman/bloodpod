@@ -5,10 +5,7 @@ priv const LIGHT_GRANT: u32 = LIGHT_PENDING+1
 priv const REQUEST: u32 = 63
 priv const DENIED: u32 = 12
 
-priv fn system_snapshot(mut page: [u32], state: [u32], touch: [u32], log: [u32], tap: u32) {
-    page[0] = (state[5] & (PRESS_LESS | PRESS_MORE)) >> 14
-    page[2] = state[9]
-    page[3] = tap
+priv fn system_snapshot(mut page: [u32], touch: [u32], log: [u32]) {
     page[4] = log[16]
     page[5] = log[17]
     page[6] = log[0]
@@ -17,7 +14,6 @@ priv fn system_snapshot(mut page: [u32], state: [u32], touch: [u32], log: [u32],
         else if touch[1] == 0 || touch[1] & CONTACT != 0 { 2 } else { 3 }
     page[12] = log[4]
     page[13] = log[3]
-    page[14] = if log[LIGHT+3] == 0 { (log[LIGHT]+LIGHT_STEP-1)/LIGHT_STEP } else { 0 }
 }
 
 // Treat every user word as untrusted. Only System may spend a matching
@@ -26,7 +22,7 @@ priv fn submit_request(mut d: [u32], state: [u32], mut light: [u32], request: u3
     let grant = d[LIGHT_GRANT]
     d[LIGHT_GRANT] = 0
     if request == 0 { return true }
-    if request > 2 || d[MAPPED] != SYSTEM_APP || state[5] & (SCREEN | PROMPT) != SYSTEM ||
+    if request > 2 || app_spec(d[MAPPED]).grants & USE_BACKLIGHT == 0 || state[5] & (SCREEN | PROMPT) != SYSTEM ||
         grant != request { return false }
     let before = light[0]
     light_adjust(mut light, if request == 1 { LESS } else { MORE })

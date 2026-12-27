@@ -185,13 +185,23 @@ confirmation stays strictly inside the red button throughout.
 ## User execution
 
 [System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
-the [GPU dashboard](../../apps/dashboard/main.blood) and the isolation
-probe share one user context. Each app has a read-only
+[CPU Stats](../../apps/stats/main.blood), the [GPU dashboard](../../apps/dashboard/main.blood)
+and the isolation probe share one user context. Each app has a read-only
 8 KiB slot in the boot image and a separate privileged RAM slot for an
 accepted replacement. The [foreground loop](../../kernel/foreground.blood)
 stages the selected image on a change of app. Only one app runs at a time.
 Every launch clears the writable page and the [dispatcher](../../arch/arm/n72ap/user.S)
 initializes all registers. The shell retains navigation and restart.
+
+The [registry](../../apps/registry.json) binds each package and entry
+symbol to a USB tag, an existing shell route and a set of services.
+The [build](../../tools/registry.py) checks the `needs` of each app's
+`update` function using `blood show --sig`. It generates the
+[kernel table](../../kernel/registry.blood) and packs the boot slots in
+the same order. Keep the generated table in the tree for standalone
+`blood test`. The kernel uses its own table for input snapshots,
+drawing bounds and requests. A USB replacement inherits its slot's
+grants for the duration of this boot.
 
 The dispatcher keeps the kernel continuation on the supervisor stack.
 On a user IRQ, the timer handler posts a tick and the dispatcher saves
@@ -205,9 +215,16 @@ by a 320-word page. The kernel freezes inputs for the duration of a call.
 Console gets the button mask, filtered touch value, Timer F sample and
 touch status in words 0–3. System gets the pressed brightness button,
 uptime and released action in words 0, 2 and 3. Words 4–14 report timer,
-USB, battery, touch and backlight state. The dashboard gets GPU and
-memory readings, uptime in seconds, a tap and a sample flag in words 0–4.
-It keeps history and Hold state in words 5–62. A newer sample can replace
+USB, battery, touch and backlight state.
+
+Both Deck apps use the [telemetry service](../../apps/services/telemetry.blood).
+CPU Stats receives the latest CPU, RAM and temperature sample in word 0,
+availability in word 4 and the count and 48 CPU readings in words 9–57.
+The kernel collects this history while other screens are open and clears
+it on disconnect. Stats has no input or timer grant. The GPU dashboard
+gets load, temperature and power in word 0, memory in word 1, uptime in
+seconds, a tap and a sample flag in words 2–4. It maintains its own history
+in words 9–57 so Hold can freeze the chart. A newer sample can replace
 a pending one.
 
 The return stub issues an SVC. Only that site can submit the list at
@@ -218,7 +235,8 @@ against the app's bounds and retains a private copy. Console and System
 can draw normal and reverse-video glyphs on grid rows 3–14. System can
 also draw buttons, labels and meter segments in its brightness row.
 Each scanout page refreshes only changed rows when geometry and styles
-match. The dashboard can draw inside its panel and Hold button. The MMU
+match. Both charts can draw inside the panel. Only the GPU dashboard
+can draw inside the Hold button. The MMU
 denies access to scanout, devices and kernel state. A fault, invalid list
 or eighth preemption returns to Home for Console and System or the Deck
 grid for the dashboard.
@@ -235,8 +253,9 @@ discards its frame.
 The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
 of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
 base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
-words, an app tag (zero for the dashboard, `CON1` for Console or `SYS1`
-for System) and a reserved zero. The [loader](../../kernel/app.blood) checks the
+words, an app tag (zero for the dashboard, `CON1` for Console, `SYS1`
+for System or `CPU1` for Stats) and a reserved zero. The
+[loader](../../kernel/app.blood) checks the
 published transfer ID, length, header and CRC32 before copying the image
 and clearing the rest of the privileged, execute-never staging window.
 CRC32 detects corruption. The uploader chooses the slot through the tag.
@@ -252,7 +271,7 @@ prior map and drops the failed call's state. Only a successful first call
 updates that app's RAM slot.
 
 The [isolation probe](../../kernel/user.blood) runs on request in place of
-an idle wait and takes priority over both apps. After a tick observes
+an idle wait and takes priority over the foreground app. After a tick observes
 progress the kernel sets the stop flag. The resumed program attempts a
 protected read of `boot_status`. Success requires a
 read permission fault at that instruction and address. Other synchronous
@@ -660,10 +679,11 @@ The [user test](../../tests/user.gdb) interrupts the running loop, checks
 resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
 preempts a real update, checks a submitted chart pixel and forces a
 protected read on the next update. It then loads a faulting image, checks
-rollback and exercises all three replacements over simulated EP0.
+rollback and exercises all four replacements over simulated EP0.
 It checks that a System tap changes brightness once and that a Console
-request fails without changing brightness. The timer and VIC registers
-remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
+request fails without changing brightness. It checks a rendered CPU bar
+from the history available at launch. The timer and VIC registers remain
+synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 
 [ARM1176 fault tests](../../tests/pages.gdb) exercise read-only mappings,
