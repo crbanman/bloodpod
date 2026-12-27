@@ -159,18 +159,18 @@ test "Files owns the lower rows and leaves the power prompt modal" {
     let last = route(FILES, Input { kind: DOWN, value: (160 << 16) | 370 })
     assert(last == FILES | (6 << 24))
     assert(route(last, Input { kind: CANCEL, value: 0 }) == FILES)
-    assert(route(FILES | PROMPT, Input { kind: DOWN, value: (50 << 16) | 440 }) == FILES | PROMPT | DISMISS)
+    assert(route(FILES | PROMPT | CHECK_RESTART, Input { kind: DOWN, value: (50 << 16) | 440 }) == FILES | PROMPT | CHECK_RESTART | DISMISS)
 }
 
 test "Files refresh and restart prompt leave no stale pixels" {
     let pixels = Vec.filled(320 * 480, 0u32)
     let expected = Vec.filled(320 * 480, 0u32)
     let page = [0u32; 16]
-    let log = [0u32; 3556]
+    let log = [0u32; 3560]
     log[FILE_LOG+ROWS] = 1
     log[FILE_LOG+LIST] = 34
     log[FILE_LOG+LIST+1] = 65
-    for view in [0u32, FILES, FILES | PROMPT, FILES, FILES | (1 << 24), FILES, 0u32] {
+    for view in [0u32, FILES, FILES | PROMPT | CHECK_RESTART, FILES, FILES | (1 << 24), FILES, 0u32] {
         let blank = [0u32; 16]
         let _ = paint(mut pixels.items.slice_mut(0, 320 * 480), 0, view, 0, mut page[..], [], log[..], 1)
         let _ = paint(mut expected.items.slice_mut(0, 320 * 480), 0, view, 0, mut blank[..], [], log[..], 1)

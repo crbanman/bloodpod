@@ -6,39 +6,55 @@ priv struct Input {
     priv value: u32
 }
 
-priv const KEY_DOWN: u32 = 1
-priv const KEY_UP: u32 = 2
 priv const DOWN: u32 = 3
 priv const MOVE: u32 = 4
 priv const LIFT: u32 = 5
 priv const CANCEL: u32 = 6
 
-// Event state words 6 and 7 hold the Home press time and gesture owner.
+// Event state words 6 and 7 hold the Power press time and gesture owner.
 priv const TRACKING: u32 = 1
 priv const HOME_ARMED: u32 = 2
 priv const CAPTURED: u32 = 3
 
+priv const POWER_ARMED: u32 = 4
+priv const POWER_CONFIRM: u32 = 5
+priv const POWER_HOLD: u32 = 2_000_000
+
+// One hold advances exactly one page. Confirm only on a separate
+// release, so a stuck button can never restart the device.
 @overflow(wrap)
+priv fn power_hold(mut state: [u32], view: u32, now: u32) -> u32 {
+    if state[7] != POWER_ARMED || now - state[6] < POWER_HOLD { return view }
+    state[7] = CAPTURED
+    if view & PROMPT == 0 { return view | PROMPT }
+    if view & CHECK_RESTART == 0 { return view | CHECK_RESTART }
+    state[7] = POWER_CONFIRM
+    view | CONFIRM
+}
+
 priv fn route_buttons(mut state: [u32], view: u32, old: u32, keys: u32, now: u32) -> u32 {
     let mode = state[7]
-    if mode == CAPTURED || mode == HOME_ARMED {
-        state[7] = if keys == 0 { 0 } else { CAPTURED }
-        if mode == HOME_ARMED && keys == 0 && now - state[6] < 600_000 { return 0 }
-        return view
+    let base = view & VIEW_PAGE
+    if keys == 0 {
+        state[7] = 0
+        if mode == HOME_ARMED { return if base & PROMPT != 0 { base & SCREEN } else { 0 } }
+        if mode == POWER_CONFIRM && view & CONFIRM != 0 { return REBOOT }
+        if mode == POWER_ARMED { return SLEEP_NOW }
+        return base
     }
-    if keys == 0 { return route(view, Input { kind: KEY_UP, value: old }) }
-
-    // Never let a mixed gesture activate a target or confirm a restart.
-    if !controls_ready(state) || old != 0 || keys & (keys - 1) != 0 || mode == TRACKING {
+    // A chord cancels the gesture through the final release. Home and
+    // Power take priority over a finger still resting on the screen.
+    if !controls_ready(state) || old != 0 || keys & (keys - 1) != 0 {
         state[7] = CAPTURED
-        return route(view, Input { kind: CANCEL, value: 0 })
-    }
-    if keys == HOME && view & PROMPT == 0 {
-        state[6] = now
+    } else if keys == HOME {
         state[7] = HOME_ARMED
-        return view
+    } else if keys == POWER {
+        state[6] = now
+        state[7] = POWER_ARMED
+    } else {
+        state[7] = CAPTURED
     }
-    route(view, Input { kind: KEY_DOWN, value: keys })
+    base
 }
 
 priv fn route_touch(mut state: [u32], view: u32, before: u32, contact: u32) -> u32 {

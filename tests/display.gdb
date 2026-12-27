@@ -11,6 +11,13 @@ if *(unsigned int*)$tx != $display[0] || *(unsigned int*)($tx + 36) != *(unsigne
     quit 1
 end
 ack
+check_frame
+setup 0x425068c0 0x200001 32
+if *(unsigned int*)$tx != 0 || *(unsigned int*)($tx + 12) != *(unsigned int*)$clcd || *(unsigned int*)($tx + 16) != 1
+    echo Incorrect panel readback\n
+    quit 1
+end
+ack
 set {unsigned int}$line = 30 << 9
 check_frame
 drive_view 0x00085c40 0 0x208

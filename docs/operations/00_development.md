@@ -114,8 +114,8 @@ a trusted device and commands you are comfortable running with one tap.
 
 Keep the launcher running across cable changes and RAM boots. It checks
 each new device and reloads the profile. A live Deck keeps the screen
-awake. Within three seconds of losing the link, shortcuts turn off and
-the readings clear. If usbfs requires root, the launcher uses sudo to
+awake until you press Power. Within three seconds of losing the link,
+shortcuts turn off and the readings clear. If usbfs requires root, the launcher uses sudo to
 open the device and drops privileges before starting the companion.
 Sudo may prompt again after credentials expire. Ctrl-C stops the
 launcher. No service is installed.
@@ -181,7 +181,7 @@ one matching product named BloodPod and checks its protocol signature.
 | --- | --- |
 | `python3 tools/bloodpod.py log` | Print counters and up to 64 recent events |
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
-| `python3 tools/bloodpod.py display --seconds 5` | Measure paints and observed page flips while interacting |
+| `python3 tools/bloodpod.py display --seconds 5` | Check LCD state and measure paints and observed page flips |
 | `python3 tools/bloodpod.py display --bench` | Time full-frame fills, copies and a 64 × 64 patch offscreen |
 | `python3 tools/bloodpod.py idle --seconds 5` | Measure interrupt rate, time around WFI and use of the system clock divider |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
@@ -254,6 +254,16 @@ wait for the panel. The flip rate counts new images, so an untouched Home
 screen should average about two flips per second. Drag on Console to
 measure sustained updates. The benchmark reports medians of five runs
 and reuses screenshot memory. Finish any screenshot download first.
+
+After pressing Power, allow half a second for shutdown. Expect
+`display --seconds 3` to show `Panel asleep`, `fault 00` and zero
+paints and flips. The backlight reading alone cannot confirm panel sleep.
+Screenshots return the last submitted frame. Wake with Power or Home
+and check that the panel returns to `active` and flips resume. Check
+the panel itself for a red logo on the left and no wrapping at either
+edge. Screenshots read the framebuffer upstream of the display link.
+A panel fault persists until reboot. Save the full `display` line
+before restarting.
 
 `memory` reports bytes. Available space is inside the 3 MiB kernel window.
 SVC is the foreground stack. Peaks estimate the deepest word written since
@@ -354,7 +364,7 @@ A completed transfer confirms DMA and shutdown. Check the sound by ear.
 ### Drive the shell over USB
 
 Use a trusted host while BloodPod is running. Each gesture prints the
-resulting screen, including any open restart prompt. Starting from Home,
+resulting screen, including the power menu or restart prompt. Starting from Home,
 the drag below cancels when it leaves System. The tap opens Console.
 
 ```sh
@@ -362,17 +372,19 @@ python3 tools/bloodpod.py screen
 python3 tools/bloodpod.py drag 86 290 234 290 --ms 350
 python3 tools/bloodpod.py tap 234 290
 python3 tools/bloodpod.py press home
-python3 tools/bloodpod.py press volume-up
+python3 tools/bloodpod.py tap 86 290
 python3 tools/bloodpod.py screenshot build/system.png
+python3 tools/bloodpod.py press power --ms 2200
+python3 tools/bloodpod.py press home
 ```
 
 Coordinates use screenshot pixels from (0, 0) through (319, 479).
 Buttons are `home`, `power`, `volume-up` and `volume-down`. Taps and
-presses default to 80 ms and accept `--ms` from 1 to 1500. Drags default
-to 350 ms and accept up to 10000 ms. Only one gesture can run at once.
+presses default to 80 ms and accept `--ms` from 1 to 1500 (2500 for Power).
+Drags default to 350 ms and accept up to 10000 ms. Only one gesture can run at once.
 Physical input takes priority. A lost host cancels the gesture within
-two seconds. Use `restart` for a reset. USB input can open or cancel the
-prompt but cannot confirm it.
+two seconds (three for Power). Use `restart` for a reset. USB input can
+open or cancel the prompt but cannot confirm it.
 
 These commands exercise the shell on either FIT. Use physical controls
 to test button debounce or the touchscreen controller.
@@ -389,7 +401,7 @@ controller and loads its volatile memory. The private FIT is built under
 Tap the **Console** tile. The display row changes to `touch`. Look for `ready`,
 then move one finger across the panel. X should increase to the right and Y toward the bottom.
 Lift to return to `ready`. Hold Home to inspect the last bad touch reply
-even after recovery. Hold for at least 0.6 seconds to stay in the console on release.
+even after recovery. Releasing Home returns to the launcher.
 A prefix of `41` indicates an SPI timeout and `40` a protocol failure.
 For `4014` the length reply was rejected. The last four digits show the first
 two response bytes. The driver retries and keeps the last error until reboot
@@ -400,8 +412,8 @@ or another bad reply.
 The square beside BLOODPOD toggles every 0.52 seconds on every screen.
 Tap **System** or **Console** on Home. Lift inside the tile to open it.
 Dragging out cancels the tap. Tap **Home** at the top right to return.
-Volume Up switches directly to System and Volume Down to Console on release.
-A short press of the physical Home button returns home.
+The physical Home button also returns to the launcher. Volume buttons
+have no global shortcut while BloodPod is running.
 
 System shows uptime, timer mode, interrupt count, USB configuration, battery
 and touch status. `IRQ idle` means the kernel can wait for timer interrupts.
@@ -409,13 +421,17 @@ and touch status. `IRQ idle` means the kernel can wait for timer interrupts.
 since bus reset. It cannot tell whether the cable is still attached.
 Touch reports and bad replies correspond to `frames` and `errors` in the USB log.
 
-Tap **−** or **+** below Restart on System to change brightness. Each red
+Tap **−** or **+** at the bottom of System to change brightness. Each red
 segment represents 24 levels. The setting lasts until reboot. After 30 seconds
 without input, the backlight drops to the lowest step if it was brighter.
 While dimmed, a touch or button press restores the selected level and still
 performs its usual action. After 60 seconds of inactivity the backlight
-switches off. The next touch or button press only wakes the screen.
-Release it before using a control. USB gestures behave the same way.
+switches off. Touch or press any button to wake it.
+
+Press and release Power for immediate screen sleep. This blocks touch,
+volume keys and Deck updates from waking the display. For either kind of
+sleep, Power resumes the current app and Home wakes at the launcher.
+Release the wake gesture before using a control. USB gestures behave the same way.
 Diagnostics and screenshots remain available without waking the screen.
 
 The battery row refreshes about every two seconds. Millivolts show the latest
@@ -431,10 +447,12 @@ key mask in hex. Volume Up, Volume Down, Power and Home set bits 0 through 3
 respectively. Release all keys after the picker, then press each key separately
 and watch its label change from RELEASED to PRESSED.
 
-On any screen, tap **Restart**, then **Cancel** to stay on the current
-screen or the red **Restart** button to return to the picker. Without touch,
-press and release Power to open the prompt. Press and release Home to cancel
-or Volume Up to confirm. A hung kernel still requires a hardware restart.
+Hold Power for two seconds and release to open the power menu. Choose
+**Sleep**, **Restart** or **Cancel**. Restart asks for confirmation and
+clears RAM files and loaded apps. Tap the red **Restart** to return to the
+picker. Without touch, hold Power again for two seconds to open confirmation,
+then repeat once more to confirm. Release between holds. Home cancels
+either screen. A hung kernel still requires a hardware restart.
 
 ## Diagnose a failure
 

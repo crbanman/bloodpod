@@ -8,6 +8,9 @@ priv const DIM_AFTER: u32 = 30_000_000
 priv const SLEEP_AFTER: u32 = 60_000_000
 priv const DIMMED: u32 = 1
 priv const ASLEEP: u32 = 2
+priv const MANUAL_SLEEP: u32 = 3
+
+priv fn light_sleeping(mode: u32) -> bool { mode == ASLEEP || mode == MANUAL_SLEEP }
 
 // Zero reads the level. Tagged control writes carry the wire byte in
 // their low byte, so switching off is distinct from a level read.
@@ -17,7 +20,7 @@ priv const LIGHT_ON: u32 = 0x205
 priv const READ_CONTROL: u32 = 0x300
 
 priv fn light_dark(s: [u32]) -> bool {
-    s[2] == ASLEEP || s[8] == LIGHT_OFF || s[6] == LIGHT_OFF || s[6] == LIGHT_ON
+    light_sleeping(s[2]) || s[8] == LIGHT_OFF || s[6] == LIGHT_OFF || s[6] == LIGHT_ON
 }
 
 // Hold capture through drags, overlapping keys and delayed PMU readback.
@@ -57,7 +60,7 @@ priv fn light_request(s: [u32], now: u32) -> u32 {
     if s[3] != 0 && now - s[7] < 2_000_000 { return LIGHT_WAIT }
     if s[6] >= LIGHT_OFF { return READ_CONTROL }
     if s[3] != 0 || s[0] == 0 || s[6] != 0 { return 0 }
-    if s[2] == ASLEEP {
+    if light_sleeping(s[2]) {
         if s[8] == 0 { return READ_CONTROL }
         if s[8] == LIGHT_OFF { return LIGHT_WAIT }
         return LIGHT_OFF

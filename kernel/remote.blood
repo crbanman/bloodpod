@@ -39,14 +39,15 @@ priv fn remote_sample(mut remote: [u32], state: [u32], touch: [u32], now: u32) -
     remote[0] = 0
     let busy = state[0] != 0 || state[2] != 0 || !controls_ready(state) || touch[1] & CONTACT != 0
     let occupied = held == 0 && (state[7] != 0 || state[5] & 15 != 0 || touch[8] & CONTACT != 0)
-    let expired = held != 0 && now - remote[2] >= 2_000_000
+    let limit = if held == POWER { POWER_HOLD + 1_000_000 } else { 2_000_000u32 }
+    let expired = held != 0 && now - remote[2] >= limit
     if busy || occupied || expired || pending == ABANDON {
         remote[1] = 0
         remote[3] = INTERRUPTED
     } else if pending == RELEASE {
         remote[1] = 0
         // The dedicated USB restart waits for its status handshake.
-        remote[3] = if state[5] & CONFIRM != 0 { RESTART_BLOCKED } else { 0 }
+        remote[3] = if state[5] & (CHECK_RESTART | CONFIRM) == CHECK_RESTART | CONFIRM { RESTART_BLOCKED } else { 0 }
     } else if pending != 0 {
         remote[1] = pending
         remote[2] = now

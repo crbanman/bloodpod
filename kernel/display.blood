@@ -32,7 +32,6 @@ priv fn layout(mut frame: [u32]) {
     rect(mut frame, 0, 0, 320, 480, BACKGROUND)
     wordmark(mut frame)
     rect(mut frame, 16, 65, 288, 1, RULE)
-    rect(mut frame, 16, 338, 288, 1, RULE)
 }
 
 // Compare with this scanout page, which can skip several updates. While
@@ -52,8 +51,8 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
         page[16+i] = word
     }
     if full {
-        rect(mut frame, 12, 66, 296, 272, BACKGROUND)
-        if system && controls & PROMPT == 0 { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
+        rect(mut frame, 12, 66, 296, if controls & GRID_SLOT != 0 { GRID_HEIGHT } else { 272u64 }, BACKGROUND)
+        if system { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
         // Reverse-video cells share a margin. Draw it before their ink.
         for i in 1u32..(count+1) {
             let word = d[PUBLISHED+i]
@@ -66,8 +65,8 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
     for i in 1u32..(count+1) {
         let word = d[PUBLISHED+i]
         if !full && rows & (1 << ((word >> 9 & 511)/20)) == 0 { continue }
-        if (word >> 9 & 511) >= 416 {
-            if controls & PROMPT == 0 { footer_draw(mut frame, word) }
+        if system && (word >> 9 & 511) >= 416 {
+            footer_draw(mut frame, word)
             continue
         }
         let reverse = word >> 21 & 7 == 3
@@ -105,48 +104,43 @@ pub fn paint(
     let changed = 0xffffffffu32
     if page[0] != 0 { changed = controls ^ (page[0] - 1) }
     page[0] = controls + 1
-    if changed == 0xffffffff {
+    let switched = changed & SCREEN != 0
+    if changed & VIEW_PAGE != 0 {
         layout(mut frame)
-    } else if changed & SCREEN != 0 {
-        rect(mut frame, 242, 13, 66, 42, BACKGROUND)
-        rect(mut frame, 12, 66, 296, 272, BACKGROUND)
-    }
-    if changed & SCREEN != 0 {
-        if changed & (FILES | DECK) != 0 {
-            rect(mut frame, 16, 338, 288, 142, BACKGROUND)
-            rect(mut frame, 16, 338, 288, 1, RULE)
+        if controls & PROMPT == 0 {
+            if controls & (GRID_SLOT | CONSOLE) == 0 { rect(mut frame, 16, 338, 288, 1, RULE) }
+            if controls & SCREEN == 0 {
+                home_layout(mut frame)
+                line(mut frame, 18, b" hold power 2s for menu ", QUIET)
+            }
         }
-        if controls & SCREEN == 0 {
-            home_layout(mut frame)
-        }
-        // A reused page can have the same prompt over a different screen.
         changed = 0xffffffff
     }
-    navigation(mut frame, controls, changed)
-    if controls & (FILES | DECK) != 0 && controls & PROMPT != 0 && changed & (SCREEN | PROMPT) != 0 {
-        rect(mut frame, 16, 66, 288, 272, BACKGROUND)
-        rect(mut frame, 16, 338, 288, 1, RULE)
-        if controls & DECK != 0 { stamp(mut frame, 3, b"DECK                    ", 4) }
-        else { stamp(mut frame, 3, b"FILES                   ", 5) }
-    }
-    if controls & (DECK | PROMPT) == DECK {
-        if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[DECK_LOG + VERSION] {
-            deck_layout(mut frame, log[DECK_LOG..], (controls & APP_KEY) >> 24)
-            page[15] = log[DECK_LOG + VERSION]
-        }
-    } else if controls & (FILES | PROMPT) == FILES {
-        if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[FILE_LOG + REVISION] {
-            file_layout(mut frame, log[FILE_LOG..], (controls & APP_KEY) >> 24)
-            page[15] = log[FILE_LOG + REVISION]
-        }
-    } else if changed & (PROMPT | PANEL_KEYS | SCREEN | SOUND_MASK | PRESS_PLAY) != 0 { restart_panel(mut frame, controls, changed) }
-    if controls & GRID != 0 {
-        let fresh = changed & (SCREEN | PROMPT) != 0
-        if fresh || page[1] != log[DECK_LOG+VERSION] {
-            grid_layout(mut frame, log[DECK_LOG..], mut page, controls, fresh)
-            page[1] = log[DECK_LOG+VERSION]
+    if controls & PROMPT != 0 {
+        if changed & (VIEW_PAGE | PANEL_KEYS) != 0 { power_panel(mut frame, controls) }
+    } else {
+        navigation(mut frame, controls, changed)
+        if controls & DECK != 0 {
+            if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[DECK_LOG + VERSION] {
+                deck_layout(mut frame, log[DECK_LOG..], (controls & APP_KEY) >> 24)
+                page[15] = log[DECK_LOG + VERSION]
+            }
+        } else if controls & FILES != 0 {
+            if changed & (SCREEN | PROMPT | APP_KEY) != 0 || page[15] != log[FILE_LOG + REVISION] {
+                file_layout(mut frame, log[FILE_LOG..], (controls & APP_KEY) >> 24)
+                page[15] = log[FILE_LOG + REVISION]
+            }
+        } else if controls & SCREEN == 0 && changed & (SCREEN | SOUND_MASK | PRESS_PLAY) != 0 {
+            if controls & SOUND_MASK != 0 { sound_button(mut frame, controls) }
+            else { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
+        } else if controls & GRID != 0 {
+            let fresh = changed & (SCREEN | PROMPT) != 0
+            if fresh || page[1] != log[DECK_LOG+VERSION] {
+                grid_layout(mut frame, log[DECK_LOG..], mut page, controls, fresh)
+                page[1] = log[DECK_LOG+VERSION]
+            }
         }
     }
     rect(mut frame, 222, 27, 14, 14, if phase == 0 { RULE } else { ACCENT })
-    if changed & SCREEN != 0 { 2 } else { 0 }
+    if switched { 2 } else { 0 }
 }

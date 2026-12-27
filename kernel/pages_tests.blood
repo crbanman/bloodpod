@@ -17,6 +17,9 @@ test "app maps exchange physical frames and keep staging privileged and execute-
     for swap in 0u32..2 {
         let tables = [0u32; 9216]
         assert(build_pages(mut tables[..], layout[..], swap) != 0)
+        let base = if swap == 0 { layout[3] } else { layout[12] }
+        let dsi = (tables[DSIM >> 20] - base - 1) >> 2
+        assert(tables[dsi] == DSIM | 0x13 && tables[dsi+1] == 0)
         for i in 0u32..2 {
             assert(tables[4096+18+i] == APP_BASE + swap*APP_BYTES + i*PAGE + 0x26e)
             assert(tables[4096+20+i] == APP_BASE + (1-swap)*APP_BYTES + i*PAGE + 0x53)

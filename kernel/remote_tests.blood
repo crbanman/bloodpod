@@ -61,17 +61,21 @@ test "an expired USB hold cancels across timer wrap and cannot confirm a restart
     let audio = [0u32; 18]
     remote[0] = POWER
     dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0xffffffff, 4, 1)
-    assert(state[5] == POWER | RESTART)
-    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1999999, 4, 1)
+    assert(state[5] == POWER)
+    dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2999999, 4, 1)
     assert(remote[3] == INTERRUPTED && state[5] == 0)
-    state[5] = PROMPT
-    for sample in [VOLUME_UP, 0x80e001b8u32] {
+    state[5] = PROMPT | CHECK_RESTART
+    for sample in [0x80e001b8u32, POWER] {
         remote[0] = sample
-        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2000000, 4, 1)
+        dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 3000000, 4, 1)
+        if sample == POWER {
+            dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 5000000, 4, 1)
+        }
         assert(state[5] & CONFIRM != 0)
         remote[0] = RELEASE
-        assert(dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2010000, 4, 1) == 1)
-        assert(remote[3] == RESTART_BLOCKED && state[5] == PROMPT)
+        let now = if sample == POWER { 5200000u32 } else { 3000000u32 }
+        assert(dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], now, 4, 1) == 1)
+        assert(remote[3] == RESTART_BLOCKED && state[5] == PROMPT | CHECK_RESTART)
     }
 }
 

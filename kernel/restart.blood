@@ -1,77 +1,74 @@
-// The confirmation row sits below the original button. Repeating a tap
-// at the same position cannot confirm a restart.
-priv const RESTART_Y: u64 = 358
+// The destructive action never occupies the same pixels as the
+// menu entry that opened it.
+priv const SLEEP_Y: u64 = 146
+priv const RESTART_Y: u64 = 210
+priv const CANCEL_Y: u64 = 274
 priv const CHOICE_Y: u64 = 416
 priv const BUTTON_HEIGHT: u64 = 48
 priv const CHOICE_WIDTH: u64 = 136
 priv const CONFIRM_X: u64 = 168
 
-priv fn panel_target(prompt: bool, position: u32, pad: u64) -> u32 {
-    if !prompt {
-        if inside(position, 16, RESTART_Y, 288, BUTTON_HEIGHT, pad) { return RESTART }
-    } else {
+priv fn panel_target(check: bool, position: u32, pad: u64) -> u32 {
+    if check {
         if inside(position, 16, CHOICE_Y, CHOICE_WIDTH, BUTTON_HEIGHT, pad) { return DISMISS }
-        // Keep the destructive confirmation inside its painted bounds throughout.
         if inside(position, CONFIRM_X, CHOICE_Y, CHOICE_WIDTH, BUTTON_HEIGHT, 0) { return CONFIRM }
+    } else {
+        if inside(position, 16, SLEEP_Y, 288, BUTTON_HEIGHT, pad) { return PRESS_SLEEP }
+        if inside(position, 16, RESTART_Y, 288, BUTTON_HEIGHT, pad) { return CONFIRM }
+        if inside(position, 16, CANCEL_Y, 288, BUTTON_HEIGHT, pad) { return DISMISS }
     }
     0
 }
 
-// System controls get first refusal. The foreground never receives a
-// confirmation gesture or the release of a captured key.
 priv fn route(view: u32, input: Input) -> u32 {
-    let base = view & (SCREEN | PROMPT)
-    let prompt = base & PROMPT != 0
-    let armed = view & PANEL_KEYS
+    let base = view & VIEW_PAGE
     if input.kind == CANCEL { return base }
-    if input.kind == KEY_DOWN {
-        if prompt {
-            if input.value == VOLUME_UP { return base | CONFIRM }
-            return base | DISMISS
-        }
-        if input.value == POWER { return base | RESTART }
+    if base & PROMPT == 0 { return foreground(view, input) }
+    let check = base & CHECK_RESTART != 0
+    let armed = view & PANEL_KEYS
+    if input.kind == DOWN { return base | panel_target(check, input.value, 0) }
+    if input.kind == MOVE && panel_target(check, input.value, TOUCH_SLOP) == armed { return view }
+    if input.kind == LIFT {
+        if armed == PRESS_SLEEP { return SLEEP_NOW }
+        if armed == DISMISS { return base & SCREEN }
+        if armed == CONFIRM { return if check { REBOOT } else { base | CHECK_RESTART } }
     }
-    if input.kind == DOWN && (prompt || base & (FILES | DECK) == 0) {
-        let hit = panel_target(prompt, input.value, 0)
-        if hit != 0 { return base | hit }
-    }
-    if armed != 0 {
-        if input.kind == MOVE && panel_target(prompt, input.value, TOUCH_SLOP) == armed { return view }
-        if input.kind == LIFT || input.kind == KEY_UP {
-            if armed == RESTART { return base | PROMPT }
-            if armed == DISMISS { return base & SCREEN }
-            if armed == CONFIRM { return REBOOT }
-        }
-        return base
-    }
-    if prompt { return base }
-    foreground(view, input)
+    base
 }
 
-priv fn panel_button(mut frame: [u32], button: u32, pressed: bool) {
-    let top = if button == RESTART { RESTART_Y } else { CHOICE_Y }
-    let left = if button == CONFIRM { CONFIRM_X } else { 16u64 }
-    let width = if button == RESTART { 288u64 } else { CHOICE_WIDTH }
-    let label = if button == DISMISS { b"CANCEL " } else { b"RESTART" }
-    let count = if button == DISMISS { 6u64 } else { 7u64 }
-    let paper = if pressed { FOREGROUND } else if button == CONFIRM { ACCENT } else { SURFACE }
-    let ink = if pressed || button == CONFIRM { BACKGROUND } else { FOREGROUND }
+priv fn panel_button(mut frame: [u32], view: u32, button: u32, top: u64) {
+    let check = view & CHECK_RESTART != 0
+    let pressed = view & button != 0
+    let danger = check && button == CONFIRM
+    let left = if danger { CONFIRM_X } else { 16u64 }
+    let width = if check { CHOICE_WIDTH } else { 288u64 }
+    let label = if button == PRESS_SLEEP { b"SLEEP  " } else if button == DISMISS { b"CANCEL " } else { b"RESTART" }
+    let count = if button == PRESS_SLEEP { 5u64 } else if button == DISMISS { 6u64 } else { 7u64 }
+    let paper = if pressed { FOREGROUND } else if danger { ACCENT } else { SURFACE }
+    let ink = if pressed || danger { BACKGROUND } else { FOREGROUND }
     rect(mut frame, left, top, width, BUTTON_HEIGHT, paper)
     let text = left + (width - 12 * count) / 2 + 1
-    if button == RESTART {
-        text += 16
-        let accent = if pressed { BACKGROUND } else { ACCENT }
-        // Power symbol, aligned to the label's cap height.
-        let rows = [0x010u32, 0x054, 0x092, 0x111, 0x111, 0x101, 0x082, 0x044, 0x038]
-        for y in 0..9 {
-            for x in 0..9 {
-                if rows[y] & (0x100u32 >> x.to_u32()) != 0 {
-                    rect(mut frame, text - 32 + x * 2, top + 15 + y * 2, 2, 2, accent)
-                }
-            }
-        }
-    }
     for i in 0..count { letter(mut frame, text + i * 12, top + 17, label[i], ink, paper) }
+}
+
+priv fn power_panel(mut frame: [u32], view: u32) {
+    if view & CHECK_RESTART != 0 {
+        stamp(mut frame, 3, b"RESTART?                ", 8)
+        line(mut frame, 6, b"Restart clears RAM files", FOREGROUND)
+        line(mut frame, 7, b"and loaded apps.        ", FOREGROUND)
+        line(mut frame, 17, b"hold power 2s to confirm", QUIET)
+        line(mut frame, 18, b"press home to cancel    ", QUIET)
+        panel_button(mut frame, view, DISMISS, CHOICE_Y)
+        panel_button(mut frame, view, CONFIRM, CHOICE_Y)
+    } else {
+        stamp(mut frame, 3, b"POWER                   ", 5)
+        line(mut frame, 5, b"wake with power or home ", QUIET)
+        panel_button(mut frame, view, PRESS_SLEEP, SLEEP_Y)
+        panel_button(mut frame, view, CONFIRM, RESTART_Y)
+        panel_button(mut frame, view, DISMISS, CANCEL_Y)
+        line(mut frame, 17, b"hold power 2s for prompt", QUIET)
+        line(mut frame, 18, b"press home to cancel    ", QUIET)
+    }
 }
 
 priv fn sound_button(mut frame: [u32], view: u32) {
@@ -87,27 +84,4 @@ priv fn sound_button(mut frame: [u32], view: u32) {
         rect(mut frame, start - 29, CHOICE_Y + 15 + row * 2, 3 + half * 3, 2, if pressed { BACKGROUND } else { ACCENT })
     }
     for i in 0..11 { letter(mut frame, start + i * 12, CHOICE_Y + 17, label[i], ink, paper) }
-}
-
-priv fn restart_panel(mut frame: [u32], view: u32, changed: u32) {
-    let prompt = view & PROMPT != 0
-    if changed & (PROMPT | SCREEN | SOUND_MASK) != 0 {
-        rect(mut frame, 16, 340, 288, 140, BACKGROUND)
-        if prompt {
-            line(mut frame, 17, b"        RESTART?        ", FOREGROUND)
-            let home = b"home"
-            let up = b"volume +"
-            for i in 0..4 { letter(mut frame, 61 + i * 12, 390, home[i], QUIET, BACKGROUND) }
-            for i in 0..8 { letter(mut frame, 189 + i * 12, 390, up[i], QUIET, BACKGROUND) }
-        } else if view & (SYSTEM | SOUND_MASK) == 0 {
-            line(mut frame, 20, b"     or press power     ", QUIET)
-        }
-    }
-    if !prompt {
-        panel_button(mut frame, RESTART, view & RESTART != 0)
-        if view & SOUND_MASK != 0 { sound_button(mut frame, view) }
-    } else {
-        if changed & (PROMPT | DISMISS) != 0 { panel_button(mut frame, DISMISS, view & DISMISS != 0) }
-        if changed & (PROMPT | CONFIRM) != 0 { panel_button(mut frame, CONFIRM, view & CONFIRM != 0) }
-    }
 }

@@ -11,7 +11,7 @@
 .equ LIGHT_WORDS, 10
 .equ IDLE_WORDS, 12
 .global DISPLAY_WORDS
-.equ DISPLAY_WORDS, 12
+.equ DISPLAY_WORDS, 16
 .global AUDIO_WORDS
 .equ AUDIO_WORDS, 18
 .global DECK_WORDS
@@ -191,6 +191,8 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0x80000
+    beq panel_status
     cmp r0, #0x70000
     beq launch_app
     cmp r0, #0x60000
@@ -233,6 +235,13 @@ storage:
     mov r1, #16
     bl storage_report
     add sp, sp, #32
+    b transmit
+panel_status:
+    ldr r0, =usb_tx
+    mov r1, #16
+    ldr r2, =display_state
+    ldr r3, =DISPLAY_WORDS
+    bl panel_report
     b transmit
 benchmark:
     ldr r0, =snapshot

@@ -68,7 +68,7 @@ pub fn app_turn(
         if d[PANEL_RUN] != 0 { clear_panel(mut d, 0) }
         return draw
     }
-    if !grid && state[5] & PROMPT != 0 { return draw }
+    if state[5] & PROMPT != 0 { return draw }
     let start = (app-1)*(APP_BYTES/4)
     // On initial timer timeout the fixed, bounded apps still provide
     // diagnostics. Never run a USB image without IRQ preemption.
@@ -149,12 +149,13 @@ priv fn allowed_draw(word: u32, button: bool) -> bool {
 
 // Normal and reverse-video cells on a 24-column grid. The stamp
 // background extends four pixels above and to the left of each glyph.
-priv fn allowed_cell(word: u32) -> bool {
+priv fn allowed_cell(word: u32, screen: u32) -> bool {
     let x = word & 511
     let y = word >> 9 & 511
     let style = word >> 18 & 63
+    let bottom = if screen & GRID_SLOT != 0 { 442u32 } else { 302u32 }
     return (style < 7 || style == 24) && x >= 16 && x <= 292 && (x-16)%12 == 0 &&
-        y >= 82 && y <= 302 && (y-82)%20 == 0
+        y >= 82 && y <= bottom && (y-82)%20 == 0
 }
 
 // Commit a whole list while user mode is stopped. Scanout and repaint
@@ -177,7 +178,7 @@ pub fn app_result(
     for i in 1u32..(count+1) {
         let word = page[64+i]
         let valid = if spec.screen == DECK { allowed_draw(word, spec.view == PANEL_VIEW && spec.grants & USE_INPUT != 0) }
-            else { allowed_cell(word) || (spec.grants & USE_BACKLIGHT != 0 && allowed_footer(word)) }
+            else { allowed_cell(word, spec.screen) || (spec.grants & USE_BACKLIGHT != 0 && allowed_footer(word)) }
         if !valid { return stop_app(mut d, mut state, 10) }
         d[PUBLISHED+i] = word
     }

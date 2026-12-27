@@ -45,13 +45,14 @@ test "a stable restart release bypasses even a full queue" {
     let audio = [0u32; 18]
     let touch = [0u32; 10]
     s[3] = CONTROLS_READY
-    s[5] = CONSOLE | PROMPT
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0, 0, 1)
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 50000, 0, 1) == 1)
-    assert(s[5] == CONSOLE | PROMPT | CONFIRM | VOLUME_UP)
-    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 100000, 4, 1)
+    s[5] = CONSOLE | PROMPT | CHECK_RESTART
+    for now in [0u32, 50000, 2050000] {
+        dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], now, 4, 5)
+    }
+    assert(s[5] == CONSOLE | PROMPT | CHECK_RESTART | CONFIRM | POWER)
+    dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2100000, 4, 1)
     for i in 0u32..EVENT_CAPACITY { assert(post(mut q[..], TOUCH_EVENT, i)) }
-    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 150000, 4, 1) == 2)
+    assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 2150000, 4, 1) == 2)
     assert(q[1] == EVENT_CAPACITY)
 }
 
@@ -63,17 +64,17 @@ test "a button interrupts a confirmation tap even on the turn the finger lifts" 
     let audio = [0u32; 18]
     let touch = [0u32; 10]
     s[3] = CONTROLS_READY
-    s[5] = PROMPT
+    s[5] = PROMPT | CHECK_RESTART
     touch[1] = 0x80e001b8
     dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 0, 4, 1)
-    assert(s[5] == PROMPT | CONFIRM)
+    assert(s[5] == PROMPT | CHECK_RESTART | CONFIRM)
     dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 10000, 0, 1)
     touch[1] = 0
     assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 70000, 0, 1) == 1)
-    assert(s[5] == PROMPT | VOLUME_UP)
+    assert(s[5] == PROMPT | CHECK_RESTART | VOLUME_UP)
     dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 80000, 4, 1)
     assert(dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 130000, 4, 1) == 1)
-    assert(s[5] == PROMPT)
+    assert(s[5] == PROMPT | CHECK_RESTART)
 }
 
 test "waking cannot confirm restart even with a held button and overlapping touch" {
@@ -84,11 +85,11 @@ test "waking cannot confirm restart even with a held button and overlapping touc
     let light = [0u32; 10]
     let audio = [0u32; 18]
     state[3] = CONTROLS_READY
-    state[5] = SYSTEM | PROMPT
+    state[5] = SYSTEM | PROMPT | CHECK_RESTART
     light_reply(mut light[..], 0, 96, 0)
     light[2] = ASLEEP
     light[8] = LIGHT_OFF
-    // Volume Up would normally confirm on release. Hold past debounce.
+    // Hold the wake key past debounce and touch the destructive button.
     dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 1, 0, 1)
     assert(light[2] == 0 && light[9] == 1)
     light_reply(mut light[..], LIGHT_ON, 0, 2)
@@ -97,7 +98,7 @@ test "waking cannot confirm restart even with a held button and overlapping touc
         touch[1] = if now == 240000 { FINGER_END } else { 0x80e001b8 }
         let bank = if now == 60000 { 0u32 } else { 4u32 }
         let action = dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], now, bank, 1)
-        assert(action & 2 == 0 && state[5] == SYSTEM | PROMPT && state[7] == 0)
+        assert(action & 2 == 0 && state[5] == SYSTEM | PROMPT | CHECK_RESTART && state[7] == 0)
     }
     assert(light[9] == 0)
     for sample in [HOME, RELEASE] {
@@ -105,4 +106,30 @@ test "waking cannot confirm restart even with a held button and overlapping touc
         dispatch(mut state[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 250000, 4, 1)
     }
     assert(state[5] == SYSTEM)
+}
+
+test "explicit sleep ignores touch and volume until Power resumes or Home leaves" {
+    let s = [0u32; 15]
+    let q = [0u32; 10]
+    let touch = [0u32; 10]
+    let remote = [0u32; 5]
+    let light = [0u32; 10]
+    let audio = [0u32; 18]
+    s[3] = CONTROLS_READY
+    s[5] = SYSTEM
+    light_reply(mut light[..], 0, 96, 0)
+    for key in [POWER, HOME] {
+        for sample in [POWER, RELEASE, VOLUME_UP, RELEASE, 0x811801b8u32, RELEASE] {
+            remote[0] = sample
+            dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 10, 4, 1)
+            if sample != POWER { assert(light[2] == MANUAL_SLEEP && s[5] == SYSTEM) }
+        }
+        assert(light_request(light[..], 11) == READ_CONTROL)
+        for sample in [key, RELEASE] {
+            remote[0] = sample
+            dispatch(mut s[..], mut q[..], mut touch[..], mut remote[..], mut light[..], mut audio[..], 12, 4, 1)
+        }
+        assert(light[2] == 0 && s[7] == 0)
+        assert(s[5] == (if key == POWER { SYSTEM } else { 0u32 }))
+    }
 }

@@ -36,7 +36,7 @@ end
 
 set {unsigned int}$blob = 48612
 # Start 50 ms earlier so the reset deadline coincides with the original
-# console timer sample. Use the wait to exercise real button dispatch.
+# console timer sample. Use the wait to exercise touch dispatch.
 set {unsigned int}$timer = *(unsigned int*)$timer - 50000
 set $reset_start = *(unsigned int*)$timer
 set $pc = (unsigned int)&_start
@@ -52,7 +52,7 @@ if *(unsigned int*)$gpio != 0xa0500 || *(unsigned int*)0x3c500058 != 0xffffffef 
 end
 set {unsigned int}$timer = $reset_start + 50000
 check_frame
-open_console 0x06000002
+open_console
 if *(unsigned int*)$s != 1 || *(unsigned int*)$timer - $reset_start != 200000 || $r5 != 9
     echo Expected a paint and touch resume at the reset deadline\n
     quit 1
@@ -142,12 +142,13 @@ dump binary memory ready.xrgb $fb $end
 
 # Open and dismiss the system prompt without leaving the foreground screen.
 set {unsigned int}$wdt = 0
-set {unsigned int}($s + 4) = 0x80e00180
-expect_view 0x900
+set ((unsigned int*)&event_state)[5] = 0x500
+set {unsigned int}($s + 4) = 0x80e000ea
+expect_view 0x2500
 lift
-expect_view 0x500
+expect_view 0xd00
 set {unsigned int}($s + 4) = 0x804001b8
-expect_view 0x1500
+expect_view 0x1d00
 lift
 expect_view 0x100
 if *(unsigned int*)$wdt != 0
@@ -168,5 +169,17 @@ source ../tests/battery.gdb
 set {unsigned int}$timer = $reset_start + 1200000
 expect_view 0x200
 dump binary memory system.xrgb $fb $end
-# Volume Down switches directly back to Console.
-open_console 0x202
+# Volume Down stays in System. Use the Home button to return to the launcher.
+set {unsigned int}$bank12 = 0
+check_frame
+set {unsigned int}$timer = *(unsigned int*)$timer + 50000
+expect_view 0x202
+set {unsigned int}$bank12 = 1
+check_frame
+set {unsigned int}$timer = *(unsigned int*)$timer + 50000
+expect_view 0x200
+set {unsigned int}($s + 4) = 0x81100020
+expect_view 0x40000200
+lift
+expect_view 0
+open_console

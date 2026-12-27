@@ -187,7 +187,9 @@ poll_power:
     ldr r0, =battery_state
     ldr r1, =BATTERY_WORDS
     ldr r2, [r4]
-    push {r2, r3}              @ Timer F and alignment padding
+    ldr r3, =display_state
+    ldr r3, [r3, #48]           @ Panel phase interlocks backlight enable
+    push {r2, r3}
     ldr r2, =backlight_state
     ldr r3, =LIGHT_WORDS
     bl power_poll
@@ -290,11 +292,17 @@ redraw:
     ldm r0, {r6, r7}
     ldr r0, =remote_input
     str r7, [r0, #16]          @ Logical screen, even while waiting for scanout
+    ldr r0, =backlight_state
+    ldr r1, =LIGHT_WORDS
+    ldr r2, =panel_saved
+    ldr r3, =PANEL_WORDS
+    push {r0-r3}
     ldr r0, =display_state
     ldr r1, =DISPLAY_WORDS
     mov r2, r8
     mov r3, r5
     bl display_poll
+    add sp, sp, #16
     cmp r0, #0
     bne draw
 
@@ -372,6 +380,9 @@ silence_audio:
 .equ LINK_WORDS, 33 * 4
 audio_links:
     .space LINK_WORDS * 4
+.equ PANEL_WORDS, 48 + 3 * 256  @ Controller registers and RGB lookup tables
+panel_saved:
+    .space PANEL_WORDS * 4
 .balign 4
 boot_history:
     .space HISTORY_WORDS * 4
@@ -385,7 +396,7 @@ event_state:
     .space 16              @ Button debounce
 console_state:
     .space 8               @ Phase and display word
-    .space 8               @ Home press time and input capture
+    .space 8               @ Power press time and input capture
 last_sample:
     .space 4
 .global uptime_seconds

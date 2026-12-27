@@ -91,6 +91,9 @@ test "Stats opens locally, ignores invisible shortcuts and returns to the grid" 
     assert(deck_exchange(mut log[..], mut tx[..], 0x76c0, 0x4142, 0, 3) == 16)
     assert(deck_exchange(mut log[..], mut tx[..], 0x74c0, 0, 255, 4) == 16)
     assert(log[LIGHT+2] == 0 && log[DECK_LOG+STATS] == 1)
+    log[LIGHT+2] = MANUAL_SLEEP
+    assert(deck_exchange(mut log[..], mut tx[..], 0x74c0, 0, 255, 5) == 16)
+    assert(log[LIGHT+2] == MANUAL_SLEEP)
     assert(deck_target((80 << 16) | 440, 0) == BACK && deck_target((230 << 16) | 440, 0) == HOLD_KEY)
     state[5] = DECK | (1 << 24)
     let _ = deck_poll(mut state[..], mut log[DECK_LOG..], 5)

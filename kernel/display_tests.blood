@@ -94,7 +94,7 @@ test "reusing a page across skipped states matches a fresh layout" {
     let page = [0u32; 272]
     let touch = [0u32; 10]
     let log = empty_log()
-    for view in [SYSTEM | PROMPT, CONSOLE | PROMPT, CONSOLE, CONSOLE, SYSTEM, SYSTEM, SYSTEM | PROMPT, SYSTEM] {
+    for view in [SYSTEM | PROMPT, SYSTEM | PROMPT | CHECK_RESTART, CONSOLE | PROMPT, CONSOLE, CONSOLE, SYSTEM, SYSTEM, SYSTEM | PROMPT, SYSTEM] {
         let version = log[DECK_LOG+VERSION]
         grid_sample(mut log[..], view, 48+version, version & 1)
         let blank = [0u32; 272]
@@ -122,4 +122,24 @@ test "Console can change text, remove stamps or move a cell between paints of on
         let _ = paint(mut expected.items.slice_mut(0, 320*480), 0, CONSOLE, 0, mut blank[..], [], log[..], 0)
         assert(frame == expected)
     }
+}
+
+test "a grid app can draw and receive taps in the former restart row" {
+    let screen = app_spec(BITS_APP).screen
+    let frame = Vec.filled(320 * 480, 0u32)
+    let page = [0u32; 272]
+    let log = empty_log()
+    let word = 16u32 | (442 << 9) | (3 << 21) | (65 << 24)
+    assert(allowed_cell(word, screen) && !allowed_cell(word, SYSTEM))
+    assert(!allowed_cell(16 | (462 << 9), screen))
+    assert(navigation_target(screen, (16 << 16) | 442, 0) == GRID_CONTACT)
+    log[DECK_LOG+MAPPED] = BITS_APP
+    log[DECK_LOG+PUBLISHED] = 1
+    log[DECK_LOG+PUBLISHED+1] = word
+    let _ = paint(mut frame.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
+    assert(frame[438*320+12] == ACCENT)
+    log[DECK_LOG+VERSION] += 1
+    log[DECK_LOG+PUBLISHED] = 0
+    let _ = paint(mut frame.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
+    assert(frame[438*320+12] == BACKGROUND)
 }

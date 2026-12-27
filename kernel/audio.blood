@@ -1,6 +1,6 @@
 // USB report: phase, result, pinned upload ID, speaker requested, chip,
 // stereo frames, DMA microseconds, error detail. Private state starts at 8.
-priv const AUDIO: u32 = DISPLAY + 12
+priv const AUDIO: u32 = DISPLAY + 16
 priv const CODEC: u32 = 0x4a
 priv const AMP: u32 = 0x76
 priv const PLAYING: u32 = 10

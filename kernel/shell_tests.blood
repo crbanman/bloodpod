@@ -16,13 +16,13 @@ test "a tap activates on lift and cannot rearm by dragging back or recovering fr
     assert(route_touch(mut state[..], CONSOLE, tile, 0x81100020) == CONSOLE)
 }
 
-test "a short Home press returns across timer wrap but inspecting an error stays in the console" {
+test "Home returns on release regardless of duration or timer wrap" {
     let state = [0u32; 8]
     state[3] = CONTROLS_READY
     assert(route_buttons(mut state[..], CONSOLE, 0, HOME, 0xfffffff0) == CONSOLE)
     assert(route_buttons(mut state[..], CONSOLE, HOME, 0, 100000) == 0)
     assert(route_buttons(mut state[..], CONSOLE, 0, HOME, 200000) == CONSOLE)
-    assert(route_buttons(mut state[..], CONSOLE, HOME, 0, 800000) == CONSOLE)
+    assert(route_buttons(mut state[..], CONSOLE, HOME, 0, 800000) == 0)
 }
 
 test "Deck and Console activate only on their own tile" {
@@ -41,13 +41,14 @@ test "Deck and Console activate only on their own tile" {
 
 test "restart needs a separate confirmation tap and never follows a slide between buttons" {
     let state = [0u32; 8]
-    let first = 0x80e00180u32
+    let first = 0x80e000eau32
     let yes = 0x80e001b8u32
     let no = 0x804001b8u32
     for screen in [0u32, CONSOLE, SYSTEM] {
-        let prompt = screen | PROMPT
-        assert(route_touch(mut state[..], screen, 0, first) == screen | RESTART)
-        assert(route_touch(mut state[..], screen | RESTART, first, 0) == prompt)
+        let menu = screen | PROMPT
+        let prompt = menu | CHECK_RESTART
+        assert(route_touch(mut state[..], menu, 0, first) == menu | CONFIRM)
+        assert(route_touch(mut state[..], menu | CONFIRM, first, 0) == prompt)
         assert(route_touch(mut state[..], prompt, 0, first) == prompt)
         assert(route_touch(mut state[..], prompt, first, 0) == prompt)
         assert(route_touch(mut state[..], prompt, 0, yes) == prompt | CONFIRM)
@@ -75,29 +76,43 @@ test "only a tap that stays on the same launcher tile opens a screen" {
     assert(route_touch(mut state[..], SYSTEM | PRESS_HOME, home, 0) == 0)
 }
 
-test "volume shortcuts switch directly and Home cancels the prompt before leaving System" {
+test "volume keys stay local and Home cancels the prompt before leaving System" {
     let state = [0u32; 8]
     state[3] = CONTROLS_READY
     assert(route_buttons(mut state[..], CONSOLE, 0, VOLUME_UP, 0) == CONSOLE)
-    assert(route_buttons(mut state[..], CONSOLE, VOLUME_UP, 0, 50000) == SYSTEM)
-    assert(route_buttons(mut state[..], SYSTEM | PROMPT, 0, HOME, 100000) == SYSTEM | PROMPT | DISMISS)
-    assert(route_buttons(mut state[..], SYSTEM | PROMPT | DISMISS, HOME, 0, 150000) == SYSTEM)
+    assert(route_buttons(mut state[..], CONSOLE, VOLUME_UP, 0, 50000) == CONSOLE)
+    assert(route_buttons(mut state[..], SYSTEM | PROMPT, 0, HOME, 100000) == SYSTEM | PROMPT)
+    assert(route_buttons(mut state[..], SYSTEM | PROMPT, HOME, 0, 150000) == SYSTEM)
     assert(route_buttons(mut state[..], SYSTEM, 0, VOLUME_DOWN, 200000) == SYSTEM)
-    assert(route_buttons(mut state[..], SYSTEM, VOLUME_DOWN, 0, 250000) == CONSOLE)
+    assert(route_buttons(mut state[..], SYSTEM, VOLUME_DOWN, 0, 250000) == SYSTEM)
 }
 
 test "restart tolerates a little drift but confirmation stays strictly inside" {
     let state = [0u32; 8]
-    let first = CONTACT | (160 << 16) | 405
+    let first = CONTACT | (160 << 16) | 257
     let yes = CONTACT | (200 << 16) | 463
-    assert(route_touch(mut state[..], 0, 0, first + 1) == 0)
-    assert(route_touch(mut state[..], 0, first + 1, 0) == 0)
-    assert(route_touch(mut state[..], 0, 0, first) == RESTART)
-    assert(route_touch(mut state[..], RESTART, first, first + 2) == RESTART)
-    assert(route_touch(mut state[..], RESTART, first + 2, 0) == PROMPT)
-    assert(route_touch(mut state[..], PROMPT, 0, yes) == PROMPT | CONFIRM)
-    assert(route_touch(mut state[..], PROMPT | CONFIRM, yes, yes + 1) == PROMPT)
-    assert(route_touch(mut state[..], PROMPT, yes + 1, 0) == PROMPT)
+    let check = PROMPT | CHECK_RESTART
+    assert(route_touch(mut state[..], PROMPT, 0, first + 1) == PROMPT)
+    assert(route_touch(mut state[..], PROMPT, first + 1, 0) == PROMPT)
+    assert(route_touch(mut state[..], PROMPT, 0, first) == PROMPT | CONFIRM)
+    assert(route_touch(mut state[..], PROMPT | CONFIRM, first, first + 2) == PROMPT | CONFIRM)
+    assert(route_touch(mut state[..], PROMPT | CONFIRM, first + 2, 0) == check)
+    assert(route_touch(mut state[..], check, 0, yes) == check | CONFIRM)
+    assert(route_touch(mut state[..], check | CONFIRM, yes, yes + 1) == check)
+    assert(route_touch(mut state[..], check, yes + 1, 0) == check)
+}
+
+test "holding Power across timer wrap opens only one menu and consumes release" {
+    let state = [0u32; 8]
+    state[3] = CONTROLS_READY
+    let view = route_buttons(mut state[..], FILES, 0, POWER, 0xffffffff)
+    assert(power_hold(mut state[..], view, 1999998) == FILES)
+    view = power_hold(mut state[..], view, 1999999)
+    assert(view == FILES | PROMPT)
+    assert(power_hold(mut state[..], view, 5000000) == view)
+    assert(route_buttons(mut state[..], view, POWER, 0, 5000001) == view)
+    let sleep = route(view, Input { kind: DOWN, value: (80 << 16) | 166 })
+    assert(route(sleep, Input { kind: LIFT, value: 0 }) == SLEEP_NOW)
 }
 
 test "Home opens Stats through Deck and leaves the tile gutters inactive" {

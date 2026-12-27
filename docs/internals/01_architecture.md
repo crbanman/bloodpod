@@ -61,15 +61,15 @@ The stack arguments to `paint` are Timer F, the destination's mutable
 history, read-only touch and diagnostics slices and uptime in seconds. The
 [shell](../../kernel/shell.blood) keeps debounced keys in bits 0–3,
 the generic grid slot in bits 4–7, Console and System in bits 8–9 and the
-restart prompt and its controls in bits 10–13. Files and Deck use bits
-22 and 29. Bits 24–27 hold the pressed tile on Home and a local key
+power menu, confirmation page and pressed actions in bits 10–14. Files and
+Deck use bits 22 and 29. Bits 24–27 hold the pressed tile on Home and a local key
 inside a screen. The screen mask alone selects the foreground. Each page remembers
 its own display word plus one (zero means unpainted) and a copy of
 the last validated app display list. Compare with that page's last
 draw so skipped updates cannot leave stale rows. Startup supplies
 the ARM EABI byte fill that Clang uses for padded console rows.
 
-USB request 0x68 returns ten little-endian words. These are paint count,
+USB request 0x68 at index 0 returns ten little-endian words. These are paint count,
 last and peak paint time, last layout and partial times, observed flips,
 last wait, mode (0 single, 1 double, 2 stalled), submitted bank and Timer F.
 Times are microseconds. Request 0x69 returns one elapsed time for a full
@@ -89,7 +89,7 @@ separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
 RAM disk plus metadata and two 36 KiB translation tables with 12 KiB of
 alignment padding between them. The kernel window
 can span four 1 MiB regions. The kernel, display and peripherals together
-need up to 18 coarse tables. Reserve 20 per map for page alignment.
+need up to 19 coarse tables. Reserve 20 per map for page alignment.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build two maps
@@ -141,8 +141,7 @@ always comes from Timer F.
 with a 10 ms timeout before depending on it. Keep the fast tick for PMU
 sequences, touch delays, user slices and 50 ms after transfer activity.
 The timer stays the wake source, so a sleeping screen can add up to one
-long interval before the foreground sees input. USB and display scanout
-stay clocked.
+long interval before the foreground sees input. USB stays clocked.
 
 For a long wait, sample the [peripheral gates](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/cpuidle/cpuidle-s5l8720.c#L28-L46)
 with IRQs masked. Keep full speed when storage, graphics, video decoding
@@ -173,16 +172,17 @@ the [event loop](../../kernel/events.blood). The foreground samples button
 and touch changes and drains the four-entry FIFO with IRQs masked. It paints
 only changed controls and rows. A full queue keeps older events, so the next
 turn compares inputs with the last values dispatched. Physical buttons in
-the restart prompt and USB restart requests bypass the queue.
+the power menu and USB restart requests bypass the queue.
 
 The [input router](../../kernel/input.blood) translates samples into button
 presses and releases, touch down, move, lift and cancellation. A button
 change takes priority over a simultaneous touch. The system reserves Home,
-Power and the [restart prompt](../../kernel/restart.blood). The foreground
-screen receives the remaining events. Navigation takes effect on release
-so Console can show held buttons. A tap starts inside the painted control.
-Allow four pixels of drift beyond its edge before cancelling. Restart
-confirmation stays strictly inside the red button throughout.
+Power and the [power menu](../../kernel/restart.blood). Volume keys have
+no shell action. The foreground stops receiving input while the menu
+is open. Home acts on release so Console can show held buttons.
+A tap starts inside the painted control. Allow four pixels of drift
+beyond its edge before cancelling. Restart confirmation stays strictly
+inside the red button throughout.
 
 ## User execution
 
@@ -243,9 +243,10 @@ The return stub issues an SVC. Only that site can submit the list at
 word 64 (count, then up to 255 commands). Each word packs x and y in
 bits 0–8 and 9–17, palette in 18–20, primitive in 21–23 and glyph or
 column height in 24–31. Before repaint the kernel checks every command
-against the app's bounds and retains a private copy. Grid apps, Console and System
-can draw normal and reverse-video glyphs on grid rows 3–14. System can
-also draw buttons, labels and meter segments in its brightness row.
+against the app's bounds and retains a private copy. Grid apps can draw
+normal and reverse-video glyphs on rows 3–21. Console and System use
+rows 3–14. System can also draw buttons, labels and meter segments
+in its brightness row.
 Each scanout page refreshes only changed rows when geometry and styles
 match. Both charts can draw inside the panel. Only the GPU dashboard
 can draw inside the Hold button. The MMU
@@ -256,7 +257,7 @@ grid for the dashboard.
 The same SVC submits word 63 (0 for no request, 1 for dimmer, 2 for
 brighter). Blood `needs` declarations describe service use. The
 [kernel](../../kernel/system.blood) enforces access after validating
-the whole list. Only foreground System with the restart prompt closed
+the whole list. Only foreground System with the power menu closed
 can request a step. The direction must match a completed tap saved in
 privileged memory for this call, even across preemption. Returning
 consumes the tap. A denied request stops the app with code 12 and
@@ -320,6 +321,8 @@ are active low on pins 74 and 96. Home and Power are active high on 97 and 98.
 [Blood](../../kernel/controls.blood) uses four zeroed words in BSS and waits for
 50 ms of idle input so keys held through the picker cannot trigger a restart.
 
+A short Power release requests manual sleep. A two-second hold opens
+the menu and consumes the release. Each further hold advances one step.
 Restart requires a separate confirmation on release. The confirmation
 button sits outside the initial tap area so a double tap cannot trigger it.
 After confirmation or an acknowledged host restart, startup follows
@@ -371,15 +374,50 @@ on the next available turn. A fault or mismatch delays the next read by
 two seconds. A failed STOP can follow a successful write, so check the
 affected register even if the requested state has changed.
 
-Screen sleep leaves scanning, touch, interrupt waits and USB running.
-Capture wake input before routing, including the restart prompt shortcuts.
-Wait for all contacts and buttons to clear before accepting another gesture.
-
 Request 0x66 returns four little-endian words for preferred level, last
 verified level (zero while off), mode and fault. Modes 0–4 mean active,
 dimmed, asleep, sleep pending and waking. Report asleep only after verifying
 control. Faults are 0 for success, 1 for range, 2 for mismatch or 0x100
 plus the I²C step for a bus error.
+
+## Display sleep
+
+The [panel driver](../../kernel/panel.blood) follows the
+[N72 shutdown order](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/tiny/n72-lcd.c#L377-L390)
+with power retained. After backlight-off readback, drain any pending
+page flip and coalesce redraws. Stop DSI video, send display-off and
+sleep-in, wait 120 ms, stop the high-speed clock, disable scanout and
+wait 20 ms before disabling CLCD. On the test iPod the stopped flag
+appears in VIDCON0 bit 1. Both enable bits must also be clear.
+
+Keep the panel supply and clock gates on. Hold the panel in reset
+while asleep. Reserve 3,264 bytes for the active window, controller
+settings and three 256-entry gamma tables. Save the window and timing
+before stopping video and read the tables with CLCD stopped.
+
+On wake, follow the [N72 bootloader's display sequence](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/board/apple/n72/display.c#L491-L545).
+Reset CLCD and DSI, restore the saved settings and cycle the clock
+and both data lanes through their ultra-low-power state. Release the
+panel reset before starting the high-speed clock and scanout. Resetting
+only the DSI queues left the physical image blue and shifted even
+when the USB screenshot was correct. Submit the current screen while
+dark. Allow 134 ms of video after sleep-out before
+display-on and 101 ms more before enabling the backlight. Each step
+returns to the foreground loop. A wake during shutdown waits for that
+sequence to finish. A timeout records the first failed step, attempts
+one restore and prevents further shutdown attempts until reboot.
+
+Request 0x68 at index 1 returns eight little-endian words. These are
+phase, first fault (0xff for incompatible initial state), sleep count,
+CLCD control, VIDCON0, DSI resolution, clock and status. Phase 0 is
+active, 1–5 stopping, 6 asleep and 7–20 waking. The DSI register page
+at 0x3d800000 is privileged and execute-never.
+
+Touch, interrupt waits and USB keep running.
+After idle sleep any input wakes the screen. Manual sleep accepts only
+debounced Power or Home and takes priority over live Deck updates.
+Capture wake input before routing. Home also selects the launcher.
+Wait for all contacts and buttons to clear before accepting another gesture.
 
 ## Built-in speaker
 
@@ -651,12 +689,13 @@ wValue and wIndex. Request 0x5c presses one button by mask. Requests 0x5d
 and 0x5e release and cancel. The foreground consumes each sample after
 physical debounce and before dispatch. It handles one SETUP per turn,
 so the next request sees the result. Request 0x5f returns three words
-for the held sample, result and visible screen with its restart prompt.
+for the held sample, result and visible screen. Bit 10 marks the power
+menu and bit 11 additionally marks restart confirmation.
 
-Local input, bus reset, reconfiguration or two seconds without an input
-update cancel the gesture. The host cannot confirm a watchdog reset via
-input. That operation uses the acknowledged restart request. USB samples
-leave the GPIO readings, touch report counters and driver log untouched.
+Local input, bus reset and reconfiguration cancel the gesture. A lost
+host times out after two seconds, or three for a Power hold.
+The host cannot confirm a watchdog reset via input. That operation uses
+the acknowledged restart request. USB samples leave the GPIO readings, touch report counters and driver log untouched.
 
 [The log](../../kernel/diagnostics.blood) stores 64 fixed-size records in BSS.
 The host reads by sequence number. Reads never consume an entry. The device

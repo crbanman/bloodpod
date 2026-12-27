@@ -37,7 +37,7 @@ priv fn take_event(mut queue: [u32]) -> Event {
     Event { kind: queue[slot], value: queue[slot + 1] }
 }
 
-// Debounce, phase, display word, Home press time, gesture owner and clock.
+// Debounce, phase, display word, Power press time, gesture owner and clock.
 // Drain one bounded batch before sleeping.
 priv fn dispatch(
     mut state: [u32], mut queue: [u32], mut touch: [u32],
@@ -72,8 +72,14 @@ priv fn dispatch(
     // Capture before the modal key shortcut or any gesture routing.
     // Keep sampling contacts during wake so the lift filter still works.
     let active = state[0] != 0 || keys != 0 || contact & CONTACT != 0
-    let waking = light_input(mut light, now, active)
-    if waking { keys = 0 }
+    let locked = light[2] == MANUAL_SLEEP && keys != POWER && keys != HOME
+    let waking = locked || light_input(mut light, now, active)
+    if waking {
+        if keys == HOME && controls_ready(state) { view = 0 }
+        keys = 0
+        if locked { contact = 0 }
+    }
+    if controls == POWER && keys == POWER { view = power_hold(mut state, view, now) }
     // The modal button path stays usable even with a full foreground FIFO.
     if controls != keys && view & PROMPT != 0 {
         view = route_buttons(mut state, view, controls, keys, now)
@@ -109,6 +115,10 @@ priv fn dispatch(
             touch[8] = event.value
         }
         if view == REBOOT { return 2 }
+    }
+    if view == SLEEP_NOW {
+        if light[0] != 0 { light[2] = MANUAL_SLEEP }
+        view = previous & SCREEN
     }
     // USB contacts cannot start the speaker. Require a fresh finger
     // down on the visible button and a release on that same control.

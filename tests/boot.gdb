@@ -124,7 +124,7 @@ check_phase 0x80000 0
 check_phase 0xfff00000 1
 check_phase 0xfff80000 0
 dump binary memory restored.xrgb $fb $end
-# Volume Down opens diagnostics without a functioning touchscreen.
+# Inject portrait samples at the same boundary used by the touch driver.
 define expect_view
     continue
     if $pc != (unsigned int)&paint || $r3 != $arg0
@@ -136,16 +136,14 @@ end
 define open_console
     set {unsigned int}$timer = *(unsigned int*)$timer + 50000
     check_frame
-    set {unsigned int}$bank12 = 0
-    check_frame
     set {unsigned int}$timer = *(unsigned int*)$timer + 50000
-    expect_view $arg0
-    set {unsigned int}$bank12 = 1
-    check_frame
+    set ((unsigned int*)&touch_state)[1] = 0x80ea0122
+    expect_view 0x06000000
     set {unsigned int}$timer = *(unsigned int*)$timer + 50000
+    set ((unsigned int*)&touch_state)[1] = 2
     expect_view 0x100
 end
-open_console 0x06000002
+open_console
 set {unsigned int}$timer = 0x80000
 
 # Power + Volume Up must no longer start a reset, even after two seconds.
@@ -173,27 +171,37 @@ set {unsigned int}$bank12 = 1
 check_frame
 check_controls 2050000 0x100 0x105
 
-# A separate Power press and release opens the confirmation. Only a
-# second, debounced Volume Up press and release writes the watchdog.
+# A held Power opens one page. Advancing and confirming each require
+# a separate hold. Only the final debounced release writes the watchdog.
 set {unsigned int}$bank12 = 5
 check_frame
-check_controls 2100000 0x904 0x100
+check_controls 2100000 0x104 0x100
+check_controls 4100000 0x504 0x104
 set {unsigned int}$bank12 = 1
 check_frame
-check_controls 2150000 0x500 0x904
+check_controls 4150000 0x500 0x504
+dump binary memory power.xrgb $fb $end
+set {unsigned int}$bank12 = 5
+check_frame
+check_controls 4200000 0x504 0x500
+check_controls 6200000 0xd04 0x504
+set {unsigned int}$bank12 = 1
+check_frame
+check_controls 6250000 0xd00 0xd04
 dump binary memory prompt.xrgb $fb $end
-set {unsigned int}$bank9 = 0
+set {unsigned int}$bank12 = 5
 check_frame
-check_controls 2200000 0x2501 0x500
-set {unsigned int}$bank9 = 4
+check_controls 6300000 0xd04 0xd00
+check_controls 8300000 0x2d04 0xd04
+set {unsigned int}$bank12 = 1
 check_frame
-set {unsigned int}$timer = 0x80000 + 2249999
+set {unsigned int}$timer = 0x80000 + 8349999
 check_frame
 if *(unsigned int*)$wdt != 0
     echo Early watchdog write\n
     quit 1
 end
-set {unsigned int}$timer = 0x80000 + 2250000
+set {unsigned int}$timer = 0x80000 + 8350000
 continue
 if $pc != (unsigned int)&halt || *(unsigned int*)&boot_status != 4 || *(unsigned int*)$wdt != 0x100000
     echo Missing watchdog reset request\n

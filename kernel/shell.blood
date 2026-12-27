@@ -27,28 +27,26 @@ priv const SYSTEM: u32 = 0x200
 priv const GRID: u32 = GRID_SLOT | CONSOLE | SYSTEM
 priv const SCREEN: u32 = GRID | FILES | DECK
 priv const PROMPT: u32 = 0x400
-priv const RESTART: u32 = 0x800
+priv const CHECK_RESTART: u32 = 0x800
 priv const DISMISS: u32 = 0x1000
 priv const CONFIRM: u32 = 0x2000
-priv const PANEL_KEYS: u32 = RESTART | DISMISS | CONFIRM
-priv const VIEW_MASK: u32 = SCREEN | TARGETS | PROMPT | PANEL_KEYS
+// The menu owns input while visible, including System's minus bit.
+priv const PRESS_SLEEP: u32 = PRESS_LESS
+priv const PANEL_KEYS: u32 = PRESS_SLEEP | DISMISS | CONFIRM
+priv const VIEW_PAGE: u32 = SCREEN | PROMPT | CHECK_RESTART
+priv const VIEW_MASK: u32 = VIEW_PAGE | TARGETS | PANEL_KEYS
+priv const SLEEP_NOW: u32 = 0x80000001
 priv const REBOOT: u32 = 0x80000000
 
 // A tap must begin on the painted control. Allow a little finger motion
 // after capture, up to half the smallest gap between neighboring controls.
 priv const TOUCH_SLOP: u64 = 4
+priv const GRID_HEIGHT: u64 = 398
 priv const HOME_WIDTH: u64 = 140
 priv const HOME_HEIGHT: u64 = 80
 
 priv fn home_x(tile: u32) -> u64 { 16 + (tile-1).to_u64()%2*148 }
 priv fn home_y(tile: u32) -> u64 { 74 + (tile-1).to_u64()/2*88 }
-
-priv fn home_press(action: u32) -> u32 {
-    for tile in 1u32..(HOME_COUNT+1) {
-        if home_action(tile) == action { return tile << 24 }
-    }
-    0
-}
 
 priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad: u64) -> bool {
     let x = (position >> 16).to_u64()
@@ -58,7 +56,7 @@ priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad:
 
 priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
     let screen = view & SCREEN
-    if screen & GRID_SLOT != 0 && inside(position, 12, 66, 296, 272, pad) { return GRID_CONTACT }
+    if screen & GRID_SLOT != 0 && inside(position, 12, 66, 296, GRID_HEIGHT, pad) { return GRID_CONTACT }
     if screen == SYSTEM {
         if inside(position, 16, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_LESS }
         if inside(position, 304 - BUTTON_HEIGHT, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_MORE }
@@ -83,15 +81,6 @@ priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
 priv fn foreground(view: u32, input: Input) -> u32 {
     let screen = view & SCREEN
     let pressed = view & TARGETS
-    // Switch on release so Console can still show each button held down.
-    if input.kind == KEY_DOWN && screen == 0 {
-        if input.value == VOLUME_DOWN { return home_press(CONSOLE) }
-        if input.value == VOLUME_UP { return home_press(SYSTEM) }
-    }
-    if input.kind == KEY_UP {
-        if input.value == VOLUME_DOWN { return CONSOLE }
-        if input.value == VOLUME_UP { return SYSTEM }
-    }
     if input.kind == LIFT {
         if screen == 0 && pressed & APP_KEY != 0 { return home_action(pressed >> 24) }
         if screen & GRID_SLOT != 0 && pressed == GRID_CONTACT { return screen | APP_ACT }
@@ -132,10 +121,6 @@ priv fn draw_tile(mut frame: [u32], tile: u32, held: bool, name: [u8; 10], icon:
     let width = 10u64
     while width > 0 && name[width-1] == ' ' { width -= 1 }
     for i in 0..width { letter(mut frame, x+71-6*width+12*i, y+54, name[i], ink, paper) }
-    let action = home_action(tile)
-    if action == SYSTEM || action == CONSOLE {
-        letter(mut frame, x+118, y+8, if action == SYSTEM { '+' } else { '-' }, if held { BACKGROUND } else { QUIET }, paper)
-    }
 }
 
 priv fn navigation(mut frame: [u32], view: u32, changed: u32) {

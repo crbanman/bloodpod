@@ -83,7 +83,7 @@ packets = []
 
 
 with patch.dict(drive.__globals__, control=Mock(return_value=struct.pack("<3I", 0, 0, 0x450))):
-    assert reader["input_state"](None) == (0, 0, "Bits (restart prompt)")
+    assert reader["input_state"](None) == (0, 0, "Bits (power menu)")
 
 
 def gesture_packet(fd, request, value, index, size):
@@ -91,7 +91,7 @@ def gesture_packet(fd, request, value, index, size):
         return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
     if request == 0x5f:
         assert (value, index, size) == (0x4250, 0, 12)
-        return struct.pack("<3I", next(samples), 0, 0x500)
+        return struct.pack("<3I", next(samples), 0, 0xd00)
     assert size == 0
     packets.append((request, value, index))
     return b""
@@ -102,6 +102,10 @@ with patch.dict(drive.__globals__, control=gesture_packet):
     with patch("time.sleep"):
         assert drive(None, arguments("drag 319 479 0 0 --ms 32".split())) == "Console (restart prompt)"
     assert packets == [(0x5a, 319, 479), (0x5b, 159, 239), (0x5b, 0, 0), (0x5d, 0x4250, 0)]
+    samples = iter([0, 4, 0])
+    with patch("time.sleep") as hold:
+        drive(None, arguments("press power --ms 2200".split()))
+        hold.assert_called_once_with(2.2)
     samples = iter([0, 4])
     with patch("time.sleep", side_effect=KeyboardInterrupt):
         try:
@@ -221,6 +225,9 @@ with patch.dict(idle.__globals__, control=idle_packet), patch("time.sleep"), con
 def display_packet(fd, request, value, index, size):
     if request == 0x51:
         return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if request == 0x68 and index == 1:
+        assert (value, size) == (0x4250, 32)
+        return struct.pack("<8I", 6, 0, 2, 0x20086, 0, 0x01e00140, 0x1b380002, 0x103)
     if request == 0x68:
         assert (value, index, size) == (0x4250, 0, 40)
         return struct.pack("<10I", *next(displays))
@@ -236,6 +243,7 @@ output = io.StringIO()
 with patch.dict(display.__globals__, control=display_packet), patch("time.sleep"), contextlib.redirect_stdout(output):
     display(None, 1, True)
     assert "60.0 paints/s  60.0 flips/s" in output.getvalue()
+    assert "Panel asleep  sleeps 2  fault 00  CLCD 00020086  scan 00000000" in output.getvalue()
     assert "320x480 copy  401 us median" in output.getvalue() and "64x64 fill  402 us" in output.getvalue()
     try:
         display(None, None, False)

@@ -9,7 +9,7 @@ test "only a completed System tap changes brightness within the lit range" {
     assert(route_touch(mut state[..], SYSTEM, 0, more) == SYSTEM | PRESS_MORE)
     assert(route_touch(mut state[..], SYSTEM | PRESS_MORE, more, 0) == SYSTEM | MORE)
     assert(navigation_target(CONSOLE, less & 0x01ff01ff, 0) == 0)
-    assert(route_touch(mut state[..], SYSTEM | PROMPT, 0, less) == SYSTEM | PROMPT | DISMISS)
+    assert(route_touch(mut state[..], SYSTEM | PROMPT | CHECK_RESTART, 0, less) == SYSTEM | PROMPT | CHECK_RESTART | DISMISS)
     let s = [0u32; 10]
     light_reply(mut s[..], 0, 96, 0)
     for _ in 0..12 { light_adjust(mut s[..], LESS) }

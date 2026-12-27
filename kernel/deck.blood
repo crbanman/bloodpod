@@ -152,7 +152,7 @@ priv fn deck_exchange(mut log: [u32], mut tx: [u32], op: u32, value: u32, index:
     tx[2] = log[base+PENDING]
     tx[3] = log[base+STATUS]
     if log[base+STATS] == PANEL_VIEW && log[base+PANEL_SLOT] != 0 { tx[3] |= 0x100 }
-    if op == 0x74c0 && log[REMOTE+4] & (SCREEN | PROMPT) == DECK {
+    if op == 0x74c0 && log[LIGHT+2] != MANUAL_SLEEP && log[REMOTE+4] & (SCREEN | PROMPT) == DECK {
         log[LIGHT+2] = 0
         log[LIGHT+4] = now
     }

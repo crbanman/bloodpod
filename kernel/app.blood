@@ -88,7 +88,7 @@ pub fn load_app(
     log[base+APP_CRC] = state[3]
     log[base+APP_RESULT] = TRIAL
     shell[5] = (shell[5] & (0xffffffff ^ SCREEN)) | spec.screen
-    log[LIGHT+2] = 0
+    if log[LIGHT+2] != MANUAL_SLEEP { log[LIGHT+2] = 0 }
     log[LIGHT+4] = now
     1
 }

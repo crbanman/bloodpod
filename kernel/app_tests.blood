@@ -99,8 +99,8 @@ test "Console freezes a preempted sample and rejects drawing into the shell" {
     assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0,
         touch[..], mut stage[..], bundle[..], cache[..], []) == 2)
     assert(page[0] == 0 && page[1] == 0 && page[2] == 3)
-    assert(!allowed_cell(16 | (82 << 9) | (7 << 18)))
-    assert(!allowed_cell(16 | (62 << 9)))
+    assert(!allowed_cell(16 | (82 << 9) | (7 << 18), CONSOLE))
+    assert(!allowed_cell(16 | (62 << 9), CONSOLE))
     page[64] = 1
     page[65] = 16 | (342 << 9)
     assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)

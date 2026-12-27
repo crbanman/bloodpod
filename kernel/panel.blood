@@ -1,0 +1,235 @@
+// Retain the panel supply, but start a fresh video stream after sleep.
+priv const DSIM: u32 = 0x3d800000
+priv const DSI_CLOCK: u32 = DSIM + 8
+priv const DSI_VIDEO: u32 = DSIM + 0x18
+priv const DSI_HEADER: u32 = DSIM + 0x34
+priv const DSI_FIFO: u32 = DSIM + 0x44
+priv const DSI_ESCAPE: u32 = DSIM + 0x14
+priv const DSI_PLL: u32 = DSIM + 0x4c
+priv const LANES_STOPPED: u32 = 0x103
+priv const LANES_ULPS: u32 = 0x230
+priv const SCAN: u32 = CLCD + 0x1b10
+priv const HS_READY: u32 = 1 << 10
+priv const ENABLE: u32 = 1 << 31
+
+// Last four words of display_state. Phase zero means the backlight may
+// be enabled. A fault records the first failed step until the next boot.
+priv const PANEL_PHASE: u32 = 12
+priv const PANEL_SINCE: u32 = 13
+priv const PANEL_FAULT_STEP: u32 = 14
+priv const SLEEPS: u32 = 15
+priv const DISPLAY_OFF: u32 = 1
+priv const SLEEP_IN: u32 = 2
+priv const STOP_CLOCK: u32 = 3
+priv const STOP_SCAN: u32 = 4
+priv const STOP_CLCD: u32 = 5
+priv const PANEL_ASLEEP: u32 = 6
+priv const RESET_CLCD: u32 = 7
+priv const RESET_DSI: u32 = 8
+priv const CONFIGURE_LINK: u32 = 9
+priv const WAIT_STOP: u32 = 10
+priv const ENTER_ULPS: u32 = 11
+priv const EXIT_ULPS: u32 = 12
+priv const SETTLE_LANES: u32 = 13
+priv const CHECK_LANES: u32 = 14
+priv const RELEASE_PANEL: u32 = 15
+priv const PANEL_NOP: u32 = 16
+priv const START_CLOCK: u32 = 17
+priv const START_SCAN: u32 = 18
+priv const SLEEP_OUT: u32 = 19
+priv const DISPLAY_ON: u32 = 20
+
+priv fn dsi_enabled() -> bool needs { Board } {
+    Board.read(CLOCK + 0x4c) & (1 << 19) == 0
+}
+
+priv fn panel_ready() -> bool needs { Board } {
+    dsi_enabled() && Board.read(DSI_VIDEO) == 0x81e00140 &&
+        Board.read(DSI_CLOCK) == 0x9b380002 && Board.read(DSIM) & HS_READY != 0 &&
+        Board.read(CLCD) & Board.read(SCAN) & 1 != 0
+}
+
+priv fn panel_bit(address: u32, mask: u32, on: bool) needs { Board } {
+    let value = Board.read(address)
+    Board.write(address, if on { value | mask } else { value & (0xffffffff ^ mask) })
+}
+
+// Capture the active page and the loader's timing before stopping.
+// Never include status, IRQ or reset bits in the register image.
+priv fn panel_registers(mut saved: [u32], restore: bool) needs { Board } {
+    let lcd = [0x3cu32, 0x5c, 0x114, 0x300, 0x304, 0x1b18, 0x1b1c, 0x1b20,
+               0x1b24, 0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 4, 0x10, 0x1b38]
+    let link = [0x1cu32, 0x20, 0x24, 0x28, 0x10]
+    for i in 0..lcd.len {
+        if restore { Board.write(CLCD + lcd[i], saved[i]) }
+        else { saved[i] = Board.read(CLCD + lcd[i]) }
+    }
+    for i in 0..link.len {
+        if restore { Board.write(DSIM + link[i], saved[32+i]) }
+        else { saved[32+i] = Board.read(DSIM + link[i]) }
+    }
+}
+
+// LUT access requires the lookup stage bypassed. The panel is dark and
+// the controller is stopped for both copies. Windows 4..6 hold R, G, B.
+priv fn panel_gamma(mut saved: [u32], restore: bool) needs { Board } {
+    if !restore { saved[47] = Board.read(CLCD + 0x400) & 1 }
+    Board.write(CLCD + 0x400, 0)
+    if saved[47] == 0 { return }
+    let base = Board.read(CLCD + 0x408) & 0xfffe0f00
+    for i in 0u32..768 {
+        let entry = base | ((4 + i/256) << 12) | (i & 255)
+        if restore {
+            Board.write(CLCD + 0x408, entry | 0x10000)
+            Board.write(CLCD + 0x40c, saved[48+i])
+        } else {
+            Board.write(CLCD + 0x408, entry)
+            saved[48+i] = Board.read(CLCD + 0x410) & 0xfffff
+        }
+    }
+    Board.write(CLCD + 0x408, base)
+    if restore { Board.write(CLCD + 0x400, 1) }
+}
+
+priv fn panel_enter(phase: u32, mut saved: [u32]) needs { Board } {
+    match phase {
+        DISPLAY_OFF => {
+            panel_registers(mut saved, false)
+            panel_bit(DSI_VIDEO, ENABLE, false)
+            Board.write(DSI_HEADER, 0x2805)
+        },
+        SLEEP_IN => Board.write(DSI_HEADER, 0x1005),
+        STOP_CLOCK => panel_bit(DSI_CLOCK, ENABLE, false),
+        STOP_SCAN => panel_bit(SCAN, 1, false),
+        STOP_CLCD => panel_bit(CLCD, 1, false),
+        PANEL_ASLEEP => {
+            Board.write(FSEL, 0x1070e) // GPIO 15, panel reset low
+            panel_gamma(mut saved, false)
+        },
+        RESET_CLCD => panel_bit(CLCD, 0x100, true),
+        RESET_DSI => {
+            panel_bit(CLCD, 0x100, false)
+            // N72 uses the bypass clock. Reapply the PLL word after reset.
+            Board.write(DSI_CLOCK, 0x1a000002)
+            Board.write(DSI_PLL, 0x02000000)
+            Board.write(DSIM + 4, 1)
+            Board.write(DSI_PLL, 0x02000000)
+        },
+        CONFIGURE_LINK => {
+            Board.write(CLCD, 0x20084)
+            Board.write(SCAN, 0)
+            Board.write(DSI_VIDEO, 0x81e00140)
+            panel_registers(mut saved, true)
+            panel_gamma(mut saved, true)
+            Board.write(DSI_CLOCK, 0x1b380002)
+            Board.write(DSI_FIFO, 0x1f)
+            Board.write(DSIM + 0x40, 0x1ff)
+            Board.write(DSI_ESCAPE, 0x100080)
+        },
+        // Synchronize both data lanes and the clock lane before the
+        // panel leaves reset. Commands stay in low-power mode.
+        WAIT_STOP => Board.write(DSI_ESCAPE, 0x80),
+        ENTER_ULPS => Board.write(DSI_ESCAPE, 0x8a),
+        EXIT_ULPS => Board.write(DSI_ESCAPE, 0x8f),
+        SETTLE_LANES => Board.write(DSI_ESCAPE, 0x8a),
+        CHECK_LANES => Board.write(DSI_ESCAPE, 0x80),
+        RELEASE_PANEL => Board.write(FSEL, 0x1070f),
+        PANEL_NOP => Board.write(DSI_HEADER, 5),
+        START_CLOCK => panel_bit(DSI_CLOCK, ENABLE, true),
+        START_SCAN => {
+            Board.write(CLCD + 0x1b2c, 15)
+            panel_bit(DSI_VIDEO, ENABLE, true)
+            panel_bit(CLCD, 1, true)
+            panel_bit(SCAN, 1, true)
+        },
+        SLEEP_OUT => Board.write(DSI_HEADER, 0x1105),
+        DISPLAY_ON => Board.write(DSI_HEADER, 0x2905),
+        _ => (),
+    }
+}
+
+// Once shutdown has begun, respect the panel's sleep-in delay even
+// when a wake arrives immediately. Never block USB or input on a poll.
+@overflow(wrap)
+priv fn panel_next(mut d: [u32], now: u32, dark: bool, status: u32, control: u32, scan: u32) -> u32 {
+    let phase = d[PANEL_PHASE]
+    let age = now - d[PANEL_SINCE]
+    if phase == PANEL_ASLEEP { return if dark { phase } else { RESET_CLCD } }
+    if age == 0 { return phase }
+    let ready = match phase {
+        DISPLAY_OFF => status & 1 != 0,
+        SLEEP_IN => age >= 120_000 && status & 1 != 0,
+        STOP_CLOCK => status & HS_READY == 0,
+        STOP_SCAN => age >= 20_000,
+        // The N72 reports stopped in VIDCON0 (2) with CLCD_CTRL
+        // reading 0x20084. Require both enables clear as well.
+        STOP_CLCD => control & 1 == 0 && scan & 3 == 2,
+        RESET_CLCD => age >= 1_000,
+        RESET_DSI => status & 0x100000 != 0,
+        CONFIGURE_LINK => age >= 1_000,
+        WAIT_STOP => status & LANES_STOPPED == LANES_STOPPED,
+        ENTER_ULPS => status & LANES_ULPS == LANES_ULPS,
+        EXIT_ULPS => status & LANES_ULPS == 0,
+        SETTLE_LANES => age >= 1_000,
+        CHECK_LANES => status & LANES_STOPPED == LANES_STOPPED,
+        RELEASE_PANEL => age >= 6_000,
+        PANEL_NOP => age >= 10 && status & 1 != 0,
+        START_CLOCK => age >= 25_000 && status & HS_READY != 0,
+        START_SCAN => age >= 100 && control & scan & 1 != 0,
+        SLEEP_OUT => age >= 134_000 && status & 1 != 0,
+        DISPLAY_ON => age >= 101_000 && status & 1 != 0,
+        _ => false,
+    }
+    if !ready {
+        if age < 160_000 { return phase }
+        // Recover the retained setup once. Disable further stops rather
+        // than retrying every foreground turn on an unresponsive bus.
+        if d[PANEL_FAULT_STEP] == 0 { d[PANEL_FAULT_STEP] = phase }
+        if phase <= STOP_CLCD { return START_CLOCK }
+    }
+    if phase == DISPLAY_ON { return 0 }
+    if phase == STOP_CLCD { d[SLEEPS] += 1 }
+    phase + 1
+}
+
+priv fn panel_poll(mut d: [u32], mut saved: [u32], now: u32, dark: bool) needs { Board } {
+    let phase = d[PANEL_PHASE]
+    let next = DISPLAY_OFF
+    if phase == 0 {
+        if !dark || (d[7] == FLIPPING && d[10] != 0) || d[PANEL_FAULT_STEP] != 0 { return }
+        if !panel_ready() {
+            d[PANEL_FAULT_STEP] = 0xff
+            return
+        }
+    } else {
+        if phase == PANEL_ASLEEP && dark { return }
+        next = panel_next(mut d, now, dark, Board.read(DSIM), Board.read(CLCD), Board.read(SCAN))
+        if next == phase { return }
+    }
+    panel_enter(next, mut saved)
+    d[PANEL_PHASE] = next
+    d[PANEL_SINCE] = Board.read(TIMER_F)
+    if next == START_SCAN { d[11] = 1 }
+}
+
+// Read live controls on demand. Do not infer sleep from a dark backlight.
+@export("panel_report")
+pub fn panel_report(mut tx: [u32], d: [u32]) -> u32 {
+    tx[0] = d[PANEL_PHASE]
+    tx[1] = d[PANEL_FAULT_STEP]
+    tx[2] = d[SLEEPS]
+    provide { Board } {
+        tx[3] = Board.read(CLCD)
+        tx[4] = Board.read(SCAN)
+        if dsi_enabled() {
+            tx[5] = Board.read(DSI_VIDEO)
+            tx[6] = Board.read(DSI_CLOCK)
+            tx[7] = Board.read(DSIM)
+        } else {
+            tx[5] = 0
+            tx[6] = 0
+            tx[7] = 0
+        }
+    }
+    32
+}

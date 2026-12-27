@@ -1,0 +1,28 @@
+test "wake during shutdown honors sleep-in across timer wrap and waits for controller stop" {
+    let d = [0u32; 16]
+    d[PANEL_PHASE] = SLEEP_IN
+    d[PANEL_SINCE] = 0xffffffff
+    assert(panel_next(mut d[..], 119998, false, 1, 1, 1) == SLEEP_IN)
+    assert(panel_next(mut d[..], 119999, false, 1, 1, 1) == STOP_CLOCK)
+    d[PANEL_PHASE] = STOP_CLCD
+    assert(panel_next(mut d[..], 1, false, 0, 0, 0) == STOP_CLCD)
+    assert(panel_next(mut d[..], 2, false, 0, 0x20085, 2) == STOP_CLCD)
+    assert(panel_next(mut d[..], 2, false, 0, 0x20084, 2) == PANEL_ASLEEP)
+    assert(d[SLEEPS] == 1)
+    d[PANEL_PHASE] = PANEL_ASLEEP
+    assert(panel_next(mut d[..], 3, true, 0, 0, 2) == PANEL_ASLEEP)
+    assert(panel_next(mut d[..], 3, false, 0, 0, 2) == RESET_CLCD)
+}
+
+test "a stuck panel falls back to one bounded recovery and retains the first failed phase" {
+    let d = [0u32; 16]
+    d[PANEL_PHASE] = STOP_CLOCK
+    assert(panel_next(mut d[..], 159999, true, HS_READY, 1, 1) == STOP_CLOCK)
+    assert(panel_next(mut d[..], 160000, true, HS_READY, 1, 1) == START_CLOCK)
+    for phase in RESET_CLCD..(DISPLAY_ON+1) {
+        d[PANEL_PHASE] = phase
+        let next = panel_next(mut d[..], 160000, false, 0, 0, 0)
+        assert(next == (if phase == DISPLAY_ON { 0u32 } else { phase+1 }))
+    }
+    assert(d[PANEL_FAULT_STEP] == STOP_CLOCK && d[SLEEPS] == 0)
+}

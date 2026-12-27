@@ -129,6 +129,7 @@ pub fn usb_setup(
     if op & 255 == 0xc0 && op >= 0x73c0 && op <= 0x78c0 && size == 16 {
         return deck_exchange(mut log, mut tx, op, value, index, now)
     }
+    if request == 0x425068c0 && params == 0x200001 { return 0x80000 }
     if request == 0x425068c0 && params == 0x280000 {
         for i in 0u32..9 { tx[i] = log[DISPLAY + i] }
         tx[9] = now
@@ -149,8 +150,8 @@ pub fn usb_setup(
         // Only advertise sleep once control readback confirms it.
         if log[LIGHT + 8] == LIGHT_OFF {
             tx[1] = 0
-            tx[2] = if tx[2] == ASLEEP { ASLEEP } else { 4 }
-        } else if tx[2] == ASLEEP {
+            tx[2] = if light_sleeping(tx[2]) { ASLEEP } else { 4 }
+        } else if light_sleeping(tx[2]) {
             tx[2] = 3
         }
         return 16
@@ -195,7 +196,7 @@ pub fn usb_setup(
     if request == 0x42505fc0 && params == 0xc0000 {
         tx[0] = log[REMOTE + 1]
         tx[1] = log[REMOTE + 3]
-        tx[2] = log[REMOTE + 4] & (SCREEN | PROMPT)
+        tx[2] = log[REMOTE + 4] & VIEW_PAGE
         return 12
     }
     if request == 0x425057c0 && params == 0x380000 { return 0x30000 }

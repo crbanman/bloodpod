@@ -19,7 +19,7 @@ priv fn idle_divider(clock: u32, gates0: u32, gates1: u32, gates3: u32, gates4: 
 // and touch settling, and across bursts of screenshot or transfer traffic.
 @overflow(wrap)
 priv fn idle_period(log: [u32], now: u32, flags: u32) -> u32 {
-    if log[LIGHT + 2] != ASLEEP || log[LIGHT + 8] != LIGHT_OFF ||
+    if !light_sleeping(log[LIGHT + 2]) || log[LIGHT + 8] != LIGHT_OFF ||
         log[LIGHT + 6] != 0 || log[BATTERY + 5] != 0 ||
         log[AUDIO] != 0 || log[USER_REPORT] == RUNNING || flags & TOUCH_WAIT != 0 ||
         now - log[15] < 50_000 { return FAST_TICK }

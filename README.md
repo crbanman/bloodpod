@@ -21,8 +21,8 @@ captured over USB from the iPod. Open any image to see it at full size.
 ## On the iPod
 
 - **[Home](docs/screenshots/home.png)** shows six tiles from the
-  [app registry](apps/registry.json). Press the Home button briefly
-  to return from any screen.
+  [app registry](apps/registry.json). Press Home or tap **Home** in
+  the top right to leave an app.
 - **[Bits](docs/screenshots/bits.png)** converts a 16-bit value between
   binary, hexadecimal and decimal. Tap a bit to flip it or **Clear** to reset.
 - **[Deck](docs/screenshots/deck.png)** connects to a Linux computer over USB.
@@ -35,17 +35,19 @@ captured over USB from the iPod. Open any image to see it at full size.
   With the private NAND read program, switch between RAM and the read-only
   System volume. The Data volume stays closed.
 - **[System](docs/screenshots/system.png)** shows battery voltage, kernel
-  activity and brightness controls. Press Volume Up to open it.
+  activity and brightness controls.
 - **[Console](docs/screenshots/console.png)** shows live touch coordinates,
-  button presses and the hardware timer. Press Volume Down to open it.
+  button presses and the hardware timer.
 
 The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
 uses the iPod’s own firmware and calibration.
-Deck stays lit while receiving live readings. Otherwise the backlight
-turns off after a minute without input. Touch the screen or
-press a button to wake it, then release before using a control.
+Press **Power** to put the LCD to sleep, even during live Deck updates.
+Drawing stops while the display sleeps. USB stays available.
+Press Power again to resume or Home to wake at the launcher.
+After a minute of inactivity outside a live Deck session, the screen
+also sleeps automatically. A touch or any button wakes it then.
 
-Tap **Restart** and confirm, or press and release Power followed by Volume Up.
+Hold **Power** for two seconds, tap **Restart** and confirm to reboot.
 On the configured test iPod this returns to the picker, which
 defaults to [recovery U-Boot for the next USB download](docs/operations/00_development.md#reload-over-usb).
 

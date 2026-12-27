@@ -444,6 +444,25 @@ def display_sample(fd):
     return sample
 
 
+def panel_status(fd):
+    try:
+        packet = control(fd, 0x68, 0x4250, 1, 32)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            return "Panel status unavailable on this kernel"
+        raise
+    phase, fault, sleeps, ctrl, scan, video, clock, status = struct.unpack("<8I", packet)
+    phases = ("active", "display off", "sleep in", "stop clock", "stop scan",
+              "stop controller", "asleep", "reset controller", "reset DSI", "configure link",
+              "wait for stop", "enter ULPS", "exit ULPS", "settle lanes", "check lanes",
+              "release panel", "panel NOP", "start clock", "start scan", "sleep out", "display on")
+    if phase >= len(phases):
+        sys.exit("Invalid BloodPod panel phase")
+    return (f"Panel {phases[phase]}  sleeps {sleeps}  fault {fault:02X}  "
+            f"CLCD {ctrl:08X}  scan {scan:08X}  video {video:08X}  "
+            f"clock {clock:08X}  status {status:08X}")
+
+
 def display(fd, seconds, bench):
     status(fd)
     current = display_sample(fd)
@@ -463,6 +482,7 @@ def display(fd, seconds, bench):
           f"last wait {current.wait} us")
     print(f"Paint time (us)  last {current.last}  peak {current.peak}  "
           f"last layout {current.layout}  last partial {current.partial}")
+    print(panel_status(fd))
     if bench:
         for op, label in enumerate(("320x480 fill", "320x480 copy", "64x64 fill")):
             times = [struct.unpack("<I", control(fd, 0x69, 0x4250, op, 4))[0] for _ in range(5)]
@@ -850,15 +870,17 @@ def input_state(fd):
         if exc.errno == errno.EPIPE:
             sys.exit("The running kernel does not support USB input.")
         raise
-    screen = {0: "Home", 0x100: "Console", 0x200: "System", 0x400000: "Files", 0x20000000: "Deck"}.get(view & ~0x400)
-    slot = (view & ~0x400) >> 4
+    screen = {0: "Home", 0x100: "Console", 0x200: "System", 0x400000: "Files", 0x20000000: "Deck"}.get(view & ~0xc00)
+    slot = (view & ~0xc00) >> 4
     if not screen and view & 15 == 0 and 1 <= slot <= 15:
         apps = registered_apps()
         if slot <= len(apps) and apps[slot-1]["route"] == "grid":
             screen = apps[slot-1]["name"].capitalize()
     if not screen or result > 2:
         sys.exit("Invalid BloodPod input state")
-    return held, result, screen + (" (restart prompt)" if view & 0x400 else "")
+    if view & 0x400:
+        screen += " (restart prompt)" if view & 0x800 else " (power menu)"
+    return held, result, screen
 
 
 def drive(fd, options):
@@ -973,10 +995,13 @@ def arguments(argv=None):
         command.add_argument("y", type=bounded(0, 479))
     drag.add_argument("end_x", type=bounded(0, 319))
     drag.add_argument("end_y", type=bounded(0, 479))
-    for command in (tap, press):
-        command.add_argument("--ms", type=bounded(1, 1500), default=80, help="hold time (1–1500 ms)")
+    tap.add_argument("--ms", type=bounded(1, 1500), default=80, help="hold time (1–1500 ms)")
+    press.add_argument("--ms", type=bounded(1, 2500), default=80, help="hold time (up to 1500 ms, 2500 for Power)")
     drag.add_argument("--ms", type=bounded(1, 10000), default=350, help="duration (1–10000 ms)")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "press" and args.button != "power" and args.ms > 1500:
+        parser.error("only Power can be held longer than 1500 ms")
+    return args
 
 
 def cpu_sensor():
