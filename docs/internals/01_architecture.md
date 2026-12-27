@@ -210,6 +210,9 @@ drawing bounds and requests. A USB replacement inherits its slot's
 grants for the duration of this boot.
 
 The dispatcher keeps the kernel continuation on the supervisor stack.
+After polling devices, the kernel briefly unmasks IRQs before draining
+the event queue. This services a tick latched during painting or I/O
+without charging it to an app that has yet to resume.
 On a user IRQ, the timer handler posts a tick and the dispatcher saves
 r0–r14, PC and CPSR in privileged RAM. USB, touch and events run before
 the next slice. Only the bundled versions of Console and System may
@@ -672,7 +675,11 @@ wIndex. Vendor IN 0x79 with wValue 0x4250 and zero index returns six
 words. They hold `BPL1`, slot capacity, launch generation, ID, CRC32 and
 first-frame result (0 bundled, 1 pending, 2 accepted, 3–12 failed).
 The host matches generation, ID and CRC32 even if the launch ACK was lost.
-Vendor IN 0x7b with the same value and index returns two 24-byte RAM
+Index 1 of the same request returns four words for the last runtime
+stop. The count, app tag, Timer F sample and reason survive navigation
+until restart. Reason 4 identifies a user trap and 13 identifies eight
+preemptions. A normal Home action leaves the report alone.
+Vendor IN 0x7b with the same value and index 0 returns two 24-byte RAM
 slot records. Each contains slot number, tag, grants and the padded
 label. Empty records contain just the slot number. Vendor OUT 0x7c
 takes the low and high halves of the tag in wValue and wIndex and

@@ -194,6 +194,12 @@ poll_power:
     ldr r3, =LIGHT_WORDS
     bl power_poll
     add sp, sp, #8
+    @ A compare latched during paint or device polling belongs to this
+    @ turn. Drain it before dispatch, while no app slice is active.
+    ldr r0, =timer_stats
+    ldr r0, [r0]
+    cmp r0, #1
+    bleq irq_window
     ldr r8, [r4]
     ldr r1, =STATE_WORDS
     ldr r2, =event_queue

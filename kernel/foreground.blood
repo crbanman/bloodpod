@@ -9,17 +9,29 @@ priv fn clear_panel(mut d: [u32], base: u32) {
     d[base+LIGHT_GRANT] = 0
 }
 
+// The first-frame protocol uses 4 for both expiration and an undefined
+// instruction. Keep them distinct in the retained runtime report.
+priv const SLICE_LIMIT: u32 = 13
+priv const LAST_STOP: u32 = INSTALLED+INSTALL_LIMIT*RECORD_WORDS
+
 @overflow(wrap)
 priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
+    if d[APP_RESULT] != TRIAL {
+        d[LAST_STOP] += 1
+        d[LAST_STOP+1] = foreground_spec(d[MAPPED], d).tag
+        d[LAST_STOP+2] = state[8]
+        d[LAST_STOP+3] = reason
+    }
+    let legacy = if reason == SLICE_LIMIT { EXPIRED } else { reason }
     clear_panel(mut d, 0)
     if state[5] & GRID != 0 {
         state[5] &= 15
-    } else { d[PANEL_FAULT] = reason }
+    } else { d[PANEL_FAULT] = legacy }
     d[STATS] = 0
     d[STAGED] = 0
     d[VERSION] += 1
     if d[APP_RESULT] == TRIAL {
-        d[APP_RESULT] = reason
+        d[APP_RESULT] = legacy
         d[MAPPED] = d[PREVIOUS_APP]
         return 1 | REVERT
     }
@@ -189,7 +201,7 @@ pub fn app_result(
     mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32], mut overrides: [u32], mut light: [u32],
 ) -> u32 {
     if result == 0 {
-        if d[PANEL_RUN] >= 8 { return stop_app(mut d, mut state, EXPIRED) }
+        if d[PANEL_RUN] >= 8 { return stop_app(mut d, mut state, SLICE_LIMIT) }
         d[PANEL_RUN] += 1
         return 0
     }

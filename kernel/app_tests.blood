@@ -33,7 +33,7 @@ test "a stale, malformed or corrupt publication leaves the running app and both 
 }
 
 test "a bad first display list or exhausted time budget requests exactly one rollback" {
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 16]
     let cache = [0u32; 6144]
@@ -69,7 +69,7 @@ test "loading during a split GPU sample keeps both halves and CPU-only updates l
 }
 
 test "Console freezes a preempted sample and rejects drawing into the shell" {
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     let state = [0u32; 16]
     let touch = [0u32; 10]
     let page = [0u32; 1024]
@@ -131,7 +131,7 @@ test "a staged Console failure restores the old role and cannot replace its save
 
 test "Stats receives only current host telemetry and cannot draw over its Back button" {
     let state = [0u32; 16]
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     let page = [77u32; 1024]
     let stage = [0u32; 2048]
     let light = [0u32; 10]
@@ -163,7 +163,7 @@ test "Stats receives only current host telemetry and cannot draw over its Back b
 
 test "animation waits for submission and panel wake, preserving a pending update" {
     let state = [0u32; 16]
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     let log = empty_log()
     let page = [0u32; 320]
     let touch = [0u32; 10]
@@ -192,7 +192,7 @@ test "animation waits for submission and panel wake, preserving a pending update
 
 test "a vector prefix requires the grant, a complete payload and captions outside the viewport" {
     let state = [0u32; 16]
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
@@ -212,7 +212,7 @@ test "a vector prefix requires the grant, a complete payload and captions outsid
 
 test "the field layer accepts exactly 48 samples but rejects a 49th" {
     let state = [0u32; 16]
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
@@ -223,5 +223,29 @@ test "the field layer accepts exactly 48 samples but rejects a 49th" {
         page[65] = FIELD_LAYER | (n << 24)
         assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
         assert(d[PUBLISHED] == (if n == 48 { 49u32 } else { 0u32 }))
+    }
+}
+
+test "a mid-frame exit survives Home and distinguishes timeouts from user traps" {
+    let log = empty_log()
+    let state = [0u32; 16]
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    let page = [0u32; 320]
+    let cache = [0u32; 1]
+    let light = [0u32; 10]
+    log[0] = 1
+    log[DECK_LOG+MAPPED] = FLUX_APP
+    log[DECK_LOG+APP_RESULT] = ACCEPTED
+    for i in 0u32..2 {
+        state[5] = app_spec(FLUX_APP).screen | GRID_CONTACT
+        state[8] = 555+i
+        log[DECK_LOG+PANEL_RUN] = 8
+        let result = if i == 0 { 0u32 } else { 4u32 }
+        assert(app_result(mut log[DECK_LOG..], page[..], result, mut state[..], [], mut cache[..], mut light[..]) == 1)
+        assert(state[5] == 0 && log[DECK_LOG+APP_RESULT] == ACCEPTED)
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425079c0, 0x100001, 0) == 16)
+        assert(tx[0] == i+1 && tx[1] == app_spec(FLUX_APP).tag && tx[2] == 555+i)
+        assert(tx[3] == (if i == 0 { 13u32 } else { 4u32 }))
     }
 }

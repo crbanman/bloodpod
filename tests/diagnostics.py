@@ -479,6 +479,16 @@ for bad in (image, install[:24] + b"SYS1" + install[28:], install[:28] + bytes([
 
 empty = struct.pack("<I20x", 6)
 ink = struct.pack("<I4sI12s", 7, b"INK1", 0x43, b"INK         ")
+last_stop = reader["last_app_stop"]
+stops = Mock(side_effect=[BrokenPipeError(), bytes(16), struct.pack("<I4sII", 2, b"INK1", 8000, 13)])
+with patch.dict(last_stop.__globals__, control=stops), contextlib.redirect_stdout(io.StringIO()) as out:
+    last_stop(None)
+    last_stop(None)
+    assert not out.getvalue()
+    last_stop(None)
+    assert "INK1  8000us  time budget exhausted" in out.getvalue()
+    assert stops.call_args.args == (None, 0x79, 0x4250, 1, 16)
+
 report = reader["installed_apps"]
 with patch.dict(report.__globals__, control=Mock(return_value=empty + ink)):
     slots = report(None)

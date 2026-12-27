@@ -1,5 +1,5 @@
 test "the dashboard cannot draw over shell controls or publish an incomplete list" {
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 16]
     let cache = [0u32; 6144]
@@ -24,7 +24,7 @@ test "the dashboard cannot draw over shell controls or publish an incomplete lis
 }
 
 test "preemption freezes dashboard inputs, times out and clears private state on relaunch" {
-    let d = [0u32; 352]
+    let d = [0u32; 384]
     d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 16]
     let cache = [0u32; 6144]

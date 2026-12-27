@@ -25,6 +25,13 @@ if $deck[71] != 2 || $deck[80] != 0
     echo Preempted dashboard published unfinished output\n
     quit 1
 end
+# A compare latched during painting or SPI belongs to the kernel. It
+# must be serviced before resuming the interrupted call.
+fire_tick 0
+if *(unsigned int*)&user_active != 0
+    echo A pending kernel tick consumed an app slice before it could resume\n
+    quit 1
+end
 expect_view 0x20000000
 if $deck[71] != 1 || $deck[80] < 48 || $deck[72] != 0 || *(unsigned int*)($fb + 4*(263*320+298)) != 0x67dab5
     x/20xw $deck+63

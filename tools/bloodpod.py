@@ -202,6 +202,21 @@ def app_status(fd):
     return generation, published, crc, result
 
 
+def last_app_stop(fd):
+    try:
+        report = control(fd, 0x79, 0x4250, 1, 16)
+    except BrokenPipeError:
+        return  # Older builds only report the first frame.
+    count, tag, when, code = struct.unpack("<I4sII", report)
+    if count:
+        reason = {3: "timer unavailable", 4: "undefined instruction or Blood trap",
+                  5: "unexpected SVC", 6: "instruction abort", 7: "data abort",
+                  10: "invalid display list", 12: "service denied",
+                  13: "time budget exhausted"}.get(code, f"code {code}")
+        name = tag.rstrip(b"\0").decode("ascii", errors="replace") or "Dashboard"
+        print(f"Last app stop #{count}  {name}  {when}us  {reason}")
+
+
 def launch_app(fd, data):
     status(fd)
     before, _, _, result = app_status(fd)
@@ -261,6 +276,7 @@ def app_command(options):
         for app in installed_apps(handle):
             detail = f"{app.tag.decode()}  {app.label}" if app.label else "empty"
             print(f"Slot {app.slot}  {detail}")
+        last_app_stop(handle)
 
 
 def get(fd, info):

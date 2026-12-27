@@ -152,6 +152,7 @@ missed:
     bl timer_missed
     pop {r4-r6, pc}
 
+.global irq_window
 irq_window:
     cpsie i
     mcr p15, 0, r0, c7, c5, 4
