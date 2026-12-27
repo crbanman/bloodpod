@@ -99,7 +99,10 @@ terminal.
 One slot can use `"panel":"gpu"` in place of `argv`. While open, the
 companion queries the first NVIDIA GPU via `nvidia-smi` about once a
 second. If the tool or GPU is missing, the panel shows **Data unavailable**.
-Stats and ordinary shortcuts work independently.
+Tap **Hold** to freeze a sample and see how long it has been held.
+**Resume** shows the latest sample. **< Deck** returns to the grid.
+Stats and ordinary shortcuts work independently. If a panel stops,
+tap its tile again to launch with fresh state.
 
 Labels fit eight printable ASCII characters. The [companion](../../companion/main.blood)
 reads the file on each connection. Missing slots stay disabled. Commands

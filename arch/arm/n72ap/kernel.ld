@@ -11,7 +11,8 @@ SECTIONS {
         KEEP(*(.text.boot))
         . = ALIGN(4K);
         user_text = .;
-        KEEP(*(.user .text.user_main))
+        KEEP(*(.user .text.user_main .text.__aeabi_memset))
+        KEEP(*dashboard.o(.text*))
         ASSERT(. <= user_text + 4K, "user program exceeds one page")
         . = user_text + 4K;
         *(.text*)
@@ -19,6 +20,7 @@ SECTIONS {
         . = ALIGN(4K);
     } > kernel
     ASSERT(user_main >= user_text && user_main < user_text + 4K, "user entry outside user text")
+    ASSERT(dashboard_main >= user_text && dashboard_main < user_text + 4K, "dashboard outside user text")
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
     .note.gnu.build-id : ALIGN(4) { ro_start = .; build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")

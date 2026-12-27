@@ -92,8 +92,9 @@ After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build an identity
 map using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
 Domain zero checks permissions. Two 4 KiB pages allow user access.
-One contains read-only program text. The other holds a counter, stop flag
-and descending stack in writable, non-executable RAM. All other mappings
+One contains read-only program text, return stubs and the shared byte-fill
+routine. The other holds private data and a descending stack in writable,
+non-executable RAM. All other mappings
 require privilege. Only text is executable. Text, constants, touch data and
 the tables are read-only.
 Invalidate the instruction cache before enabling it for immutable text.
@@ -183,21 +184,39 @@ confirmation stays strictly inside the red button throughout.
 
 ## User execution
 
-The [built-in Blood program](../../kernel/user.blood) runs on request in
-place of an idle wait. A working timer interrupt is required. The
-[dispatcher](../../arch/arm/n72ap/user.S) clears the writable page and
-initializes the user registers on launch. It keeps the kernel continuation
-on the supervisor stack. On a user IRQ, the timer handler still posts a tick.
+The dashboard and isolation probe share one user context. A working
+timer interrupt is required. Each launch clears the writable page and
+the [dispatcher](../../arch/arm/n72ap/user.S) initializes all registers.
+It keeps the kernel continuation on the supervisor stack. On a user IRQ, the timer handler still posts a tick.
 The dispatcher saves r0–r14, the resume PC and CPSR in privileged RAM and
 returns to the foreground loop. USB, touch and event dispatch run before
 the next slice.
 
-After a tick observes progress the kernel sets the stop flag. The resumed
-program attempts a protected read of `boot_status`. Success requires a
+The [dashboard](../../apps/dashboard/main.blood) is a separately compiled
+Blood package linked into the FIT. Its Input, Timer, Telemetry and Display
+services use a private 320-word slice. The [kernel](../../kernel/dashboard.blood)
+copies the current reading, memory sizes, uptime in seconds, button event
+and sample flag into words 0–4 before each new call. The app keeps its
+history and Hold state in words 5–63. An IRQ can suspend a call up to
+seven times without changing its inputs. A new sample replaces a pending
+sample. The shell retains control of navigation.
+
+The return stub issues an SVC. Only that site can submit the list at
+word 64 (count, then up to 255 commands). Each word packs x and y in
+bits 0–8 and 9–17, palette in 18–20, primitive in 21–23 and glyph or
+column height in 24–31. Before repaint the kernel checks every command
+against the panel and button bounds and retains a private copy. The MMU
+denies access to scanout, devices and kernel state. A fault, invalid list
+or eighth preemption drops the call and returns to the Deck grid.
+
+The [isolation probe](../../kernel/user.blood) runs on request in place of
+an idle wait and takes priority over the dashboard. After a tick observes
+progress the kernel sets the stop flag. The resumed program attempts a
+protected read of `boot_status`. Success requires a
 read permission fault at that instruction and address. Other synchronous
 user faults also return to Home and are reported as failures. The test
-stops after eight preemptions or a million iterations. These bounds belong
-to this single built-in program. There is no general task scheduler.
+stops after eight preemptions or a million iterations. There is no
+general task scheduler.
 
 ## Fatal faults
 
@@ -590,7 +609,9 @@ and restart acknowledgement.
 [QTest](../../tests/irq.gdb) drives the CPU IRQ pin to check vector entry,
 stack use, return from idle and fallback on a stuck level.
 The [user test](../../tests/user.gdb) interrupts the running loop, checks
-resumption and compares the recovered Home frame. The timer and VIC
+resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
+preempts a real update, checks a submitted chart pixel and forces a
+protected read on the next update. The timer and VIC
 registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 

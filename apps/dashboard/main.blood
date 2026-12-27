@@ -1,0 +1,160 @@
+// One event per invocation. The first five words are supplied by BloodPod.
+// The rest of the page holds private state, drawing commands and the stack.
+priv service Input { fn tapped(page: [u32]) -> bool; }
+priv layer Input.Page: Input {
+    fn tapped(page: [u32]) -> bool { page[3] != 0 }
+}
+
+priv service Timer { fn seconds(page: [u32]) -> u32; }
+priv layer Timer.Page: Timer {
+    fn seconds(page: [u32]) -> u32 { page[2] }
+}
+
+priv service Telemetry {
+    fn fresh(page: [u32]) -> bool;
+    fn reading(page: [u32]) -> u32;
+    fn memory(page: [u32]) -> u32;
+}
+priv layer Telemetry.Page: Telemetry {
+    fn fresh(page: [u32]) -> bool { page[4] != 0 }
+    fn reading(page: [u32]) -> u32 { page[0] }
+    fn memory(page: [u32]) -> u32 { page[1] }
+}
+
+priv service Display {
+    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32);
+}
+priv layer Display.Page: Display {
+    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32) {
+        let at = 65+page[64]
+        page[at] = x | (y << 9) | (style << 18) | (value << 24)
+        page[64] += 1
+    }
+}
+
+// Style low bits select a palette entry. The high bits select a glyph,
+// double-size digit or four-pixel column.
+priv const TEXT: u32 = 0
+priv const MUTED: u32 = 1
+priv const GREEN: u32 = 2
+priv const GOLD: u32 = 3
+priv const RED: u32 = 4
+priv const LARGE: u32 = 8
+priv const BAR: u32 = 16
+
+priv fn label(mut page: [u32], y: u32, ink: u32, text: [u8; 24]) needs { Display } {
+    for i in 0u32..24 {
+        if text[i] != ' ' { Display.draw(mut page, 16+12*i, y, ink, text[i].to_u32()) }
+    }
+}
+
+priv fn digits(mut page: [u32], x: u32, y: u32, value: u32, style: u32) needs { Display } {
+    let step = if style == LARGE { 24u32 } else { 12u32 }
+    let n = value
+    let at = x
+    loop {
+        Display.draw(mut page, at, y, style, 48+n%10)
+        n /= 10
+        if n == 0 { break }
+        at -= step
+    }
+}
+
+priv fn measurement(mut page: [u32], x: u32, y: u32, value: u32, unit: u32, ink: u32) needs { Display } {
+    if value > 999 {
+        Display.draw(mut page, x-24, y, LARGE+MUTED, 45)
+        Display.draw(mut page, x, y, LARGE+MUTED, 45)
+    } else { digits(mut page, x, y, value, LARGE) }
+    Display.draw(mut page, x+26, y+14, ink, unit)
+}
+
+priv const HELD: u32 = 5
+priv const START: u32 = 6
+priv const READING: u32 = 7
+priv const MEMORY: u32 = 8
+priv const COUNT: u32 = 9
+priv const HISTORY: u32 = 10
+
+priv fn chart(mut page: [u32]) needs { Display } {
+    let peak = 0u32
+    for i in (48-page[COUNT])..48 {
+        if page[HISTORY+i] > peak { peak = page[HISTORY+i] }
+    }
+    let scale = if peak <= 10 { 10u32 } else if peak <= 25 { 4u32 } else if peak <= 50 { 2u32 } else { 1u32 }
+    label(mut page, 142, GREEN, b"LOAD                    ")
+    if page[HELD] == 0 {
+        let range = match scale {
+            10 => b"     0-10%              ",
+            4 => b"     0-25%              ",
+            2 => b"     0-50%              ",
+            _ => b"     0-100%             ",
+        }
+        label(mut page, 142, MUTED, range)
+    }
+    for i in 0u32..48 {
+        let x = 16+i*6
+        Display.draw(mut page, x, 180, BAR+5, 84)
+        if i+page[COUNT] >= 48 {
+            let h = page[HISTORY+i]*scale*82/100+2
+            Display.draw(mut page, x, 264-h, BAR+GREEN, h)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Telemetry, Input, Timer, Display } {
+    let tap = Input.tapped(page)
+    let now = Timer.seconds(page)
+    if tap {
+        page[HELD] ^= 1
+        page[START] = now
+    }
+    if page[HELD] == 0 && (Telemetry.fresh(page) || tap) {
+        let reading = Telemetry.reading(page)
+        page[READING] = reading
+        page[MEMORY] = Telemetry.memory(page)
+        if reading & 255 == 255 { page[COUNT] = 0 }
+        else {
+            for i in 1u32..48 { page[HISTORY+i-1] = page[HISTORY+i] }
+            page[HISTORY+47] = reading & 255
+            if page[COUNT] < 48 { page[COUNT] += 1 }
+        }
+    }
+    page[64] = 0
+    if page[HELD] != 0 {
+        label(mut page, 429, GOLD, b"               RESUME   ")
+        label(mut page, 142, GOLD, b"     HELD      s        ")
+        digits(mut page, 184, 142, (now-page[START])%10000, GOLD)
+    } else { label(mut page, 429, GREEN, b"                HOLD    ") }
+    let reading = page[READING]
+    if page[COUNT] == 0 {
+        label(mut page, 242, GOLD, b"    Data unavailable    ")
+        return
+    }
+    chart(mut page)
+    measurement(mut page, 266, 132, reading & 255, 37, GREEN)
+    let used = page[MEMORY] & 65535
+    let total = page[MEMORY] >> 16
+    if total == 0 { label(mut page, 282, MUTED, b"VRAM                  --") }
+    else {
+        label(mut page, 282, MUTED, b"VRAM         /       MiB")
+        digits(mut page, 148, 282, used, TEXT)
+        digits(mut page, 244, 282, total, TEXT)
+        for i in 0u32..48 {
+            let ink = if i*total < 48*used { RED } else { 6u32 }
+            Display.draw(mut page, 16+i*6, 310, BAR+ink, 8)
+        }
+    }
+    label(mut page, 362, MUTED, b"TEMP         PWR        ")
+    let temp = reading >> 8 & 255
+    measurement(mut page, 111, 350, if temp == 255 { 65535 } else { temp }, 67, GOLD)
+    measurement(mut page, 266, 350, reading >> 16, 87, GREEN)
+}
+
+@export("dashboard_main")
+pub fn dashboard_main(mut page: [u32]) -> u32 {
+    provide { Input.Page, Timer.Page, Telemetry.Page, Display.Page } {
+        update(mut page)
+    }
+    1
+}

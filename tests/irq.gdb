@@ -89,6 +89,7 @@ if $pc != (unsigned int)&paint || $r2 != 1 || *(unsigned int*)$sp != *(unsigned 
 end
 check_frame
 source ../tests/user.gdb
+source ../tests/dashboard.gdb
 # A confirmed dark panel can use the idle period. Supply the gates from
 # the test board and verify the full CLKCON0 word across masked waits.
 set $clk = (unsigned int*)0x3c500000

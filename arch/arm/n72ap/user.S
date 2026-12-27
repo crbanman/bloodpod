@@ -1,7 +1,7 @@
 .syntax unified
 .arm
 
-@ The only assembly reachable in user mode. No address comes from USB.
+@ User entry stubs. No address comes from USB.
 .section .user, "ax"
 .global user_progress
 .type user_progress, %function
@@ -23,6 +23,13 @@ unexpected_exit:
     b unexpected_exit
     .ltorg
 
+dashboard_return:
+    cmp r0, #1
+    bne unexpected_exit
+dashboard_done:
+    svc #1
+    b unexpected_exit
+
 .section .bss, "aw", %nobits
 .balign 4
 user_context:
@@ -32,6 +39,34 @@ user_active:
     .space 4
 
 .section .text.user_slice, "ax"
+@ The dashboard owns its scratch page across updates. Blood clears it on
+@ launch. Initialize a fresh call for each event, or resume a timer slice.
+.global dashboard_slice
+.type dashboard_slice, %function
+dashboard_slice:
+    mrs r12, cpsr
+    push {r4-r12, lr}
+    cmp r0, #2
+    beq resume_dashboard
+    ldr r0, =user_context
+    ldr r1, =user_data
+    mov r2, #320              @ Five inputs, private state and display list
+    stmia r0!, {r1,r2}
+    mov r2, #0
+    mov r3, #11
+1:
+    str r2, [r0], #4
+    subs r3, r3, #1
+    bne 1b
+    ldr r1, =user_stack_top
+    ldr r2, =dashboard_return
+    ldr r3, =dashboard_main
+    mov r4, #0x150
+    stm r0, {r1-r4}
+resume_dashboard:
+    mov r1, #2
+    b enter_user
+
 .global user_slice
 .type user_slice, %function
 user_slice:
@@ -66,8 +101,9 @@ user_slice:
     stm r0, {r1-r4}
 
 resume_user:
-    ldr r0, =user_active
     mov r1, #1
+enter_user:
+    ldr r0, =user_active
     str r1, [r0]
     ldr lr, =user_context
     ldr r0, [lr, #64]
@@ -85,6 +121,7 @@ user_preempt:
     ldr r1, =user_active
     ldr r1, [r1]
     cmp r1, #1
+    cmpne r1, #2
     bne panic_reserved
     ldr r1, =user_context
     mrs r0, spsr
@@ -96,11 +133,24 @@ user_preempt:
     ldr lr, =user_context
     stmia lr, {r0-r14}^
     nop
+    mov r2, #0                @ Preempted, no output published
     b return_to_kernel
 
 @ From arm_fault, with IRQ masked and no use of the faulting stack.
 .global user_fault
 user_fault:
+    ldr r2, =user_active
+    ldr r2, [r2]
+    cmp r2, #2
+    bne probe_fault
+    @ Accept only the completion SVC from the fixed return stub.
+    mov r2, r0
+    cmp r0, #5
+    ldreq r3, =dashboard_done
+    cmpeq r1, r3
+    moveq r2, #1
+    b return_to_kernel
+probe_fault:
     ldr r2, =user_report
     str r0, [r2, #12]
     str r1, [r2, #16]
@@ -116,8 +166,12 @@ return_to_kernel:
     ldr r12, [sp, #32]        @ Restore the supervisor's interrupt masks
     msr cpsr_cxsf, r12
     ldr r0, =user_active
+    ldr r3, [r0]
     mov r1, #0
     str r1, [r0]
+    cmp r3, #2
+    moveq r0, r2
+    popeq {r4-r12, pc}
 slice_done:
     ldr r0, =timer_stats
     ldr r0, [r0]

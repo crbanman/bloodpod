@@ -19,6 +19,7 @@ GDB ?= gdb-multiarch
 
 verify: test smoke companion
 	cd companion && blood check && blood lint
+	cd apps/dashboard && blood check && blood lint
 	blood check
 	blood lint
 	git diff --check $$(git hash-object -t tree /dev/null) --
@@ -26,6 +27,7 @@ verify: test smoke companion
 test:
 	blood test
 	cd companion && blood test
+	cd apps/dashboard && blood test
 	bash tests/deploy.sh
 	python3 tests/diagnostics.py
 
@@ -70,7 +72,17 @@ build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
 	grep -E '^pub fn std\.u[0-9]+\.to_u[0-9]+\(.* = @intrinsic\("cast"\);$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
 	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
 
-kernel: build/arm/casts/sysroot.k2
+# Compile the dashboard independently. Its code shares the existing
+# read-only user page with the probe, entry stubs and EABI byte fill.
+build/dashboard.o: build/arm/casts/sysroot.k2 $(wildcard apps/dashboard/*.blood) Makefile
+	rm -rf build/dashboard-ir build/dashboard-obj
+	mkdir -p build/dashboard-obj
+	cd apps/dashboard && BLOOD_STD_STORE=$(abspath build/arm/casts) ../../build/arm/blood --db ../../build/arm/dashboard-store build dashboard \
+	    --target armv6-none-eabi --cdylib --emit-ir -o ../../build/dashboard-ir
+	cd build/dashboard-obj && clang $(ARM) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../dashboard-ir/*.ll
+	ld.lld -r --gc-sections -u dashboard_main build/dashboard-obj/*.o -o $@
+
+kernel: build/arm/casts/sysroot.k2 build/dashboard.o
 	rm -rf build/pkg build/ir build/obj
 	mkdir -p build/pkg build/obj
 	tar --exclude='*_tests.blood' -cf - package.blood kernel | tar -xf - -C build/pkg
@@ -84,7 +96,7 @@ kernel: build/arm/casts/sysroot.k2
 	clang $(ARM) -c $(BOARD)/irq.S -o build/obj/irq.o
 	clang $(ARM) -c $(BOARD)/spi4.S -o build/obj/spi4.o
 	clang $(ARM) -c $(BOARD)/usb.S -o build/obj/usb.o
-	ld.lld -m armelf --build-id=fast --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o -o build/bloodpod.elf
+	ld.lld -m armelf --build-id=fast --gc-sections -T $(BOARD)/kernel.ld build/obj/*.o build/dashboard.o -o build/bloodpod.elf
 
 ifneq ($(wildcard .local/fit-tools/usr/bin/mkimage),)
 deploy fit: private export PATH := $(CURDIR)/.local/fit-tools/usr/bin:$(PATH)

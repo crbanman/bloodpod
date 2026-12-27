@@ -96,6 +96,8 @@ priv fn foreground(view: u32, input: Input) -> u32 {
         if pressed == PRESS_SYSTEM { return SYSTEM }
     }
     if input.kind == DOWN { return screen | navigation_target(view, input.value, 0) }
+    if input.kind == MOVE && screen == DECK && pressed == FOOTER_CENTER << 24 &&
+        inside(input.value, 16, 408, 288, 56, TOUCH_SLOP) { return view }
     if input.kind == MOVE && pressed == navigation_target(view, input.value, TOUCH_SLOP) { return view }
     screen
 }

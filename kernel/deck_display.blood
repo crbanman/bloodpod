@@ -79,6 +79,7 @@ priv fn shortcuts_layout(mut frame: [u32], d: [u32], pressed: u32) {
         deck_tile(mut frame, i, name, panel, pressed == i && !busy && bound, ink)
     }
     if !live { line(mut frame, 20, b"run make deck on host   ", QUIET) }
+    else if d[PANEL_FAULT] != 0 { line(mut frame, 20, b"Panel stopped  tap tile ", ACCENT) }
     else if d[PENDING] != 0 { line(mut frame, 20, b"sending...              ", AMBER) }
     else if job == 0 { line(mut frame, 20, b"SHORTCUTS          ready", QUIET) }
     else {
@@ -102,13 +103,20 @@ priv fn deck_layout(mut frame: [u32], d: [u32], pressed: u32) {
         shortcuts_layout(mut frame, d, pressed)
         return
     }
-    if d[STATS] == PANEL_VIEW { panel_layout(mut frame, d) }
+    let panel = d[STATS] == PANEL_VIEW
+    if panel { panel_layout(mut frame, d, pressed == HOLD_KEY) }
     else { host_layout(mut frame, d, live) }
-    let paper = if pressed == BACK { ACCENT } else { SURFACE }
-    let ink = if pressed == BACK { BACKGROUND } else { FOREGROUND }
-    rect(mut frame, 16, 408, 288, 56, paper)
-    let label = b"< SHORTCUTS"
-    for i in 0..11 { letter(mut frame, 95+i*12, 429, label[i], ink, paper) }
+    let held = pressed == BACK || (!panel && (pressed == HOLD_KEY || pressed == FOOTER_CENTER))
+    let paper = if held { ACCENT } else { SURFACE }
+    let ink = if held { BACKGROUND } else { FOREGROUND }
+    rect(mut frame, 16, 408, if panel { 140 } else { 288 }, 56, paper)
+    if panel {
+        let label = b"< DECK"
+        for i in 0..6 { letter(mut frame, 51+i*12, 429, label[i], ink, paper) }
+    } else {
+        let label = b"< SHORTCUTS"
+        for i in 0..11 { letter(mut frame, 95+i*12, 429, label[i], ink, paper) }
+    }
 }
 
 priv fn host_layout(mut frame: [u32], d: [u32], live: bool) {
@@ -148,17 +156,7 @@ priv fn deck_chart(mut frame: [u32], chart: [u32], height: u32, ink: u32) {
     }
 }
 
-priv fn memory_digits(mut frame: [u32], right: u64, amount: u32) {
-    let digits = b"0123456789"
-    let n = amount
-    for i in 0..5 {
-        put_char(mut frame, right-i, 13, digits[n%10], FOREGROUND)
-        n /= 10
-        if n == 0 { break }
-    }
-}
-
-priv fn panel_layout(mut frame: [u32], d: [u32]) {
+priv fn panel_layout(mut frame: [u32], d: [u32], held: bool) {
     if d[PANEL_SLOT] == 0 {
         stamp(mut frame, 3, b"PANEL                   ", 5)
     } else {
@@ -171,29 +169,24 @@ priv fn panel_layout(mut frame: [u32], d: [u32]) {
         }
         stamp(mut frame, 3, title, len)
     }
-    let reading = d[PANEL_READING]
-    if d[PANEL_COUNT] == 0 {
+    if d[PUBLISHED] == 0 {
         if d[SAMPLES] == 0 { line(mut frame, 11, b"    Waiting for host    ", QUIET) }
-        else if reading & 255 == 255 { line(mut frame, 11, b"    Data unavailable    ", AMBER) }
         else { line(mut frame, 11, b"       Sampling...      ", QUIET) }
         return
     }
-    line(mut frame, 6, b"LOAD                    ", MINT)
-    deck_value(mut frame, 218, 132, reading & 255, '%', MINT)
-    deck_chart(mut frame, d[PANEL_COUNT..], 84, MINT)
-    let used = d[PANEL_MEMORY] & 65535
-    let total = d[PANEL_MEMORY] >> 16
-    if total == 0 { line(mut frame, 13, b"VRAM                  --", QUIET) }
-    else {
-        line(mut frame, 13, b"VRAM         /       MiB", QUIET)
-        memory_digits(mut frame, 11, used)
-        memory_digits(mut frame, 19, total)
-        for i in 0u32..COLUMNS {
-            let ink = if i*total < COLUMNS*used { ACCENT } else { RULE }
-            rect(mut frame, 16+i.to_u64()*6, 310, 4, 8, ink)
-        }
+    let palette = [FOREGROUND, QUIET, MINT, AMBER, ACCENT, SURFACE, RULE]
+    let button = if held { RULE } else { SURFACE }
+    rect(mut frame, 164, 408, 140, 56, button)
+    for i in 1u32..(d[PUBLISHED]+1) {
+        let word = d[PUBLISHED+i]
+        let x = (word & 511).to_u64()
+        let y = (word >> 9 & 511).to_u64()
+        let color = palette[word >> 18 & 7]
+        let value = (word >> 24).to_u8()
+        let kind = word >> 21 & 7
+        if kind == 0 {
+            letter(mut frame, x, y, value, color, if y >= 408 { button } else { BACKGROUND })
+        } else if kind == 1 { large_digit(mut frame, x, y, value, color) }
+        else { rect(mut frame, x, y, 4, value.to_u64(), color) }
     }
-    line(mut frame, 17, b"TEMP         PWR        ", QUIET)
-    deck_value(mut frame, 63, 350, (reading >> 8) & 255, 'C', AMBER)
-    deck_value(mut frame, 218, 350, reading >> 16, 'W', MINT)
 }

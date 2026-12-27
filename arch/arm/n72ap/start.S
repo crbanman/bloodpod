@@ -211,10 +211,31 @@ poll_power:
     ldr r1, =STATE_WORDS
     ldr r2, =deck_state
     ldr r3, =DECK_WORDS
-    push {r8, lr}              @ Timer F and alignment padding
-    bl deck_poll
+    ldr r10, =user_data
+    mov r11, #1024
+    ldr r12, =user_report
+    ldr r12, [r12]
+    push {r12, lr}
+    ldr r12, =timer_stats
+    ldr r12, [r12]
+    push {r8, r12}
+    push {r10-r11}
+    bl deck_turn
+    add sp, sp, #24
+    and r1, r0, #1
+    orr r5, r5, r1
+    lsrs r0, r0, #1
+    beq after_dashboard
+    bl dashboard_slice
+    ldr r2, =user_data
+    mov r3, #320
+    push {r0, lr}
+    ldr r0, =deck_state
+    ldr r1, =DECK_WORDS
+    bl dashboard_result
     add sp, sp, #8
     orr r5, r5, r0
+after_dashboard:
     bl files_turn
     orr r5, r5, r0
 redraw:
@@ -329,6 +350,14 @@ uptime_seconds:
 .global event_queue, EVENT_WORDS
 event_queue:
     .space EVENT_WORDS * 4
+
+@ Clear the private page on a fresh user app launch.
+.section .text.__aeabi_memclr4, "ax"
+.global __aeabi_memclr4
+.type __aeabi_memclr4, %function
+__aeabi_memclr4:
+    mov r2, #0
+    b __aeabi_memset
 
 @ Clang uses the ARM EABI byte fill for padding fixed-width text rows.
 .section .text.__aeabi_memset, "ax"

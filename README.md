@@ -25,7 +25,9 @@ captured over USB from the iPod. Open any image to see it at full size.
 - **[Deck](docs/screenshots/deck.png)** connects to a Linux computer over USB.
   Run [`make deck`](docs/operations/00_development.md#desktop-companion)
   for live [CPU stats](docs/screenshots/stats.png). The example profile
-  adds a [GPU panel](docs/screenshots/gpu.png) and two command shortcuts.
+  adds a [GPU dashboard](docs/screenshots/gpu.png) and two command shortcuts.
+  The [dashboard](apps/dashboard/main.blood) runs in ARM user mode. Tap
+  **Hold** to freeze a reading and **Resume** to catch up.
 - **[Files](docs/screenshots/files.png)** previews text and hex on a
   [writable RAM disk](docs/operations/00_development.md#named-ram-files).
   With the private NAND read program, switch between RAM and the read-only

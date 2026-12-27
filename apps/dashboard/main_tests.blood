@@ -1,0 +1,40 @@
+test "held readings stay fixed while the clock advances, then resume at the latest sample" {
+    let page = [0u32; 320]
+    page[0] = 0x00ff3259
+    page[1] = 0x28000100
+    page[2] = 10
+    page[4] = 1
+    assert(dashboard_main(mut page[..]) == 1)
+    assert(page[COUNT] == 1 && page[HISTORY+47] == 89 && page[64] <= 255)
+    page[3] = 1
+    page[4] = 0
+    let _ = dashboard_main(mut page[..])
+    assert(page[HELD] == 1 && page[START] == 10)
+    page[3] = 0
+    page[4] = 1
+    page[0] = 0x00122a00
+    page[2] = 13
+    let _ = dashboard_main(mut page[..])
+    assert(page[COUNT] == 1 && page[READING] == 0x00ff3259)
+    let found = false
+    for i in 65u32..(65+page[64]) {
+        if page[i] == (184 | (142 << 9) | (GOLD << 18) | (51 << 24)) { found = true }
+    }
+    assert(found)
+    page[3] = 1
+    page[4] = 0
+    let _ = dashboard_main(mut page[..])
+    assert(page[HELD] == 0 && page[COUNT] == 2 && page[HISTORY+47] == 0)
+}
+
+test "full history and maximal readings fit the display list" {
+    let page = [0u32; 320]
+    page[0] = 0x03e79664
+    page[1] = 0xffffffff
+    page[4] = 1
+    for _ in 0..50 { let _ = dashboard_main(mut page[..]) }
+    assert(page[COUNT] == 48 && page[64] < 255)
+    page[0] = 0xffffffff
+    let _ = dashboard_main(mut page[..])
+    assert(page[COUNT] == 0 && page[64] < 48)
+}

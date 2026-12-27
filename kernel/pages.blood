@@ -37,7 +37,7 @@ pub fn build_pages(mut tables: [u32], layout: [u32]) -> u32 {
     let text = ro | 12 // TEX=001, C=B=1 for the instruction cache only.
     let data = RAM_PAGE | XN
     // APX:AP=110 is read-only at both levels. Only the user stack
-    // and counter page has AP=11 (user RW), always execute-never.
+    // and private data page has AP=11 (user RW), always execute-never.
     let code = layout[10]
     let scratch = layout[11]
     if code <= layout[0] || code >= layout[1] || scratch <= layout[2] || scratch >= base || base - scratch != PAGE { return 0 }

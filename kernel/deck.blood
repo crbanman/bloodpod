@@ -20,14 +20,20 @@ priv const STAGED_MEMORY: u32 = PANEL_SLOT+1
 priv const STAGED: u32 = STAGED_MEMORY+1
 priv const PANEL_MEMORY: u32 = STAGED+1
 priv const PANEL_READING: u32 = PANEL_MEMORY+1
-priv const PANEL_COUNT: u32 = PANEL_READING+1
+priv const PANEL_NEW: u32 = PANEL_READING+1
+priv const PANEL_TAP: u32 = PANEL_NEW+1
+priv const PANEL_RUN: u32 = PANEL_TAP+1
+priv const PANEL_FAULT: u32 = PANEL_RUN+1
+priv const PUBLISHED: u32 = 80
+priv const HOLD_KEY: u32 = 7
+priv const FOOTER_CENTER: u32 = 8
 priv const PANEL_VIEW: u32 = 2
 priv const SHOW_STATS: u32 = 4
 priv const BACK: u32 = 5
 priv const BLOCKED: u32 = 6
 priv const LINK_TIMEOUT: u32 = 3_000_000
 
-// Each chart stores its count followed by 48 samples.
+// The host chart stores its count followed by 48 samples.
 priv fn scroll_chart(mut log: [u32], count: u32, reading: u32) {
     for i in 1u32..COLUMNS { log[count+i] = log[count+i+1] }
     log[count+COLUMNS] = reading
@@ -38,7 +44,7 @@ priv fn scroll_chart(mut log: [u32], count: u32, reading: u32) {
 priv fn deck_offline(mut d: [u32], base: u32) {
     d[base+SESSION] = 0
     d[base+SAMPLES] = 0
-    d[base+PANEL_COUNT] = 0
+    clear_panel(mut d, base)
     d[base+PANEL_READING] = 0
     d[base+STAGED] = 0
     d[base+ARMED] = BLOCKED
@@ -97,9 +103,7 @@ priv fn deck_exchange(mut log: [u32], mut tx: [u32], op: u32, value: u32, index:
                 log[base+STAGED] = 0
                 log[base+PANEL_MEMORY] = log[base+STAGED_MEMORY]
                 log[base+PANEL_READING] = value | (index << 16)
-                if load == 255 { log[base+PANEL_COUNT] = 0 }
-                else { scroll_chart(mut log, base+PANEL_COUNT, load) }
-                log[base+VERSION] += 1
+                log[base+PANEL_NEW] = 1
             }
         }
     } else if op == 0x74c0 {
@@ -131,8 +135,7 @@ priv fn deck_exchange(mut log: [u32], mut tx: [u32], op: u32, value: u32, index:
 }
 
 @overflow(wrap)
-@export("deck_poll")
-pub fn deck_poll(mut state: [u32], mut d: [u32], now: u32) -> u32 {
+priv fn deck_poll(mut state: [u32], mut d: [u32], now: u32) -> u32 {
     if (d[SESSION] == 0 && d[SAMPLES] != 0) || (d[SESSION] != 0 && now-d[STAMP] >= LINK_TIMEOUT) {
         deck_offline(mut d, 0)
     }
@@ -151,14 +154,17 @@ pub fn deck_poll(mut state: [u32], mut d: [u32], now: u32) -> u32 {
         d[LABELS+(key-1)*2] != 0 && d[PENDING] == 0 && d[STATUS] >> 2 != 1
     if view & APP_ACT != 0 {
         state[5] &= 0xffffffff ^ (APP_KEY | APP_ACT)
-        if key == local {
-            d[STATS] = if key == BACK { 0 } else { 1 }
+        if key == HOLD_KEY && d[STATS] == PANEL_VIEW {
+            if d[PUBLISHED] != 0 { d[PANEL_TAP] = 1 }
+        } else if key == local || (d[STATS] == 1 && (key == HOLD_KEY || key == FOOTER_CENTER)) {
+            d[STATS] = if key == SHOW_STATS { 1 } else { 0 }
             d[STAGED] = 0
             d[VERSION] += 1
         } else if ready && key == d[ARMED] {
+            d[PANEL_FAULT] = 0
             if key == d[PANEL_SLOT] {
                 d[STATS] = PANEL_VIEW
-                d[PANEL_COUNT] = 0
+                clear_panel(mut d, 0)
                 d[PANEL_READING] = 0
             } else {
                 d[PENDING] = key
@@ -184,5 +190,8 @@ priv fn deck_target(pos: u32, pad: u64) -> u32 {
             return if slot == 0 { SHOW_STATS } else { slot }
         }
     }
-    if inside(pos, 16, 408, 288, 56, pad) { BACK } else { 0 }
+    if inside(pos, 16, 408, 140, 56, pad) { return BACK }
+    if inside(pos, 164, 408, 140, 56, pad) { return HOLD_KEY }
+    // Only Stats paints the gap between the two panel controls.
+    if inside(pos, 156, 408, 8, 56, pad) { FOOTER_CENTER } else { 0 }
 }

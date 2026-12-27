@@ -50,6 +50,7 @@ arm_fault:
     ldr r3, =user_active
     ldr r3, [r3]
     cmp r3, #1
+    cmpne r3, #2
     beq user_fault
 fatal:
     mov r5, #0
