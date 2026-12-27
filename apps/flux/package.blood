@@ -1,6 +1,6 @@
 Package {
-    name: "bits"
+    name: "flux"
     deps: [Dep { name: "pod" }]
     caps: []
-    ffi: Ffi { symbols: ["bits_main"] }
+    ffi: Ffi { symbols: ["flux_main"] }
 }

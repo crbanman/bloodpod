@@ -160,3 +160,68 @@ test "Stats receives only current host telemetry and cannot draw over its Back b
     assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
     assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
 }
+
+test "animation waits for submission and panel wake, preserving a pending update" {
+    let state = [0u32; 16]
+    let d = [0u32; 352]
+    let log = empty_log()
+    let page = [0u32; 320]
+    let touch = [0u32; 10]
+    let stage = [0u32; 2048]
+    state[5] = app_spec(FLUX_APP).screen
+    d[MAPPED] = FLUX_APP
+    d[PANEL_RUN] = 1
+    log[DISPLAY] = 5
+    log[DISPLAY+5] = 4
+    log[DISPLAY+1] = 7123
+    for phase in [PANEL_ASLEEP, SLEEP_OUT, DISPLAY_ON] {
+        log[DISPLAY+PANEL_PHASE] = phase
+        assert(app_turn(mut state[..], mut d[..], mut page[..], 500, 1, 1, 0,
+            touch[..], mut stage[..], [], [], log[..]) == 0)
+    }
+    log[DISPLAY+PANEL_PHASE] = 0
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 900, 1, 0, 0,
+        touch[..], mut stage[..], [], [], log[..]) == 2)
+    assert(page[4] == 900 && page[5] == 4 && page[6] == 7123)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 950, 1, 0, 0,
+        touch[..], mut stage[..], [], [], log[..]) == 0)
+    log[DISPLAY] += 1
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 1000, 1, 0, 0,
+        touch[..], mut stage[..], [], [], log[..]) == 2)
+}
+
+test "a vector prefix requires the grant, a complete payload and captions outside the viewport" {
+    let state = [0u32; 16]
+    let d = [0u32; 352]
+    let page = [0u32; 320]
+    let light = [0u32; 10]
+    let cache = [0u32; 1]
+    page[64] = 3
+    page[65] = VECTOR_LAYER | (1 << 24)
+    page[66] = 0xffffffff
+    page[67] = 16 | (82 << 9)
+    for i in 0u32..4 {
+        d[MAPPED] = if i == 0 { CONSOLE_APP } else { FLUX_APP }
+        state[5] = app_spec(d[MAPPED]).screen
+        if i == 2 { page[67] = 16 | (122 << 9) }
+        if i == 3 { page[65] = VECTOR_LAYER | (3 << 24) }
+        assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+        assert(d[PUBLISHED] == (if i == 1 { 3u32 } else { 0u32 }))
+    }
+}
+
+test "the field layer accepts exactly 48 samples but rejects a 49th" {
+    let state = [0u32; 16]
+    let d = [0u32; 352]
+    let page = [0u32; 320]
+    let light = [0u32; 10]
+    let cache = [0u32; 1]
+    state[5] = app_spec(FLUX_APP).screen
+    d[MAPPED] = FLUX_APP
+    for n in [48u32, 49] {
+        page[64] = n+1
+        page[65] = FIELD_LAYER | (n << 24)
+        assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+        assert(d[PUBLISHED] == (if n == 48 { 49u32 } else { 0u32 }))
+    }
+}

@@ -180,7 +180,7 @@ set {unsigned int}$state = 0xffffffff
 set $deck[0] = 0
 set $shell[5] = 0
 
-# Launch a regular grid app via its Home tile, toggle the high bit and
+# Launch a regular grid app via its Home tile, switch layers and
 # verify that replacing it starts with a fresh page in the same slot.
 define grid_input
     set {unsigned int}$rx = $arg0
@@ -193,22 +193,36 @@ end
 set {unsigned int}$state = 1
 grid_input 0x00ea5a40 202 0x04000000
 grid_input 0x42505d40 0 0x50
-grid_input 0x00385a40 170 0x01000050
-grid_input 0x42505d40 0 0x50
-if ((unsigned int*)&user_data)[5] != 0x8000 || *(unsigned int*)($fb + 4*(158*320+48)) != 0xff4258
-    echo Bits did not toggle and display the high bit on release\n
+if $deck[81] != 0x24c00000
+    echo Flux did not start with the fluid layer\n
     quit 1
 end
-dump binary memory bits.xrgb $fb $end
-python bits = tagged("bits", b"bit!")
-python publish_app(bits)
+dump binary memory fluid.xrgb $fb $end
+grid_input 0x01085a40 409 0x01000050
+grid_input 0x42505d40 0 0x50
+if ((unsigned int*)&user_data)[18] != 1 || $deck[81] != 0x90e00000 || *(unsigned int*)($fb + 4*(78*320+12)) != 0xff4258
+    echo Flux did not switch layers and submit its vectors on release\n
+    quit 1
+end
+dump binary memory flux.xrgb $fb $end
+# Cross zero tilt on an upward drag. The original projection overflowed
+# here, causing a user fault and an unexpected return to Home.
+grid_input 0x00945a40 270 0x01000050
+grid_input 0x00945b40 214 0x01000050
+grid_input 0x42505d40 0 0x50
+if ((unsigned int*)&user_data)[12] != 1002
+    echo Tilt did not wrap on an upward drag\n
+    quit 1
+end
+python flux = tagged("flux", b"flx!")
+python publish_app(flux)
 start_app 0x50
-if $deck[76] != 2 || ((unsigned int*)&user_data)[5] != 0
+if $deck[76] != 2 || ((unsigned int*)&user_data)[18] != 0
     echo Grid app retained state across replacement\n
     quit 1
 end
 maintenance packet Qqemu.PhyMemMode:0
-python check_image(bits)
+python check_image(flux)
 maintenance packet Qqemu.PhyMemMode:1
 set {unsigned int}$state = 0xffffffff
 set $shell[5] = 0

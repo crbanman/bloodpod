@@ -12,6 +12,7 @@ priv const USE_TIMER: u32 = 4
 priv const USE_TELEMETRY: u32 = 8
 priv const USE_SYSTEMINFO: u32 = 16
 priv const USE_BACKLIGHT: u32 = 32
+priv const USE_FRAMES: u32 = 64
 
 @derive(Copy)
 priv struct AppSpec {

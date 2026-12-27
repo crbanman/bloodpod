@@ -4,13 +4,13 @@
     {"name":"console",   "entry":"console_main",   "tag":"CON1", "route":"home.console", "needs":["Display", "Input", "Timer"]},
     {"name":"system",    "entry":"system_main",    "tag":"SYS1", "route":"home.system",  "needs":["Display", "Input", "Timer", "SystemInfo", "Backlight"]},
     {"name":"stats",     "entry":"stats_main",     "tag":"CPU1", "route":"deck.stats",   "needs":["Display", "Telemetry"]},
-    {"name":"bits",      "entry":"bits_main",      "tag":"BIT1", "route":"grid",         "needs":["Display", "Input"]}
+    {"name":"flux",      "entry":"flux_main",      "tag":"FLX1", "route":"grid",         "needs":["Display", "Input", "Frames"]}
   ],
   "home": [
     {"target":"deck",    "label":"DECK",    "icon":"deck"},
     {"target":"files",   "label":"FILES",   "icon":"folder"},
     {"target":"stats",   "label":"STATS",   "icon":"chart"},
-    {"target":"bits",    "label":"BITS",    "icon":"bits"},
+    {"target":"flux",    "label":"FLUX",    "icon":"flux"},
     {"target":"system",  "label":"SYSTEM",  "icon":"settings"},
     {"target":"console", "label":"CONSOLE", "icon":"terminal"}
   ]

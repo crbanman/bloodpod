@@ -125,7 +125,7 @@ test "Console can change text, remove stamps or move a cell between paints of on
 }
 
 test "a grid app can draw and receive taps in the former restart row" {
-    let screen = app_spec(BITS_APP).screen
+    let screen = app_spec(FLUX_APP).screen
     let frame = Vec.filled(320 * 480, 0u32)
     let page = [0u32; 272]
     let log = empty_log()
@@ -133,7 +133,7 @@ test "a grid app can draw and receive taps in the former restart row" {
     assert(allowed_cell(word, screen) && !allowed_cell(word, SYSTEM))
     assert(!allowed_cell(16 | (462 << 9), screen))
     assert(navigation_target(screen, (16 << 16) | 442, 0) == GRID_CONTACT)
-    log[DECK_LOG+MAPPED] = BITS_APP
+    log[DECK_LOG+MAPPED] = FLUX_APP
     log[DECK_LOG+PUBLISHED] = 1
     log[DECK_LOG+PUBLISHED+1] = word
     let _ = paint(mut frame.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
@@ -142,4 +142,44 @@ test "a grid app can draw and receive taps in the former restart row" {
     log[DECK_LOG+PUBLISHED] = 0
     let _ = paint(mut frame.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
     assert(frame[438*320+12] == BACKGROUND)
+}
+
+test "vector corners, reversed spans and intersections stay bounded and leave no trails" {
+    let pixels = Vec.filled(320*480, 0u32)
+    let page = [0u32; 272]
+    let log = empty_log()
+    let screen = app_spec(FLUX_APP).screen
+    let list = DECK_LOG+PUBLISHED
+    log[DECK_LOG+MAPPED] = FLUX_APP
+    log[list] = 5
+    log[list+1] = VECTOR_LAYER | (4 << 24)
+    log[list+2] = 0xffff0000
+    log[list+3] = 0x0000ffff
+    log[list+4] = 0x00ffff00
+    log[list+5] = 0x00000000
+    let _ = paint(mut pixels.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
+    assert(pixels[122*320+32] == 0xffcbc8 && pixels[377*320+287] == 0xff8488)
+    assert(pixels[122*320+287] == 0xff3448 && pixels[377*320+32] == 0xff3448)
+    log[DECK_LOG+VERSION] += 1
+    for i in 2u32..6 { log[list+i] = 0x80808080 }
+    let _ = paint(mut pixels.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
+    assert(pixels[250*320+160] == 0xfff8f5 && pixels[122*320+32] == BACKGROUND)
+    assert(pixels[377*320+287] == BACKGROUND && pixels[378*320+287] == BACKGROUND)
+}
+
+test "density samples at both corners cannot reach the shell and overlapping drops stay bounded" {
+    let pixels = Vec.filled(320*480, BACKGROUND)
+    let d = [0u32; 352]
+    for i in 0u32..48 { d[PUBLISHED+2+i] = 0x80008000 }
+    draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 48)
+    assert(pixels[250*320+160] == 0x85091e)
+    d[PUBLISHED+2] = 0
+    d[PUBLISHED+3] = 0xffffffff
+    draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 2)
+    assert(pixels[122*320+32] != BACKGROUND && pixels[377*320+287] != BACKGROUND)
+    for i in 0u32..(320*480) {
+        if i%320 < 32 || i%320 >= 288 || i/320 < 122 || i/320 >= 378 {
+            assert(pixels[i] == BACKGROUND)
+        }
+    }
 }

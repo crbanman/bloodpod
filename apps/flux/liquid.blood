@@ -1,0 +1,96 @@
+// The lower part of the page holds the display list. The upper part
+// survives between fluid frames, with a packed pair of Q8.8 coordinates
+// and two signed (wrapping) velocity components per particle.
+priv const POS: u32 = 176
+priv const VX: u32 = POS+48
+priv const VY: u32 = VX+48
+priv const LIVE: u32 = 21
+
+@overflow(wrap)
+priv fn signed_shift(v: u32, n: u32) -> u32 {
+    ((v+0x80000000) >> n) - (0x80000000 >> n)
+}
+
+// Local pressure, a weaker attractive band and viscosity. Apply equal
+// and opposite impulses. Positions stay fixed until all pairs finish.
+@overflow(wrap)
+priv fn interact(mut p: [u32], count: u32) {
+    for i in 0u32..count {
+        let a = p[POS+i]
+        let u = p[VX+i]
+        let v = p[VY+i]
+        for j in (i+1)..count {
+            let b = p[POS+j]
+            let x = ((b >> 8) & 255) - ((a >> 8) & 255)
+            let y = (b >> 24) - (a >> 24)
+            let r = x*x + y*y
+            if r >= 40*40 { continue }
+            let force = if r < 23*23 { signed_shift(r-529, 4) } else { (1600-r) >> 9 }
+            let dx = x*force + signed_shift(p[VX+j]-u, 5)
+            let dy = y*force + signed_shift(p[VY+j]-v, 5)
+            u += dx
+            v += dy
+            p[VX+j] -= dx
+            p[VY+j] -= dy
+        }
+        p[VX+i] = u
+        p[VY+i] = v
+    }
+}
+
+// Limit impulses, dissipate energy and bounce off the edges of the tank.
+@overflow(wrap)
+priv fn move_axis(mut p: [u32], index: u32, x: u32, speed: u32) -> u32 {
+    let v = speed - signed_shift(speed, 4)
+    if v+3072 > 6144 { v = if v >> 31 == 0 { 3072 } else { 0-3072 } }
+    let next = x+v
+    if next < 16*256 || next > 239*256 {
+        next = if next < 16*256 { 16*256 } else { 239*256 }
+        v = signed_shift(0-v, 1)
+    }
+    p[index] = v
+    next
+}
+
+@overflow(wrap)
+priv fn liquid(mut p: [u32], count: u32) needs { Display } {
+    let phase = p[PHASE] >> 12
+    for i in p[LIVE]..count {
+        let t = i*391 + 61
+        let r = 36 + (i*31)%72
+        let x = 128+scale(r*wave(t))
+        let y = 128+scale(r*wave(t+256))
+        p[POS+i] = (x << 8) | (y << 24)
+        p[VX+i] = 0
+        p[VY+i] = 0
+    }
+    p[LIVE] = count
+    interact(mut p, count)
+    // Gravity toward the center and a soft double pulse between gestures.
+    let beat = phase & 255
+    let pulse = beat < 14 || (beat >= 40 && beat < 47)
+    let finger = if switch_key(p[HELD]) { 0u32 } else { p[HELD] }
+    field(mut p, count)
+    for i in 0u32..count {
+        let point = p[POS+i]
+        let x = (point >> 8) & 255
+        let y = point >> 24
+        let u = p[VX+i] + signed_shift(128-x, 1)
+        let v = p[VY+i] + signed_shift(128-y, 1)
+        if pulse && finger == 0 { u += (x-128)*2; v += (y-128)*2 }
+        if finger != 0 {
+            let dx = ((finger >> 16) & 511)-32-x
+            let dy = (finger & 511)-122-y
+            let r = dx*dx + dy*dy
+            let force = if p[DRAG] != 0 { 4u32 } else { 0u32-13 }
+            if r < 110*110 {
+                u += dx*force
+                v += dy*force
+            }
+        }
+        let a = move_axis(mut p, VX+i, point & 65535, u)
+        let b = move_axis(mut p, VY+i, point >> 16, v)
+        p[POS+i] = a | (b << 16)
+        p[66+i] = (p[POS+i] & 0xfffffff0) | (i*13 & 15)
+    }
+}

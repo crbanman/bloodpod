@@ -7,7 +7,7 @@ second-generation iPod touch (N72AP).
 <p align="center">
   <a href="docs/screenshots/tour.gif"><picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/home.png">
-    <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Bits, Files, System and Console, ending with a cancelled restart">
+    <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Flux, Files, System and Console, ending with a cancelled restart">
   </picture></a>
   <a href="docs/screenshots/deck.png"><img src="docs/screenshots/deck.png" width="160" alt="Deck with Stats, a live GPU panel and two example shortcuts"></a>
   <a href="docs/screenshots/files.png"><img src="docs/screenshots/files.png" width="160" alt="Files showing folders and files on the iPod’s System volume"></a>
@@ -23,8 +23,11 @@ captured over USB from the iPod. Open any image to see it at full size.
 - **[Home](docs/screenshots/home.png)** shows six tiles from the
   [app registry](apps/registry.json). Press Home or tap **Home** in
   the top right to leave an app.
-- **[Bits](docs/screenshots/bits.png)** converts a 16-bit value between
-  binary, hexadecimal and decimal. Tap a bit to flip it or **Clear** to reset.
+- **[Flux](docs/screenshots/flux.png)** simulates a pool of blood. Tap to
+  scatter drops, drag to stir and lift to let them settle. Tap **Twist**
+  to rotate a wire sculpture by hand and **Blood** to return. Volume
+  changes the number of drops or lines. The corners show FPS and peak
+  paint time.
 - **[Deck](docs/screenshots/deck.png)** connects to a Linux computer over USB.
   Run [`make deck`](docs/operations/00_development.md#desktop-companion)
   for live [CPU stats](docs/screenshots/stats.png) from Home or Deck. The example profile
@@ -61,11 +64,11 @@ restart a responsive iPod. Upload a short audio clip and tap **Play Sound**
 on Home to hear it through the [built-in speaker](docs/operations/00_development.md#built-in-speaker).
 
 [System](apps/system/main.blood), [Console](apps/console/main.blood),
-[Bits](apps/bits/main.blood), [CPU Stats](apps/stats/main.blood) and the
+[Flux](apps/flux/main.blood), [CPU Stats](apps/stats/main.blood) and the
 [GPU dashboard](apps/dashboard/main.blood)
 ship as separate user-mode Blood apps.
 [Reload an app over USB](docs/operations/00_development.md#reload-a-bundled-app)
-with a command like `make run-app APP=bits`. Replacements survive switching
+with a command like `make run-app APP=flux`. Replacements survive switching
 apps and last until reboot.
 
 The `user-test` command runs a built-in

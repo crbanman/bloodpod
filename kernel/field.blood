@@ -1,0 +1,83 @@
+// A compact radial density kernel on a four-pixel lattice. Each input
+// packs two quarter-pixel coordinates and a falloff index. Include
+// the far edge of the viewport for the final interpolation cell.
+@overflow(wrap)
+priv fn splat(mut grid: [u16; 4225], point: u32) {
+    let x = (point >> 6) & 1023
+    let y = point >> 22
+    let size = point & 15
+    let falloff = 32 + size*size/3
+    let x0 = if x < 88 { 0u32 } else { (x-88)/16 }
+    let y0 = if y < 88 { 0u32 } else { (y-88)/16 }
+    let x1 = if x > 936 { 64u32 } else { (x+88)/16 }
+    let y1 = if y > 936 { 64u32 } else { (y+88)/16 }
+    for row in y0..(y1+1) {
+        let dy = row*16-y
+        for col in x0..(x1+1) {
+            let dx = col*16-x
+            let r = dx*dx + dy*dy
+            if r < 88*88 {
+                let distance = (r*falloff) >> 10
+                if distance > 242 { continue }
+                let w = 242-distance
+                let i = row*65+col
+                grid[i] += (w*w >> 7).to_u16()
+            }
+        }
+    }
+}
+
+// A narrow rim and a light from the upper left. Use the slope of
+// the density field to shade the surface, including merged drops.
+@overflow(wrap)
+priv fn shade(density: u32, slope: u32) -> u32 {
+    if density < 72 { return BACKGROUND }
+    if density < 112 { return 0x490e17 }
+    if density < 129 { return ACCENT }
+    if density < 155 { return 0xa00a26 }
+    if slope > 65536+108 && density < 300 { return 0xffddd6 }
+    if slope > 65536+70 && density < 340 { return ACCENT }
+    if density < 202 { return 0xf31d3d }
+    if slope < 65536-72 { return 0x85091e }
+    if density < 270 { return BRAND }
+    if density < 324 { return 0xb60c2a }
+    if density < 395 { return 0x980822 }
+    0x780618
+}
+
+@overflow(wrap)
+priv fn quad(mut frame: [u32], pos: u32, density: u32, slope: u32) {
+    let color = shade(density, slope)
+    frame[pos+321] = color
+    frame[pos+320] = color
+    frame[pos+1] = color
+    frame[pos] = color
+}
+
+@overflow(wrap)
+priv fn draw_field(mut frame: [u32], d: [u32], count: u32) {
+    // At most 48 contributions of 457 per cell. The scratch pad uses
+    // 8,450 bytes of the 16 KiB supervisor stack only during this draw.
+    let grid = [0u16; 4225]
+    for i in 0u32..count { splat(mut grid, d[PUBLISHED+2+i]) }
+    for row in 0u32..64 {
+        for col in 0u32..64 {
+            let k = row*65+col
+            let a = grid[k].to_u32()
+            let b = grid[k+1].to_u32()
+            let c = grid[k+65].to_u32()
+            let e = grid[k+66].to_u32()
+            if (a | b | c | e) < 72 { continue }
+            let pos = (122+4*row)*320 + 32+4*col
+            // Four two-pixel samples. The directional derivative on
+            // both edge midpoints is the mean of the two diagonals.
+            let near = 65536+b+c-a*2
+            let far = 65536+e-a
+            let edge = (near+far)/2
+            quad(mut frame, pos, a, near)
+            quad(mut frame, pos+2, (a+b)/2, edge)
+            quad(mut frame, pos+640, (a+c)/2, edge)
+            quad(mut frame, pos+642, (a+b+c+e)/4, far)
+        }
+    }
+}

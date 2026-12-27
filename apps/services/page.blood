@@ -84,3 +84,32 @@ pub layer Backlight.Page: Backlight {
     fn level(page: [u32]) -> u32 { page[14] }
     fn step(mut page: [u32], up: bool) { page[63] = if up { 2 } else { 1 } }
 }
+
+// Paced foreground updates. Time and the number of observed page flips
+// are sampled together and stay frozen across a preempted call.
+pub service Frames {
+    fn micros(page: [u32]) -> u32;
+    fn flips(page: [u32]) -> u32;
+    fn paint_us(page: [u32]) -> u32;
+}
+pub layer Frames.Page: Frames {
+    fn micros(page: [u32]) -> u32 { page[4] }
+    fn flips(page: [u32]) -> u32 { page[5] }
+    fn paint_us(page: [u32]) -> u32 { page[6] }
+}
+
+// Start the list with a 256 x 256 vector layer, then add caption cells.
+// Each endpoint is a pair of bytes, with x in the low byte.
+pub fn vectors(mut page: [u32], count: u32) needs { Display } {
+    page[64] = 0
+    Display.draw(mut page, 0, 0, 56, count)
+    page[64] += count
+}
+
+// Same viewport. Each word holds a Q8.8 pair with a falloff index in
+// the low four bits of x. The renderer samples at quarter pixels.
+pub fn field(mut page: [u32], count: u32) needs { Display } {
+    page[64] = 0
+    Display.draw(mut page, 0, 0, 48, count)
+    page[64] += count
+}

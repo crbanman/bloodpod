@@ -187,7 +187,7 @@ inside the red button throughout.
 ## User execution
 
 [System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
-[Bits](../../apps/bits/main.blood), [CPU Stats](../../apps/stats/main.blood),
+[Flux](../../apps/flux/main.blood), [CPU Stats](../../apps/stats/main.blood),
 the [GPU dashboard](../../apps/dashboard/main.blood)
 and the isolation probe share one user context. Each app has a read-only
 8 KiB slot in the boot image and a separate privileged RAM slot for an
@@ -229,6 +229,13 @@ contact in the app area and word 3 signals a completed lift once.
 A lost contact alone never authorizes a tap. Timer supplies uptime
 in seconds in word 2. Grid apps require IRQ preemption.
 
+Grid apps with `Frames` also receive Timer F in microseconds, the observed
+flip count and the last paint duration in microseconds in words 4–6.
+Each submission lets the app prepare the next frame while the controller
+latches the current one. Input can still request an update. Suspend
+animation during display sleep and wake so a long paint cannot delay
+panel commands. A USB trial still gets its first call while dark.
+
 Both Deck apps use the [telemetry service](../../apps/services/telemetry.blood).
 CPU Stats receives the latest CPU, RAM and temperature sample in word 0,
 availability in word 4 and the count and 48 CPU readings in words 9–57.
@@ -247,6 +254,23 @@ against the app's bounds and retains a private copy. Grid apps can draw
 normal and reverse-video glyphs on rows 3–21. Console and System use
 rows 3–14. System can also draw buttons, labels and meter segments
 in its brightness row.
+
+Grid apps with `Frames` can prefix the list with a layer header and
+n samples. Clear the 256 × 256 square at (32, 122) each frame. Only
+caption rows 3–4 and 19–21 remain available with a layer. The header
+includes n in its high byte. The low 24 bits select one format.
+
+- [Vectors](../../kernel/vector.blood) use `0xe00000`. Each word packs
+  x0, y0, x1 and y1 from low byte to high.
+- [Density fields](../../kernel/field.blood) use `0xc00000`. Up to 48
+  samples encode quarter-pixel x and y in bits 6–15 and 22–31, with
+  falloff in bits 0–3. The renderer accumulates at most 48 × 457 in
+  each 16-bit cell of a 65 × 65 lattice on the supervisor stack.
+  It shades two-pixel squares from density and slope. The
+  [particle simulation](../../apps/flux/liquid.blood) runs in user mode.
+  Its 48 positions and 96 velocity components occupy words 176–319,
+  above the fluid list. Switching to vectors reuses that space.
+
 Each scanout page refreshes only changed rows when geometry and styles
 match. Both charts can draw inside the panel. Only the GPU dashboard
 can draw inside the Hold button. The MMU
@@ -267,7 +291,7 @@ The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
 of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
 base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
 words, an app tag (zero for the dashboard, `CON1` for Console, `SYS1`
-for System, `CPU1` for Stats or `BIT1` for Bits) and a reserved zero. The
+for System, `CPU1` for Stats or `FLX1` for Flux) and a reserved zero. The
 [loader](../../kernel/app.blood) checks the
 published transfer ID, length, header and CRC32 before copying the image
 and clearing the rest of the privileged, execute-never staging window.
@@ -733,8 +757,8 @@ protected read on the next update. It then loads a faulting image, checks
 rollback and exercises all five replacements over simulated EP0.
 It checks that a System tap changes brightness once and that a Console
 request fails without changing brightness. It checks a rendered CPU bar
-from the history available at launch. It opens Bits through Home, toggles
-a bit and verifies a reload clears the app page. The timer and VIC registers remain
+from the history available at launch. It opens Flux through Home, switches
+from Blood to Twist and verifies a reload clears the app page. The timer and VIC registers remain
 synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 

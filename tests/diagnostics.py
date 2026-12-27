@@ -83,7 +83,7 @@ packets = []
 
 
 with patch.dict(drive.__globals__, control=Mock(return_value=struct.pack("<3I", 0, 0, 0x450))):
-    assert reader["input_state"](None) == (0, 0, "Bits (power menu)")
+    assert reader["input_state"](None) == (0, 0, "Flux (power menu)")
 
 
 def gesture_packet(fd, request, value, index, size):
@@ -442,7 +442,7 @@ reader["check_app"](image)
 reader["check_app"](image[:24] + b"CON1" + image[28:])
 reader["check_app"](image[:24] + b"SYS1" + image[28:])
 reader["check_app"](image[:24] + b"CPU1" + image[28:])
-reader["check_app"](image[:24] + b"BIT1" + image[28:])
+reader["check_app"](image[:24] + b"FLX1" + image[28:])
 for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), image[:24] + b"CON2" + image[28:]):
     try:
         reader["check_app"](bad)

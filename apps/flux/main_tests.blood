@@ -1,0 +1,86 @@
+test "only a completed mode tap changes views and switching back reseeds the fluid" {
+    let p = [0u32; 320]
+    for mode in [0u32, 1, 0] {
+        p[1] = 0x81080199
+        p[3] = 0
+        let _ = flux_main(mut p[..])
+        p[1] = 0
+        p[3] = if mode == 0 && p[SHAPE] == 0 { 0 } else { 1 }
+        let _ = flux_main(mut p[..])
+        assert(p[SHAPE] == mode)
+        assert(p[LIVE] == (if mode == 0 { 36u32 } else { 0u32 }))
+    }
+}
+
+test "stirring changes the fluid, lifting preserves momentum, and the densest list stays bounded" {
+    let p = [0u32; 320]
+    let idle = [0u32; 320]
+    for i in 0u32..180 {
+        p[4] = i*16667
+        idle[4] = p[4]
+        p[0] = if i == 0 { 1 } else { 0 }
+        idle[0] = p[0]
+        p[1] = if i < 60 { 0x804000c0 + ((3*i)<<16) } else { 0 }
+        p[3] = if i == 60 { 1 } else { 0 }
+        let _ = flux_main(mut p[..])
+        let _ = flux_main(mut idle[..])
+        assert(p[SHAPE] == 0 && p[65] == 0x30c00000 && p[64] < POS-64)
+        for j in 0u32..48 {
+            let point = p[POS+j]
+            let x = point >> 8 & 255
+            let y = point >> 24
+            assert((point & 0xfffffff0) == (p[66+j] & 0xfffffff0) && x >= 16 && y >= 16 && x <= 239 && y <= 239)
+        }
+        if i == 60 || i == 179 { assert(p[POS] != idle[POS]) }
+    }
+}
+
+test "volume edges change the line budget once and the largest list fits" {
+    let p = [0u32; 320]
+    p[SHAPE] = 1
+    for keys in [1u32, 1, 0, 1, 0] {
+        p[0] = keys
+        let _ = flux_main(mut p[..])
+        assert(p[65] >> 24 == 192 && p[64] <= 255)
+    }
+    for count in [144u32, 96, 48, 48] {
+        for keys in [2u32, 2, 0] {
+            p[0] = keys
+            let _ = flux_main(mut p[..])
+            assert(p[65] >> 24 == count)
+        }
+    }
+}
+
+test "flip rate accounts for elapsed time, timer wrap and a long suspension" {
+    let p = [0u32; 320]
+    p[4] = 0xffff0000
+    p[5] = 0xfffffff0
+    let _ = flux_main(mut p[..])
+    for i in 1u32..=10 {
+        p[4] = i*102000 - 65536
+        p[5] = i*6
+        let _ = flux_main(mut p[..])
+    }
+    assert(p[RATE] == 75)
+    assert(fps(61, 1_020_000) == 60)
+    p[4] += 10_000_000
+    let phase = p[PHASE]
+    let _ = flux_main(mut p[..])
+    assert(p[RATE] == 0 && p[PHASE] == phase)
+}
+
+test "dragging up through zero keeps the turn inside its periodic range" {
+    let p = [0u32; 320]
+    p[SHAPE] = 1
+    for sample in [0x8094010eu32, 0x809400e6, 0x809400d6, 0] {
+        p[1] = sample
+        let _ = flux_main(mut p[..])
+    }
+    assert(p[TILT] == 1002)
+    let first = p[66]
+    let last = p[209]
+    p[4] += 80000
+    let _ = flux_main(mut p[..])
+    assert(p[66] == first && p[209] == last)
+}

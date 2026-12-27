@@ -40,11 +40,15 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
     let system = controls & SYSTEM != 0
     let app = screen_slot(controls & SCREEN, 0)
     let count = if d[MAPPED] == app { d[PUBLISHED] } else { 0u32 }
-    let full = fresh || page[16] != count
+    let samples = if count != 0 && controls & GRID_SLOT != 0 { layer_count(d[PUBLISHED+1]) } else { 0u32 }
+    let start = if samples == 0 { PUBLISHED } else { PUBLISHED+samples+1 }
+    count -= start-PUBLISHED
+    let full = fresh || page[16] != count || page[2] != samples
+    page[2] = samples
     let rows = 0u32
     page[16] = count
     for i in 1u32..(count+1) {
-        let word = d[PUBLISHED+i]
+        let word = d[start+i]
         let changed = word ^ page[16+i]
         if changed & 0xffffff != 0 { full = true }
         if changed != 0 { rows |= 1 << ((word >> 9 & 511)/20) }
@@ -55,15 +59,20 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
         if system { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
         // Reverse-video cells share a margin. Draw it before their ink.
         for i in 1u32..(count+1) {
-            let word = d[PUBLISHED+i]
+            let word = d[start+i]
             if word >> 21 & 7 == 3 {
                 rect(mut frame, (word & 511).to_u64()-4, (word >> 9 & 511).to_u64()-4, 18, 22, ACCENT)
             }
         }
     }
+    if samples != 0 {
+        if !full { rect(mut frame, 32, 122, 256, 256, BACKGROUND) }
+        if d[PUBLISHED+1] & 0xffffff == FIELD_LAYER { draw_field(mut frame, d, samples) }
+        else { trace_layer(mut frame, d, samples) }
+    }
     let palette = [FOREGROUND, QUIET, MINT, AMBER, ACCENT, SURFACE, RULE]
     for i in 1u32..(count+1) {
-        let word = d[PUBLISHED+i]
+        let word = d[start+i]
         if !full && rows & (1 << ((word >> 9 & 511)/20)) == 0 { continue }
         if system && (word >> 9 & 511) >= 416 {
             footer_draw(mut frame, word)

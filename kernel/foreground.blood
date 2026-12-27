@@ -36,6 +36,10 @@ priv fn copy_slot(mut dst: [u32], at: u32, src: [u32], start: u32) {
     }
 }
 
+// Remember the submission counter, not the number of app calls. A busy
+// display can have one completed frame waiting for the old page to free.
+priv const FRAME_PAINT: u32 = PREVIOUS_APP+1
+
 // Bit zero requests paint, bits 1 and 2 start or resume a call.
 // Bit 3 rolls back a trial. Bit 4 activates a staged app before entry.
 @export("app_turn")
@@ -76,6 +80,11 @@ pub fn app_turn(
     if timer != 1 && !(timer == 2 && diagnostic && d[APP_RESULT] != TRIAL && overrides[start] == 0) {
         return stop_app(mut d, mut state, NO_TICK)
     }
+    let animated = spec.grants & USE_FRAMES != 0
+    // During wake the driver needs frequent polls between sleep-out and
+    // display-on. Repaint the saved list once and defer new work until lit.
+    if animated && d[APP_RESULT] != TRIAL &&
+        (light_sleeping(log[LIGHT+2]) || log[DISPLAY+PANEL_PHASE] != 0) { return draw }
     let action = draw
     if app != d[MAPPED] {
         if !grid && d[PANEL_NEW] == 0 { return draw }
@@ -88,6 +97,7 @@ pub fn app_turn(
     }
     let run = d[PANEL_RUN]
     if grid && (dirty != 0 || run == 0 || tap != 0) { d[PANEL_NEW] = 1 }
+    if animated && log[DISPLAY] != d[FRAME_PAINT] { d[PANEL_NEW] = 1 }
     if run > 1 { return draw | 4 }
     if d[PANEL_NEW] == 0 && d[PANEL_TAP] == 0 { return draw }
     if run == 0 {
@@ -98,6 +108,7 @@ pub fn app_turn(
     page[REQUEST] = 0
     d[LIGHT_GRANT] = d[LIGHT_PENDING]
     d[LIGHT_PENDING] = 0
+    if animated { d[FRAME_PAINT] = log[DISPLAY] }
     snapshot(mut page, spec, state, touch, log, d, now)
     d[PANEL_TAP] = 0
     d[PANEL_NEW] = 0
@@ -108,6 +119,11 @@ pub fn app_turn(
 // Service grants come from the boot image. A replacement can choose a
 // registered slot but cannot add services or supply its own input pointers.
 priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log: [u32], d: [u32], now: u32) {
+    if spec.grants & USE_FRAMES != 0 {
+        page[4] = now
+        page[5] = log[DISPLAY+5]
+        page[6] = log[DISPLAY+1]
+    }
     if spec.grants & USE_TIMER != 0 { page[2] = if spec.screen == CONSOLE { now } else { state[9] } }
     if spec.grants & USE_INPUT != 0 {
         if spec.screen == DECK { page[3] = d[PANEL_TAP] }
@@ -175,8 +191,21 @@ pub fn app_result(
     if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED) }
     let count = page[64]
     if count == 0 || count > 255 { return stop_app(mut d, mut state, 10) }
+    let samples = layer_count(page[65])
+    if samples != 0 && (spec.grants & USE_FRAMES == 0 || samples >= count ||
+        (page[65] & 0xffffff == FIELD_LAYER && samples > 48)) {
+        return stop_app(mut d, mut state, 10)
+    }
     for i in 1u32..(count+1) {
         let word = page[64+i]
+        if samples != 0 && i <= samples+1 {
+            d[PUBLISHED+i] = word
+            continue
+        }
+        if samples != 0 {
+            let y = word >> 9 & 511
+            if y > 102 && y < 402 { return stop_app(mut d, mut state, 10) }
+        }
         let valid = if spec.screen == DECK { allowed_draw(word, spec.view == PANEL_VIEW && spec.grants & USE_INPUT != 0) }
             else { allowed_cell(word, spec.screen) || (spec.grants & USE_BACKLIGHT != 0 && allowed_footer(word)) }
         if !valid { return stop_app(mut d, mut state, 10) }

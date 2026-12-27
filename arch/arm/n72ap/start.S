@@ -409,10 +409,12 @@ uptime_seconds:
 event_queue:
     .space EVENT_WORDS * 4
 
-@ Clear the private page on a fresh user app launch.
+@ Aligned clears for app pages and the local density grid.
 .section .text.__aeabi_memclr4, "ax"
-.global __aeabi_memclr4
+.global __aeabi_memclr4, __aeabi_memclr8
+.type __aeabi_memclr8, %function
 .type __aeabi_memclr4, %function
+__aeabi_memclr8:
 __aeabi_memclr4:
     mov r2, #0
     b __aeabi_memset

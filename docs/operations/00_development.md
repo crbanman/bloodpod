@@ -123,7 +123,7 @@ launcher. No service is installed.
 ### Reload a bundled app
 
 The boot image includes [System](../../apps/system/main.blood),
-[Console](../../apps/console/main.blood), [Bits](../../apps/bits/main.blood),
+[Console](../../apps/console/main.blood), [Flux](../../apps/flux/main.blood),
 [CPU Stats](../../apps/stats/main.blood) and the
 [GPU dashboard](../../apps/dashboard/main.blood). Edit one package
 and run its command while BloodPod is connected over USB.
@@ -131,20 +131,20 @@ and run its command while BloodPod is connected over USB.
 ```sh
 make run-app APP=system
 make run-app APP=console
-make run-app APP=bits
+make run-app APP=flux
 make run-app APP=stats
 make run-app APP=dashboard
 ```
 
 Each command builds just that app, opens it and waits for the kernel
-to accept its first display list. System, Console and Bits work offline.
+to accept its first display list. System, Console and Flux work offline.
 Run `make deck` for CPU history. Add the GPU tile above for live GPU readings.
 Use only trusted builds and hosts. USB carries unauthenticated native code.
 
 Replacements stay in RAM until reboot. Switching apps clears their
 working state. A malformed image leaves the running app alone. A failed
 first call restores the previous image. Later faults stop the app.
-Reopen Bits, System, Console or Stats from Home. Deck also offers Stats
+Reopen Flux, System, Console or Stats from Home. Deck also offers Stats
 and the optional GPU tile.
 Only System can request a brightness step, once per matching **−** or **+**
 tap. The kernel rejects unauthorized requests with code 12.
@@ -158,16 +158,25 @@ symbol, USB tag, shell location and service grants. Builds regenerate
 function's `needs` against its grants. Run `make registry` for this check
 alone. Reboot with a new kernel to change the registry or shared page layout.
 
-To add a text-grid app, use [Bits](../../apps/bits/) as an example.
+To add a grid app, use [Flux](../../apps/flux/) as an example.
 Add the package to [the workspace](../../apps/workspace.blood) and an
 entry to `apps` with route `grid`, a unique four-character tag, its
 exported entry point and its services. The grid supports `Display`,
-`Input` and `Timer`. List its package name as a `target` in `home`.
+`Input`, `Timer` and optionally `Frames` for animation. List its package
+name as a `target` in `home`.
 The six places fill left to right. Replace a tile to make room.
 Labels take up to ten uppercase letters, digits or spaces. Icons are
 11 rows of 11 pixels under [apps/icons](../../apps/icons/), with `#`
 for ink and `.` for empty space. Review the changed Home frames before
 updating their checksums.
+
+Open Flux and use Volume to vary the load from 12 to 48 drops. Tap to
+push them away or drag to pull them along. Select **Twist** for 48 to
+192 lines and drag to rotate. The angle holds on release. Select
+**Blood** to reset the fluid. FPS counts observed flips per second. The number in ms is the
+largest sampled kernel paint time in that interval. It excludes app
+computation and the wait for scanout. Allow a full interval after a
+change. Compare with `python3 tools/bloodpod.py display --seconds 5`.
 
 ### Live USB diagnostics
 
