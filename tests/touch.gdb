@@ -52,7 +52,7 @@ if *(unsigned int*)$gpio != 0xa0500 || *(unsigned int*)0x3c500058 != 0xffffffef 
 end
 set {unsigned int}$timer = $reset_start + 50000
 check_frame
-open_console 0x12
+open_console 0x06000002
 if *(unsigned int*)$s != 1 || *(unsigned int*)$timer - $reset_start != 200000 || $r5 != 9
     echo Expected a paint and touch resume at the reset deadline\n
     quit 1
@@ -129,12 +129,12 @@ end
 lift
 expect_view 0x100
 set {unsigned int}($s + 4) = 0x81100020
-expect_view 0x140
+expect_view 0x40000100
 lift
 expect_view 0
 dump binary memory home.xrgb $fb $end
-set {unsigned int}($s + 4) = 0x80a0011c
-expect_view 0x10
+set {unsigned int}($s + 4) = 0x80ea0122
+expect_view 0x06000000
 dump binary memory pressed.xrgb $fb $end
 lift
 expect_view 0x100
@@ -157,11 +157,11 @@ end
 
 # Open System by touch and sample the live clock after a delayed turn.
 set {unsigned int}($s + 4) = 0x81100020
-expect_view 0x140
+expect_view 0x40000100
 lift
 expect_view 0
-set {unsigned int}($s + 4) = 0x80a000e4
-expect_view 0x20
+set {unsigned int}($s + 4) = 0x80560122
+expect_view 0x05000000
 lift
 expect_view 0x200
 source ../tests/battery.gdb

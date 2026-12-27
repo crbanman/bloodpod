@@ -140,7 +140,7 @@ pub fn paint(
             page[15] = log[FILE_LOG + REVISION]
         }
     } else if changed & (PROMPT | PANEL_KEYS | SCREEN | SOUND_MASK | PRESS_PLAY) != 0 { restart_panel(mut frame, controls, changed) }
-    if controls & (CONSOLE | SYSTEM) != 0 {
+    if controls & GRID != 0 {
         let fresh = changed & (SCREEN | PROMPT) != 0
         if fresh || page[1] != log[DECK_LOG+VERSION] {
             grid_layout(mut frame, log[DECK_LOG..], mut page, controls, fresh)

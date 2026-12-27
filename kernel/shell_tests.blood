@@ -1,9 +1,9 @@
 test "a tap activates on lift and cannot rearm by dragging back or recovering from a fault" {
     let state = [0u32; 8]
-    let tile = 0x80a0011cu32
+    let tile = 0x80ea0122u32
     let outside = 0x80a00190u32
     let press = route_touch(mut state[..], 0, 0, tile)
-    assert(press == PRESS_CONSOLE)
+    assert(press == (6 << 24))
     assert(route_touch(mut state[..], press, tile, outside) == 0)
     assert(route_touch(mut state[..], 0, outside, tile) == 0)
     assert(route_touch(mut state[..], 0, tile, 0) == 0)
@@ -25,18 +25,18 @@ test "a short Home press returns across timer wrap but inspecting an error stays
     assert(route_buttons(mut state[..], CONSOLE, HOME, 0, 800000) == CONSOLE)
 }
 
-test "Deck and Console activate only on their own row" {
+test "Deck and Console activate only on their own tile" {
     let state = [0u32; 8]
-    let deck = 0x80a00064u32
-    let tile = 0x80a0011cu32
-    assert(route_touch(mut state[..], 0, 0, deck) == PRESS_DECK)
-    assert(route_touch(mut state[..], PRESS_DECK, deck, tile) == 0)
+    let deck = 0x80560072u32
+    let tile = 0x80ea0122u32
+    assert(route_touch(mut state[..], 0, 0, deck) == (1 << 24))
+    assert(route_touch(mut state[..], (1 << 24), deck, tile) == 0)
     assert(route_touch(mut state[..], 0, tile, 0) == 0)
-    assert(route_touch(mut state[..], 0, 0, tile) == PRESS_CONSOLE)
-    assert(route_touch(mut state[..], PRESS_CONSOLE, tile, deck) == 0)
+    assert(route_touch(mut state[..], 0, 0, tile) == (6 << 24))
+    assert(route_touch(mut state[..], (6 << 24), tile, deck) == 0)
     assert(route_touch(mut state[..], 0, deck, 0) == 0)
-    assert(route_touch(mut state[..], 0, 0, deck) == PRESS_DECK)
-    assert(route_touch(mut state[..], PRESS_DECK, deck, 0) == DECK)
+    assert(route_touch(mut state[..], 0, 0, deck) == (1 << 24))
+    assert(route_touch(mut state[..], (1 << 24), deck, 0) == DECK)
 }
 
 test "restart needs a separate confirmation tap and never follows a slide between buttons" {
@@ -61,16 +61,16 @@ test "restart needs a separate confirmation tap and never follows a slide betwee
     }
 }
 
-test "only a tap that stays on the same launcher row opens a screen" {
+test "only a tap that stays on the same launcher tile opens a screen" {
     let state = [0u32; 8]
-    let system = 0x80a000e4u32
-    let console = 0x80a0011cu32
+    let system = 0x80560122u32
+    let console = 0x80ea0122u32
     let home = 0x81100020u32
-    assert(route_touch(mut state[..], 0, 0, system) == PRESS_SYSTEM)
-    assert(route_touch(mut state[..], PRESS_SYSTEM, system, console) == 0)
+    assert(route_touch(mut state[..], 0, 0, system) == (5 << 24))
+    assert(route_touch(mut state[..], (5 << 24), system, console) == 0)
     assert(route_touch(mut state[..], 0, console, 0) == 0)
-    assert(route_touch(mut state[..], 0, 0, system) == PRESS_SYSTEM)
-    assert(route_touch(mut state[..], PRESS_SYSTEM, system, 0) == SYSTEM)
+    assert(route_touch(mut state[..], 0, 0, system) == (5 << 24))
+    assert(route_touch(mut state[..], (5 << 24), system, 0) == SYSTEM)
     assert(route_touch(mut state[..], SYSTEM, 0, home) == SYSTEM | PRESS_HOME)
     assert(route_touch(mut state[..], SYSTEM | PRESS_HOME, home, 0) == 0)
 }
@@ -98,4 +98,24 @@ test "restart tolerates a little drift but confirmation stays strictly inside" {
     assert(route_touch(mut state[..], PROMPT, 0, yes) == PROMPT | CONFIRM)
     assert(route_touch(mut state[..], PROMPT | CONFIRM, yes, yes + 1) == PROMPT)
     assert(route_touch(mut state[..], PROMPT, yes + 1, 0) == PROMPT)
+}
+
+test "Home opens Stats through Deck and leaves the tile gutters inactive" {
+    let d = [0u32; 352]
+    let state = [0u32; 16]
+    assert(navigation_target(0, (160 << 16) | 202, 0) == 0)
+    assert(navigation_target(0, (86 << 16) | 158, 0) == 0)
+    let press = route(0, Input { kind: DOWN, value: (86 << 16) | 202 })
+    state[5] = route(press, Input { kind: LIFT, value: 0 })
+    assert(deck_poll(mut state[..], mut d[..], 0) == 1)
+    assert(state[5] == DECK && d[STATS] == CPU_VIEW && d[PANEL_NEW] == 1 && d[PENDING] == 0)
+}
+
+test "a cancelled Home tap cannot transfer into a grid app" {
+    let screen = 1u32 << 4
+    let view = route(screen, Input { kind: DOWN, value: (272 << 16) | 32 })
+    assert(view == screen | PRESS_HOME)
+    view = route(view, Input { kind: MOVE, value: (272 << 16) | 288 })
+    assert(view == screen)
+    assert(route(view, Input { kind: LIFT, value: 0 }) == screen)
 }

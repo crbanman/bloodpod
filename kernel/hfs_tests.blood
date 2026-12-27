@@ -152,9 +152,9 @@ test "thread and hidden names take no slots and unknown modes cannot open" {
 }
 
 test "Files owns the lower rows and leaves the power prompt modal" {
-    let tile = Input { kind: DOWN, value: (160 << 16) | 164 }
+    let tile = Input { kind: DOWN, value: (234 << 16) | 114 }
     let pressed = route(0, tile)
-    assert(pressed == PRESS_FILES)
+    assert(pressed == (2 << 24))
     assert(route(pressed, Input { kind: LIFT, value: 0 }) == FILES | APP_ACT)
     let last = route(FILES, Input { kind: DOWN, value: (160 << 16) | 370 })
     assert(last == FILES | (6 << 24))

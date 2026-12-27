@@ -12,7 +12,7 @@ priv fn clear_panel(mut d: [u32], base: u32) {
 @overflow(wrap)
 priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
     clear_panel(mut d, 0)
-    if state[5] & (CONSOLE | SYSTEM) != 0 {
+    if state[5] & GRID != 0 {
         state[5] &= 15
     } else { d[PANEL_FAULT] = reason }
     d[STATS] = 0
@@ -48,6 +48,12 @@ pub fn app_turn(
     let app = screen_slot(screen, d[STATS])
     let spec = app_spec(app)
     let grid = screen != DECK
+    // A disappearing contact can also be a cancelled or expired USB
+    // gesture. Forward only routed lifts, once, even across preemption.
+    if screen & GRID_SLOT != 0 && state[5] & APP_ACT != 0 {
+        state[5] &= 0xffffffff ^ APP_ACT
+        d[PANEL_TAP] = 1
+    }
     let tap = (state[5] & LIGHT_ACTIONS) >> 16
     state[5] &= 0xffffffff ^ LIGHT_ACTIONS
     if spec.grants & USE_BACKLIGHT == 0 || state[5] & PROMPT != 0 {
@@ -66,7 +72,8 @@ pub fn app_turn(
     let start = (app-1)*(APP_BYTES/4)
     // On initial timer timeout the fixed, bounded apps still provide
     // diagnostics. Never run a USB image without IRQ preemption.
-    if timer != 1 && !(timer == 2 && grid && d[APP_RESULT] != TRIAL && overrides[start] == 0) {
+    let diagnostic = screen == CONSOLE || screen == SYSTEM
+    if timer != 1 && !(timer == 2 && diagnostic && d[APP_RESULT] != TRIAL && overrides[start] == 0) {
         return stop_app(mut d, mut state, NO_TICK)
     }
     let action = draw
@@ -109,8 +116,14 @@ priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log
             page[3] = d[LIGHT_GRANT]
         } else {
             page[0] = state[5] & 15
-            page[1] = touch[8]
-            page[3] = touch[0]
+            if spec.screen == CONSOLE {
+                page[1] = touch[8]
+                page[3] = touch[0]
+            } else {
+                let active = state[5] & APP_KEY == GRID_CONTACT
+                page[1] = if active { touch[8] } else { 0 }
+                page[3] = d[PANEL_TAP]
+            }
         }
     }
     if spec.grants & USE_SYSTEMINFO != 0 { system_snapshot(mut page, touch, log) }

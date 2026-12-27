@@ -1,9 +1,10 @@
 // Low four bits are diagnostic key state. A pressed target is distinct
-// from the current screen so sliding between rows cannot switch targets.
-priv const PRESS_CONSOLE: u32 = 0x10
-priv const PRESS_SYSTEM: u32 = 0x20
-priv const PRESS_HOME: u32 = 0x40
-priv const PRESS_PLAY: u32 = 0x80
+// from the current screen so sliding between tiles cannot switch targets.
+// Bits 4–7 select a registered grid app by slot. On Home, the same
+// APP_KEY field used by Files and Deck holds a one-based tile index.
+priv const GRID_SLOT: u32 = 0xf0
+priv const PRESS_HOME: u32 = 0x40000000
+priv const PRESS_PLAY: u32 = 0x800000
 priv const SOUND_READY: u32 = 0x40000
 priv const SOUND_BUSY: u32 = 0x80000
 priv const SOUND_RETRY: u32 = 0x100000
@@ -12,19 +13,19 @@ priv const PLAY: u32 = 0x200000
 priv const PRESS_LESS: u32 = 0x4000
 priv const PRESS_MORE: u32 = 0x8000
 priv const DECK: u32 = 0x20000000
-priv const PRESS_DECK: u32 = 0x40000000
 priv const FILES: u32 = 0x400000
-priv const PRESS_FILES: u32 = 0x800000
 priv const APP_KEY: u32 = 0x0f000000
+priv const GRID_CONTACT: u32 = 1 << 24
 priv const APP_ACT: u32 = 0x10000000
-priv const TARGETS: u32 = PRESS_DECK | PRESS_FILES | APP_KEY | PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME | PRESS_PLAY | PRESS_LESS | PRESS_MORE
+priv const TARGETS: u32 = APP_KEY | PRESS_HOME | PRESS_PLAY | PRESS_LESS | PRESS_MORE
 // One-shot taps consumed by app_turn before painting.
 priv const LESS: u32 = 0x10000
 priv const MORE: u32 = 0x20000
 priv const LIGHT_ACTIONS: u32 = LESS | MORE
 priv const CONSOLE: u32 = 0x100
 priv const SYSTEM: u32 = 0x200
-priv const SCREEN: u32 = CONSOLE | SYSTEM | FILES | DECK
+priv const GRID: u32 = GRID_SLOT | CONSOLE | SYSTEM
+priv const SCREEN: u32 = GRID | FILES | DECK
 priv const PROMPT: u32 = 0x400
 priv const RESTART: u32 = 0x800
 priv const DISMISS: u32 = 0x1000
@@ -36,11 +37,18 @@ priv const REBOOT: u32 = 0x80000000
 // A tap must begin on the painted control. Allow a little finger motion
 // after capture, up to half the smallest gap between neighboring controls.
 priv const TOUCH_SLOP: u64 = 4
-priv const DECK_Y: u64 = 72
-priv const FILES_Y: u64 = 136
-priv const SYSTEM_Y: u64 = 200
-priv const CONSOLE_Y: u64 = 264
-priv const TILE_HEIGHT: u64 = 56
+priv const HOME_WIDTH: u64 = 140
+priv const HOME_HEIGHT: u64 = 80
+
+priv fn home_x(tile: u32) -> u64 { 16 + (tile-1).to_u64()%2*148 }
+priv fn home_y(tile: u32) -> u64 { 74 + (tile-1).to_u64()/2*88 }
+
+priv fn home_press(action: u32) -> u32 {
+    for tile in 1u32..(HOME_COUNT+1) {
+        if home_action(tile) == action { return tile << 24 }
+    }
+    0
+}
 
 priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad: u64) -> bool {
     let x = (position >> 16).to_u64()
@@ -50,6 +58,7 @@ priv fn inside(position: u32, left: u64, top: u64, width: u64, height: u64, pad:
 
 priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
     let screen = view & SCREEN
+    if screen & GRID_SLOT != 0 && inside(position, 12, 66, 296, 272, pad) { return GRID_CONTACT }
     if screen == SYSTEM {
         if inside(position, 16, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_LESS }
         if inside(position, 304 - BUTTON_HEIGHT, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, pad) { return PRESS_MORE }
@@ -64,10 +73,9 @@ priv fn navigation_target(view: u32, position: u32, pad: u64) -> u32 {
         if view & (SOUND_READY | SOUND_RETRY) != 0 && inside(position, 16, CHOICE_Y, 288, BUTTON_HEIGHT, pad) {
             return PRESS_PLAY
         }
-        if inside(position, 16, DECK_Y, 288, TILE_HEIGHT, pad) { return PRESS_DECK }
-        if inside(position, 16, FILES_Y, 288, TILE_HEIGHT, pad) { return PRESS_FILES }
-        if inside(position, 16, SYSTEM_Y, 288, TILE_HEIGHT, pad) { return PRESS_SYSTEM }
-        if inside(position, 16, CONSOLE_Y, 288, TILE_HEIGHT, pad) { return PRESS_CONSOLE }
+        for tile in 1u32..(HOME_COUNT+1) {
+            if inside(position, home_x(tile), home_y(tile), HOME_WIDTH, HOME_HEIGHT, pad) { return tile << 24 }
+        }
     }
     0
 }
@@ -77,23 +85,21 @@ priv fn foreground(view: u32, input: Input) -> u32 {
     let pressed = view & TARGETS
     // Switch on release so Console can still show each button held down.
     if input.kind == KEY_DOWN && screen == 0 {
-        if input.value == VOLUME_DOWN { return PRESS_CONSOLE }
-        if input.value == VOLUME_UP { return PRESS_SYSTEM }
+        if input.value == VOLUME_DOWN { return home_press(CONSOLE) }
+        if input.value == VOLUME_UP { return home_press(SYSTEM) }
     }
     if input.kind == KEY_UP {
         if input.value == VOLUME_DOWN { return CONSOLE }
         if input.value == VOLUME_UP { return SYSTEM }
     }
     if input.kind == LIFT {
-        if pressed == PRESS_DECK { return DECK }
-        if pressed == PRESS_FILES { return FILES | APP_ACT }
+        if screen == 0 && pressed & APP_KEY != 0 { return home_action(pressed >> 24) }
+        if screen & GRID_SLOT != 0 && pressed == GRID_CONTACT { return screen | APP_ACT }
         if pressed & APP_KEY != 0 { return screen | APP_ACT | pressed }
         if pressed == PRESS_PLAY { return PLAY }
         if pressed == PRESS_LESS { return screen | LESS }
         if pressed == PRESS_MORE { return screen | MORE }
         if pressed == PRESS_HOME { return 0 }
-        if pressed == PRESS_CONSOLE { return CONSOLE }
-        if pressed == PRESS_SYSTEM { return SYSTEM }
     }
     if input.kind == DOWN { return screen | navigation_target(view, input.value, 0) }
     if input.kind == MOVE && screen == DECK && pressed == FOOTER_CENTER << 24 &&
@@ -109,21 +115,26 @@ priv fn home_layout(mut frame: [u32]) {
     }
 }
 
-priv fn launcher_row(mut frame: [u32], screen: u32, pressed: bool) {
-    let top = if screen == DECK { DECK_Y } else if screen == FILES { FILES_Y } else if screen == SYSTEM { SYSTEM_Y } else { CONSOLE_Y }
-    let paper = if pressed { ACCENT } else { SURFACE }
-    let highlight = if pressed { BACKGROUND } else { ACCENT }
-    let ink = if pressed { BACKGROUND } else { FOREGROUND }
-    let sub = if pressed { BACKGROUND } else { QUIET }
-    rect(mut frame, 16, top, 288, TILE_HEIGHT, paper)
-    rect(mut frame, 16, top, 4, TILE_HEIGHT, highlight)
-    let name = if screen == DECK { b"DECK   " } else if screen == FILES { b"FILES  " } else if screen == SYSTEM { b"SYSTEM " } else { b"CONSOLE" }
-    let shortcut = if screen == DECK { b"  desktop" } else if screen == FILES { b"   browse" } else if screen == SYSTEM { b" volume +" } else { b" volume -" }
-    for i in 0..7 { letter(mut frame, 34 + i * 12, top + 21, name[i], ink, paper) }
-    for i in 0..9 { letter(mut frame, 150 + i * 12, top + 21, shortcut[i], sub, paper) }
-    for i in 0..4 {
-        rect(mut frame, 276 + 3 * i, top + 17 + 3 * i, 6, 3, highlight)
-        rect(mut frame, 276 + 3 * i, top + 35 - 3 * i, 6, 3, highlight)
+priv fn draw_tile(mut frame: [u32], tile: u32, held: bool, name: [u8; 10], icon: [u32; 11]) {
+    let x = home_x(tile)
+    let y = home_y(tile)
+    let paper = if held { ACCENT } else { SURFACE }
+    let mark = if held { BACKGROUND } else { ACCENT }
+    let ink = if held { BACKGROUND } else { FOREGROUND }
+    rect(mut frame, x, y, HOME_WIDTH, HOME_HEIGHT, paper)
+    for row in 0..11 {
+        for col in 0..11 {
+            if icon[row] & (1024u32 >> col.to_u32()) != 0 {
+                rect(mut frame, x+54+3*col, y+11+3*row, 3, 3, mark)
+            }
+        }
+    }
+    let width = 10u64
+    while width > 0 && name[width-1] == ' ' { width -= 1 }
+    for i in 0..width { letter(mut frame, x+71-6*width+12*i, y+54, name[i], ink, paper) }
+    let action = home_action(tile)
+    if action == SYSTEM || action == CONSOLE {
+        letter(mut frame, x+118, y+8, if action == SYSTEM { '+' } else { '-' }, if held { BACKGROUND } else { QUIET }, paper)
     }
 }
 
@@ -136,18 +147,13 @@ priv fn navigation(mut frame: [u32], view: u32, changed: u32) {
         rect(mut frame, 242, 13, 66, 42, paper)
         let name = b"HOME"
         for i in 0..4 { letter(mut frame, 252 + i * 12, 27, name[i], ink, paper) }
-    } else {
-        if changed & (SCREEN | PRESS_DECK) != 0 {
-            launcher_row(mut frame, DECK, view & PRESS_DECK != 0)
-        }
-        if changed & (SCREEN | PRESS_FILES) != 0 {
-            launcher_row(mut frame, FILES, view & PRESS_FILES != 0)
-        }
-        if changed & (SCREEN | PRESS_SYSTEM) != 0 {
-            launcher_row(mut frame, SYSTEM, view & PRESS_SYSTEM != 0)
-        }
-        if changed & (SCREEN | PRESS_CONSOLE) != 0 {
-            launcher_row(mut frame, CONSOLE, view & PRESS_CONSOLE != 0)
+    } else if changed & (SCREEN | APP_KEY) != 0 {
+        let current = (view & APP_KEY) >> 24
+        let previous = ((view ^ changed) & APP_KEY) >> 24
+        for tile in 1u32..(HOME_COUNT+1) {
+            if changed & SCREEN != 0 || tile == previous || tile == current {
+                home_art(mut frame, tile, tile == current)
+            }
         }
     }
 }

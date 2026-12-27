@@ -209,14 +209,14 @@ define drive_view
 end
 drive_view 0x00085c40 0 0x108
 drive_view 0x42505d40 0 0
-drive_view 0x00a05a40 228 0x20
+drive_view 0x00565a40 290 0x05000000
 # A bus reset while touching System must cancel the tap.
 set {unsigned int}($usbbase + 0x14) = 0x1000
 expect_view 0
 setup 0x00010900 0 0
 ack
 check_frame
-drive_view 0x00a05a40 228 0x20
+drive_view 0x00565a40 290 0x05000000
 drive_view 0x42505d40 0 0x200
 setup 0x42505fc0 0xc0000 12
 if *(unsigned int*)$tx != 0 || *(unsigned int*)($tx + 4) != 0 || *(unsigned int*)($tx + 8) != 0x200

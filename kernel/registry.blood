@@ -1,9 +1,10 @@
 // Generated from apps/registry.json by make registry.
-priv const APP_COUNT: u32 = 4
+priv const APP_COUNT: u32 = 5
 priv const DASHBOARD_APP: u32 = 1
 priv const CONSOLE_APP: u32 = 2
 priv const SYSTEM_APP: u32 = 3
 priv const STATS_APP: u32 = 4
+priv const BITS_APP: u32 = 5
 
 priv fn app_spec(slot: u32) -> AppSpec {
     match slot {
@@ -23,6 +24,42 @@ priv fn app_spec(slot: u32) -> AppSpec {
             tag: 0x31555043, screen: DECK, view: CPU_VIEW,
             grants: USE_DISPLAY | USE_TELEMETRY,
         },
+        BITS_APP => AppSpec {
+            tag: 0x31544942, screen: BITS_APP << 4, view: 0,
+            grants: USE_DISPLAY | USE_INPUT,
+        },
         _ => AppSpec { tag: 0, screen: 0, view: 0, grants: 0 },
+    }
+}
+
+priv const HOME_COUNT: u32 = 6
+
+priv fn home_action(tile: u32) -> u32 {
+    match tile {
+        1 => DECK,
+        2 => FILES | APP_ACT,
+        3 => DECK | APP_ACT | (SHOW_STATS << 24),
+        4 => app_spec(BITS_APP).screen,
+        5 => app_spec(SYSTEM_APP).screen,
+        6 => app_spec(CONSOLE_APP).screen,
+        _ => 0,
+    }
+}
+
+priv fn home_art(mut frame: [u32], tile: u32, held: bool) {
+    match tile {
+        1 => draw_tile(mut frame, tile, held, b"DECK      ",
+            [2015, 2015, 2015, 2015, 2015, 0, 2015, 2001, 2001, 2001, 2015]),
+        2 => draw_tile(mut frame, tile, held, b"FILES     ",
+            [0, 1984, 1056, 1055, 1025, 2047, 1025, 1025, 1025, 2047, 0]),
+        3 => draw_tile(mut frame, tile, held, b"STATS     ",
+            [0, 3, 3, 195, 195, 219, 1755, 1755, 1755, 1755, 0]),
+        4 => draw_tile(mut frame, tile, held, b"BITS      ",
+            [900, 1100, 1092, 1092, 910, 0, 270, 785, 273, 273, 910]),
+        5 => draw_tile(mut frame, tile, held, b"SYSTEM    ",
+            [112, 626, 1022, 396, 1831, 1911, 1831, 396, 1022, 626, 112]),
+        6 => draw_tile(mut frame, tile, held, b"CONSOLE   ",
+            [0, 1536, 768, 384, 192, 96, 192, 384, 768, 1567, 0]),
+        _ => (),
     }
 }

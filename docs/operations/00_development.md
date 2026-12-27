@@ -123,27 +123,29 @@ launcher. No service is installed.
 ### Reload a bundled app
 
 The boot image includes [System](../../apps/system/main.blood),
-[Console](../../apps/console/main.blood), [CPU Stats](../../apps/stats/main.blood)
-and the
+[Console](../../apps/console/main.blood), [Bits](../../apps/bits/main.blood),
+[CPU Stats](../../apps/stats/main.blood) and the
 [GPU dashboard](../../apps/dashboard/main.blood). Edit one package
 and run its command while BloodPod is connected over USB.
 
 ```sh
 make run-app APP=system
 make run-app APP=console
+make run-app APP=bits
 make run-app APP=stats
 make run-app APP=dashboard
 ```
 
 Each command builds just that app, opens it and waits for the kernel
-to accept its first display list. System and Console work without a companion.
+to accept its first display list. System, Console and Bits work offline.
 Run `make deck` for CPU history. Add the GPU tile above for live GPU readings.
 Use only trusted builds and hosts. USB carries unauthenticated native code.
 
 Replacements stay in RAM until reboot. Switching apps clears their
 working state. A malformed image leaves the running app alone. A failed
 first call restores the previous image. Later faults stop the app.
-Reopen System or Console from Home and either chart from Deck.
+Reopen Bits, System, Console or Stats from Home. Deck also offers Stats
+and the optional GPU tile.
 Only System can request a brightness step, once per matching **−** or **+**
 tap. The kernel rejects unauthorized requests with code 12.
 
@@ -155,6 +157,17 @@ symbol, USB tag, shell location and service grants. Builds regenerate
 [the kernel table](../../kernel/registry.blood) and check each `update`
 function's `needs` against its grants. Run `make registry` for this check
 alone. Reboot with a new kernel to change the registry or shared page layout.
+
+To add a text-grid app, use [Bits](../../apps/bits/) as an example.
+Add the package to [the workspace](../../apps/workspace.blood) and an
+entry to `apps` with route `grid`, a unique four-character tag, its
+exported entry point and its services. The grid supports `Display`,
+`Input` and `Timer`. List its package name as a `target` in `home`.
+The six places fill left to right. Replace a tile to make room.
+Labels take up to ten uppercase letters, digits or spaces. Icons are
+11 rows of 11 pixels under [apps/icons](../../apps/icons/), with `#`
+for ink and `.` for empty space. Review the changed Home frames before
+updating their checksums.
 
 ### Live USB diagnostics
 
@@ -248,7 +261,7 @@ boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
 includes 84 KiB for both page tables and alignment, 512 KiB for USB transfers,
-768 KiB of RAM disk data, 32 KiB of app overrides and separate 600 KiB
+768 KiB of RAM disk data, 40 KiB of app overrides and separate 600 KiB
 buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.
@@ -346,8 +359,8 @@ the drag below cancels when it leaves System. The tap opens Console.
 
 ```sh
 python3 tools/bloodpod.py screen
-python3 tools/bloodpod.py drag 160 228 160 292 --ms 350
-python3 tools/bloodpod.py tap 160 292
+python3 tools/bloodpod.py drag 86 290 234 290 --ms 350
+python3 tools/bloodpod.py tap 234 290
 python3 tools/bloodpod.py press home
 python3 tools/bloodpod.py press volume-up
 python3 tools/bloodpod.py screenshot build/system.png
@@ -373,7 +386,7 @@ calibration from that same unit. With Python 3.9+ and U-Boot waiting, run
 controller and loads its volatile memory. The private FIT is built under
 `/tmp` and removed after the transfer. Plain `make deploy` omits both files.
 
-Tap the **Console** row. The display row changes to `touch`. Look for `ready`,
+Tap the **Console** tile. The display row changes to `touch`. Look for `ready`,
 then move one finger across the panel. X should increase to the right and Y toward the bottom.
 Lift to return to `ready`. Hold Home to inspect the last bad touch reply
 even after recovery. Hold for at least 0.6 seconds to stay in the console on release.
@@ -385,7 +398,7 @@ or another bad reply.
 ## Expected display
 
 The square beside BLOODPOD toggles every 0.52 seconds on every screen.
-Tap **System** or **Console** on Home. Lift inside the row to open it.
+Tap **System** or **Console** on Home. Lift inside the tile to open it.
 Dragging out cancels the tap. Tap **Home** at the top right to return.
 Volume Up switches directly to System and Volume Down to Console on release.
 A short press of the physical Home button returns home.

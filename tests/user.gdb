@@ -1,8 +1,8 @@
 # Start from a real foreground screen and use the configured EP0 path.
 set $job = (unsigned int*)&user_report
 set $ctx = (unsigned int*)&user_context
-set {unsigned int}($s + 4) = 0x80a000e4
-expect_view 0x20
+set {unsigned int}($s + 4) = 0x80560122
+expect_view 0x05000000
 lift
 expect_view 0x200
 set {unsigned int}$state = 1

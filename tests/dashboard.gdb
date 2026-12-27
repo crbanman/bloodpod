@@ -179,3 +179,36 @@ maintenance packet Qqemu.PhyMemMode:1
 set {unsigned int}$state = 0xffffffff
 set $deck[0] = 0
 set $shell[5] = 0
+
+# Launch a regular grid app via its Home tile, toggle the high bit and
+# verify that replacing it starts with a fresh page in the same slot.
+define grid_input
+    set {unsigned int}$rx = $arg0
+    set {unsigned int}($rx + 4) = $arg1
+    set {unsigned int}($usbbase + 0x14) = 0x80000
+    set {unsigned int}($usbbase + 0xb08) = 8
+    expect_view $arg2
+    ack
+end
+set {unsigned int}$state = 1
+grid_input 0x00ea5a40 202 0x04000000
+grid_input 0x42505d40 0 0x50
+grid_input 0x00385a40 170 0x01000050
+grid_input 0x42505d40 0 0x50
+if ((unsigned int*)&user_data)[5] != 0x8000 || *(unsigned int*)($fb + 4*(158*320+48)) != 0xff4258
+    echo Bits did not toggle and display the high bit on release\n
+    quit 1
+end
+dump binary memory bits.xrgb $fb $end
+python bits = tagged("bits", b"bit!")
+python publish_app(bits)
+start_app 0x50
+if $deck[76] != 2 || ((unsigned int*)&user_data)[5] != 0
+    echo Grid app retained state across replacement\n
+    quit 1
+end
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(bits)
+maintenance packet Qqemu.PhyMemMode:1
+set {unsigned int}$state = 0xffffffff
+set $shell[5] = 0

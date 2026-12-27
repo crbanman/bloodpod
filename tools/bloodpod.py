@@ -127,9 +127,13 @@ def put(fd, info, data):
 APP_LIMIT = 8192
 
 
+def registered_apps():
+    return json.loads((Path(__file__).resolve().parents[1] / "apps/registry.json").read_text())["apps"]
+
+
 def check_app(data):
     if 32 < len(data) <= APP_LIMIT and len(data) % 4 == 0:
-        apps = json.loads((Path(__file__).resolve().parents[1] / "apps/registry.json").read_text())
+        apps = registered_apps()
         header = struct.unpack_from("<4s5I4sI", data)
         if (header[:6] == (b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320)
                 and header[6] in {a["tag"].encode().ljust(4, b"\0") for a in apps} and header[7] == 0):
@@ -847,6 +851,11 @@ def input_state(fd):
             sys.exit("The running kernel does not support USB input.")
         raise
     screen = {0: "Home", 0x100: "Console", 0x200: "System", 0x400000: "Files", 0x20000000: "Deck"}.get(view & ~0x400)
+    slot = (view & ~0x400) >> 4
+    if not screen and view & 15 == 0 and 1 <= slot <= 15:
+        apps = registered_apps()
+        if slot <= len(apps) and apps[slot-1]["route"] == "grid":
+            screen = apps[slot-1]["name"].capitalize()
     if not screen or result > 2:
         sys.exit("Invalid BloodPod input state")
     return held, result, screen + (" (restart prompt)" if view & 0x400 else "")

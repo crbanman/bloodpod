@@ -116,7 +116,7 @@ priv fn dispatch(
     let sound = sound_control(mut audio, view & PLAY != 0 && held == 0)
     state[5] = controls | (view & (VIEW_MASK | APP_ACT | LIGHT_ACTIONS))
     if view & (SCREEN | PROMPT) == 0 { state[5] |= sound }
-    let touch_changed = before != touch[8] && view & CONSOLE != 0 && touch[0] != 0
+    let touch_changed = before != touch[8] && view & (GRID_SLOT | CONSOLE) != 0 && (touch[0] != 0 || sample != 0 || held != 0)
     if touch_changed || state[4] != old_phase || state[5] != previous { action | 1 } else { action }
 }
 

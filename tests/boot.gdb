@@ -145,7 +145,7 @@ define open_console
     set {unsigned int}$timer = *(unsigned int*)$timer + 50000
     expect_view 0x100
 end
-open_console 0x12
+open_console 0x06000002
 set {unsigned int}$timer = 0x80000
 
 # Power + Volume Up must no longer start a reset, even after two seconds.

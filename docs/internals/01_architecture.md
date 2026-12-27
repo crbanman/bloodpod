@@ -59,9 +59,11 @@ without observing a wrap, stop switching and draw on the submitted page.
 
 The stack arguments to `paint` are Timer F, the destination's mutable
 history, read-only touch and diagnostics slices and uptime in seconds. The
-[shell](../../kernel/shell.blood) keeps debounced keys in bits 0–3, the pressed
-navigation target in bits 4–6, the foreground screen in bits 8–9 and the
-restart prompt and its controls in bits 10–13. Each page remembers
+[shell](../../kernel/shell.blood) keeps debounced keys in bits 0–3,
+the generic grid slot in bits 4–7, Console and System in bits 8–9 and the
+restart prompt and its controls in bits 10–13. Files and Deck use bits
+22 and 29. Bits 24–27 hold the pressed tile on Home and a local key
+inside a screen. The screen mask alone selects the foreground. Each page remembers
 its own display word plus one (zero means unpainted) and a copy of
 the last validated app display list. Compare with that page's last
 draw so skipped updates cannot leave stale rows. Startup supplies
@@ -185,7 +187,8 @@ confirmation stays strictly inside the red button throughout.
 ## User execution
 
 [System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
-[CPU Stats](../../apps/stats/main.blood), the [GPU dashboard](../../apps/dashboard/main.blood)
+[Bits](../../apps/bits/main.blood), [CPU Stats](../../apps/stats/main.blood),
+the [GPU dashboard](../../apps/dashboard/main.blood)
 and the isolation probe share one user context. Each app has a read-only
 8 KiB slot in the boot image and a separate privileged RAM slot for an
 accepted replacement. The [foreground loop](../../kernel/foreground.blood)
@@ -194,7 +197,10 @@ Every launch clears the writable page and the [dispatcher](../../arch/arm/n72ap/
 initializes all registers. The shell retains navigation and restart.
 
 The [registry](../../apps/registry.json) binds each package and entry
-symbol to a USB tag, an existing shell route and a set of services.
+symbol to a USB tag, a shell route and a set of services. The ordered
+Home list supplies the label, icon and action for each tile. Painting
+and hit testing share the same geometry. The Stats shortcut forwards
+the same action as tapping Stats in Deck.
 The [build](../../tools/registry.py) checks the `needs` of each app's
 `update` function using `blood show --sig`. It generates the
 [kernel table](../../kernel/registry.blood) and packs the boot slots in
@@ -217,6 +223,12 @@ touch status in words 0–3. System gets the pressed brightness button,
 uptime and released action in words 0, 2 and 3. Words 4–14 report timer,
 USB, battery, touch and backlight state.
 
+The generic `grid` route uses the one-based bundle slot as its screen ID.
+For apps with Input, word 0 holds buttons, word 1 carries a tracked
+contact in the app area and word 3 signals a completed lift once.
+A lost contact alone never authorizes a tap. Timer supplies uptime
+in seconds in word 2. Grid apps require IRQ preemption.
+
 Both Deck apps use the [telemetry service](../../apps/services/telemetry.blood).
 CPU Stats receives the latest CPU, RAM and temperature sample in word 0,
 availability in word 4 and the count and 48 CPU readings in words 9–57.
@@ -231,7 +243,7 @@ The return stub issues an SVC. Only that site can submit the list at
 word 64 (count, then up to 255 commands). Each word packs x and y in
 bits 0–8 and 9–17, palette in 18–20, primitive in 21–23 and glyph or
 column height in 24–31. Before repaint the kernel checks every command
-against the app's bounds and retains a private copy. Console and System
+against the app's bounds and retains a private copy. Grid apps, Console and System
 can draw normal and reverse-video glyphs on grid rows 3–14. System can
 also draw buttons, labels and meter segments in its brightness row.
 Each scanout page refreshes only changed rows when geometry and styles
@@ -254,7 +266,7 @@ The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
 of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
 base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
 words, an app tag (zero for the dashboard, `CON1` for Console, `SYS1`
-for System or `CPU1` for Stats) and a reserved zero. The
+for System, `CPU1` for Stats or `BIT1` for Bits) and a reserved zero. The
 [loader](../../kernel/app.blood) checks the
 published transfer ID, length, header and CRC32 before copying the image
 and clearing the rest of the privileged, execute-never staging window.
@@ -679,10 +691,11 @@ The [user test](../../tests/user.gdb) interrupts the running loop, checks
 resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
 preempts a real update, checks a submitted chart pixel and forces a
 protected read on the next update. It then loads a faulting image, checks
-rollback and exercises all four replacements over simulated EP0.
+rollback and exercises all five replacements over simulated EP0.
 It checks that a System tap changes brightness once and that a Console
 request fails without changing brightness. It checks a rendered CPU bar
-from the history available at launch. The timer and VIC registers remain
+from the history available at launch. It opens Bits through Home, toggles
+a bit and verifies a reload clears the app page. The timer and VIC registers remain
 synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 

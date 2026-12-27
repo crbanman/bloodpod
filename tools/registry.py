@@ -20,14 +20,20 @@ def tag(app):
 
 
 def validate(apps):
-    for key in ("name", "entry", "tag", "route"):
+    if not 1 <= len(apps) <= 15:
+        sys.exit("Grid screen IDs are four bits")
+    routes = [a["route"] for a in apps if a["route"] != "grid"]
+    if len(set(routes)) != len(routes):
+        sys.exit("Duplicate shell route")
+    for key in ("name", "entry", "tag"):
         if len({a[key] for a in apps}) != len(apps):
             sys.exit(f"Duplicate app {key}")
     for app in apps:
         name, route, needs = app["name"], app["route"], set(app["needs"])
-        if (not re.fullmatch("[a-z][a-z0-9_]*", name)
+        if (name in ("deck", "files") or not re.fullmatch("[a-z][a-z0-9_]*", name)
                 or not re.fullmatch("[a-z][a-z0-9_]*_main", app["entry"])
-                or not re.fullmatch("[A-Z0-9]{4}|", app["tag"]) or route not in ROUTES):
+                or not re.fullmatch("[A-Z0-9]{4}|", app["tag"])
+                or route not in (*ROUTES, "grid")):
             sys.exit(f"Invalid app definition for {name}")
         if ("Display" not in needs or needs.difference(SERVICES) or len(needs) != len(app["needs"])
                 or ("Telemetry" in needs) != route.startswith("deck.")
@@ -50,24 +56,57 @@ def check_needs(apps):
             sys.exit(f"{name} update needs do not match apps/registry.json")
 
 
-def table(apps):
+def launcher(apps, home):
+    # Shell destinations and app slots share one ordered list of hit targets.
+    actions = {"deck": "DECK", "files": "FILES | APP_ACT"}
+    for app in apps:
+        route = app["route"]
+        if route == "deck.panel":
+            continue  # Only a live, host-configured tile can open this panel.
+        actions[app["name"]] = ("DECK | APP_ACT | (SHOW_STATS << 24)" if route == "deck.stats"
+                                else f'app_spec({app["name"].upper()}_APP).screen')
+    targets = [tile["target"] for tile in home]
+    if not 1 <= len(home) <= 6 or len(set(targets)) != len(home):
+        sys.exit("Home needs one to six unique tiles")
+    rows = [f"priv const HOME_COUNT: u32 = {len(home)}", "",
+            "priv fn home_action(tile: u32) -> u32 {", "    match tile {"]
+    art = ["priv fn home_art(mut frame: [u32], tile: u32, held: bool) {", "    match tile {"]
+    for index, tile in enumerate(home, 1):
+        name, label, icon = tile["target"], tile["label"], tile["icon"]
+        if (name not in actions or not re.fullmatch("[A-Z0-9][A-Z0-9 ]{0,9}", label)
+                or not re.fullmatch("[a-z][a-z0-9_]*", icon)):
+            sys.exit(f"Invalid Home tile {index}")
+        pixels = Path(f"apps/icons/{icon}.txt").read_text().splitlines()
+        if len(pixels) != 11 or not all(re.fullmatch("[.#]{11}", row) for row in pixels):
+            sys.exit(f"Expected an 11 by 11 icon for {name}")
+        bits = [int(row.replace(".", "0").replace("#", "1"), 2) for row in pixels]
+        rows.append(f"        {index} => {actions[name]},")
+        art.extend([f'        {index} => draw_tile(mut frame, tile, held, b"{label:<10}",',
+                    f'            [{", ".join(map(str, bits))}]),'])
+    rows.extend(["        _ => 0,", "    }", "}", ""])
+    art.extend(["        _ => (),", "    }", "}", ""])
+    return rows + art
+
+
+def table(apps, home):
     rows = ["// Generated from apps/registry.json by make registry.",
             f"priv const APP_COUNT: u32 = {len(apps)}"]
     for i, app in enumerate(apps, 1):
         rows.append(f'priv const {app["name"].upper()}_APP: u32 = {i}')
     rows.extend(["", "priv fn app_spec(slot: u32) -> AppSpec {", "    match slot {"])
     for app in apps:
-        screen, view = ROUTES[app["route"]]
+        screen, view = ROUTES.get(app["route"], (f'{app["name"].upper()}_APP << 4', "0"))
         grants = " | ".join("USE_" + s.upper() for s in app["needs"])
         rows.extend([f'        {app["name"].upper()}_APP => AppSpec {{',
                      f"            tag: 0x{tag(app):08x}, screen: {screen}, view: {view},",
                      f"            grants: {grants},", "        },"])
     rows.extend(["        _ => AppSpec { tag: 0, screen: 0, view: 0, grants: 0 },", "    }", "}", ""])
-    return "\n".join(rows)
+    return "\n".join(rows + launcher(apps, home))
 
 
 def main(command, *args):
-    apps = json.loads(Path("apps/registry.json").read_text())
+    registry = json.loads(Path("apps/registry.json").read_text())
+    apps = registry["apps"]
     validate(apps)
     if command == "names":
         print(*(app["name"] for app in apps))
@@ -85,7 +124,7 @@ def main(command, *args):
                 out.write(data.ljust(8192, b"\0"))
     elif command == "generate":
         check_needs(apps)
-        source = table(apps)
+        source = table(apps, registry["home"])
         if not TABLE.exists() or TABLE.read_text() != source:
             TABLE.write_text(source)
     else:

@@ -7,7 +7,7 @@ second-generation iPod touch (N72AP).
 <p align="center">
   <a href="docs/screenshots/tour.gif"><picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/home.png">
-    <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Files, System and Console, ending with a cancelled restart">
+    <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Bits, Files, System and Console, ending with a cancelled restart">
   </picture></a>
   <a href="docs/screenshots/deck.png"><img src="docs/screenshots/deck.png" width="160" alt="Deck with Stats, a live GPU panel and two example shortcuts"></a>
   <a href="docs/screenshots/files.png"><img src="docs/screenshots/files.png" width="160" alt="Files showing folders and files on the iPod’s System volume"></a>
@@ -15,16 +15,19 @@ second-generation iPod touch (N72AP).
   <a href="docs/screenshots/console.png"><img src="docs/screenshots/console.png" width="160" alt="Console showing touch coordinates, the timer and all four hardware buttons"></a>
 </p>
 
-The [17-second tour](docs/screenshots/tour.gif) uses 320 × 480 screenshots
+The [screen tour](docs/screenshots/tour.gif) uses 320 × 480 screenshots
 captured over USB from the iPod. Open any image to see it at full size.
 
 ## On the iPod
 
-- **[Home](docs/screenshots/home.png)** is the launcher. Press the Home
-  button briefly to return from any screen.
+- **[Home](docs/screenshots/home.png)** shows six tiles from the
+  [app registry](apps/registry.json). Press the Home button briefly
+  to return from any screen.
+- **[Bits](docs/screenshots/bits.png)** converts a 16-bit value between
+  binary, hexadecimal and decimal. Tap a bit to flip it or **Clear** to reset.
 - **[Deck](docs/screenshots/deck.png)** connects to a Linux computer over USB.
   Run [`make deck`](docs/operations/00_development.md#desktop-companion)
-  for live [CPU stats](docs/screenshots/stats.png). The example profile
+  for live [CPU stats](docs/screenshots/stats.png) from Home or Deck. The example profile
   adds a [GPU dashboard](docs/screenshots/gpu.png) and two command shortcuts.
   On the GPU dashboard, tap **Hold** to freeze a reading and **Resume** to catch up.
 - **[Files](docs/screenshots/files.png)** previews text and hex on a
@@ -56,10 +59,11 @@ restart a responsive iPod. Upload a short audio clip and tap **Play Sound**
 on Home to hear it through the [built-in speaker](docs/operations/00_development.md#built-in-speaker).
 
 [System](apps/system/main.blood), [Console](apps/console/main.blood),
-[CPU Stats](apps/stats/main.blood) and the [GPU dashboard](apps/dashboard/main.blood)
+[Bits](apps/bits/main.blood), [CPU Stats](apps/stats/main.blood) and the
+[GPU dashboard](apps/dashboard/main.blood)
 ship as separate user-mode Blood apps.
 [Reload an app over USB](docs/operations/00_development.md#reload-a-bundled-app)
-with a command like `make run-app APP=stats`. Replacements survive switching
+with a command like `make run-app APP=bits`. Replacements survive switching
 apps and last until reboot.
 
 The `user-test` command runs a built-in
