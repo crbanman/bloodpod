@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.equ HISTORY_WORDS, 16
+.equ HISTORY_WORDS, 16 + 256  @ Per-buffer shell state and last Console list
 .equ EVENT_WORDS, 2 + 4 * 2   @ FIFO header and four events
 .section .text.boot, "ax"
 .global _start
@@ -218,38 +218,64 @@ poll_power:
     ldr r1, =STATE_WORDS
     ldr r2, =deck_state
     ldr r3, =DECK_WORDS
+    ldr r10, =app_overrides
+    ldr r11, =bundle_words
+    push {r10, r11}
+    ldr r10, =app_bundle
+    push {r10, r11}
+    ldr r10, =app_staging
+    mov r11, #2048
+    push {r10, r11}
+    ldr r10, =touch_state
+    mov r11, #10
+    push {r10, r11}
     ldr r10, =user_data
     mov r11, #1024
     ldr r12, =user_report
     ldr r12, [r12]
-    push {r12, lr}
+    and r0, r5, #1
+    push {r0, r12}             @ Dirty flag and probe state
+    ldr r0, =event_state
     ldr r12, =timer_stats
     ldr r12, [r12]
     push {r8, r12}
     push {r10-r11}
-    bl deck_turn
-    add sp, sp, #24
+    bl app_turn
+    add sp, sp, #56
     and r1, r0, #1
     orr r5, r5, r1
     tst r0, #8
     bne revert_app
+    tst r0, #16               @ Foreground changed, image staged by Blood
+    beq 1f
+    bl app_flip
+    mov r0, #2
+1:
     lsrs r0, r0, #1
-    beq after_dashboard
-    bl dashboard_slice
+    beq after_app
+    bl app_slice
     ldr r2, =user_data
     mov r3, #320
-    push {r0, lr}
+    ldr r10, =app_overrides
+    ldr r11, =bundle_words
+    push {r10, r11, lr}
+    ldr r10, =event_state
+    ldr r11, =STATE_WORDS
+    ldr r12, =app_slot
+    mov r1, #2048
+    push {r1}
+    push {r0, r10-r12}
     ldr r0, =deck_state
     ldr r1, =DECK_WORDS
-    bl dashboard_result
-    add sp, sp, #8
+    bl app_result
+    add sp, sp, #32
     and r1, r0, #1
     orr r5, r5, r1
     tst r0, #8
-    beq after_dashboard
+    beq after_app
 revert_app:
     bl app_flip
-after_dashboard:
+after_app:
     bl files_turn
     orr r5, r5, r0
 redraw:

@@ -73,7 +73,7 @@ if $sp + 32 != (unsigned int)&stack_top || ((unsigned int)$sp & 7) != 0 || *(uns
     quit 1
 end
 set $page = *(unsigned int**)($sp + 4)
-if (unsigned int)$page != (unsigned int)&boot_history || *(unsigned int*)($sp + 8) != 16 || *$page != 0 || *(unsigned int*)$sp != 0xfff80000
+if (unsigned int)$page != (unsigned int)&boot_history || *(unsigned int*)($sp + 8) != 272 || *$page != 0 || *(unsigned int*)$sp != 0xfff80000
     echo Invalid initial controls or timer sample\n
     quit 1
 end

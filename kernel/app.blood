@@ -4,6 +4,12 @@ priv const APP_GENERATION: u32 = PANEL_FAULT+1
 priv const APP_ID: u32 = APP_GENERATION+1
 priv const APP_CRC: u32 = APP_ID+1
 priv const APP_RESULT: u32 = APP_CRC+1
+priv const MAPPED: u32 = APP_RESULT+1
+priv const PREVIOUS_APP: u32 = MAPPED+1
+priv const DASHBOARD_APP: u32 = 1
+priv const CONSOLE_APP: u32 = 2
+priv const CONSOLE_TAG: u32 = 0x314e4f43
+priv const SWITCH_APP: u32 = 16
 priv const TRIAL: u32 = 1
 priv const ACCEPTED: u32 = 2
 priv const REVERT: u32 = 8
@@ -23,14 +29,17 @@ pub fn load_app(
         dest.len != APP_BYTES/4 || start > banks.len.to_u32() || size/4 > banks.len.to_u32()-start { return 0 }
     if banks[start] != 0x31415042 || banks[start+1] != 1 || banks[start+2] != APP_BASE ||
         banks[start+3] != size || banks[start+4] != APP_BASE+32 || banks[start+5] != 320 ||
-        banks[start+6] != 0 || banks[start+7] != 0 || packet_crc(0, banks[start..], size) != state[3] { return 0 }
+        (banks[start+6] != 0 && banks[start+6] != CONSOLE_TAG) || banks[start+7] != 0 || packet_crc(0, banks[start..], size) != state[3] { return 0 }
     if shell[5] & (PROMPT | TARGETS | PANEL_KEYS | REBOOT) != 0 || log[base+PENDING] != 0 ||
         log[base+APP_RESULT] == TRIAL { return 0 }
 
     for i in 0u32..(APP_BYTES/4) {
         dest[i] = if i < size/4 { banks[start+i] } else { 0 }
     }
-    // Discard any suspended call. deck_turn clears user data and stack
+    let console = banks[start+6] == CONSOLE_TAG
+    log[base+PREVIOUS_APP] = log[base+MAPPED]
+    log[base+MAPPED] = if console { CONSOLE_APP } else { DASHBOARD_APP }
+    // Discard any suspended call. app_turn clears user data and stack
     // before entering the replacement, even when reloading the same app.
     if log[base+STATS] != PANEL_VIEW || (log[base+PANEL_RUN] == 0 && log[base+PANEL_NEW] == 0) {
         log[base+PANEL_READING] = 0xffffffff
@@ -39,7 +48,8 @@ pub fn load_app(
     // A split GPU sample belongs to the link. Its second half can
     // arrive after this switch while the same panel is still open.
     clear_panel(mut log, base)
-    log[base+STATS] = PANEL_VIEW
+    log[base+STATS] = if console { 0 } else { PANEL_VIEW }
+    if console { log[base+STAGED] = 0 }
     log[base+PANEL_FAULT] = 0
     log[base+ARMED] = BLOCKED
     log[base+PANEL_NEW] = 1
@@ -48,7 +58,8 @@ pub fn load_app(
     log[base+APP_ID] = id
     log[base+APP_CRC] = state[3]
     log[base+APP_RESULT] = TRIAL
-    shell[5] = (shell[5] & (0xffffffff ^ SCREEN)) | DECK
+    let target = if console { CONSOLE } else { DECK }
+    shell[5] = (shell[5] & (0xffffffff ^ SCREEN)) | target
     log[LIGHT+2] = 0
     log[LIGHT+4] = now
     1

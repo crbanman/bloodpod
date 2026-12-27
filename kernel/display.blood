@@ -35,45 +35,47 @@ priv fn layout(mut frame: [u32]) {
     rect(mut frame, 16, 338, 288, 1, RULE)
 }
 
-priv fn console_layout(mut frame: [u32], touch: [u32]) {
-    line(mut frame, 3, b"cpu                     ", QUIET)
-    line(mut frame, 3, b"            ARM1176JZF-S", FOREGROUND)
-    if touch[0] == 0 {
-        line(mut frame, 5, b"display                 ", QUIET)
-        line(mut frame, 5, b"        320x480 XRGB8888", FOREGROUND)
-    } else {
-        paint_touch(mut frame, 0, touch[8])
+// Compare with this scanout page, which can skip several updates. While
+// positions and styles match, only rows with new glyphs need repainting.
+priv fn console_layout(mut frame: [u32], d: [u32], mut page: [u32], fresh: bool) {
+    let count = if d[MAPPED] == CONSOLE_APP { d[PUBLISHED] } else { 0u32 }
+    let full = fresh || page[16] != count
+    let rows = 0u32
+    page[16] = count
+    for i in 1u32..(count+1) {
+        let word = d[PUBLISHED+i]
+        let changed = word ^ page[16+i]
+        if changed & 0xffffff != 0 { full = true }
+        if changed != 0 { rows |= 1 << ((word >> 9 & 511)/20) }
+        page[16+i] = word
     }
-    line(mut frame, 7, b"timer f       0x        ", QUIET)
-
-    stamp(mut frame, 9, b"BUTTONS                 ", 7)
-    line(mut frame, 9, b"              0x        ", QUIET)
-    line(mut frame, 11, b"power                   ", FOREGROUND)
-    line(mut frame, 12, b"home                    ", FOREGROUND)
-    line(mut frame, 13, b"volume +                ", FOREGROUND)
-    line(mut frame, 14, b"volume -                ", FOREGROUND)
+    if full {
+        if !fresh { rect(mut frame, 12, 66, 296, 272, BACKGROUND) }
+        // Reverse-video cells share a margin. Draw it before their ink.
+        for i in 1u32..(count+1) {
+            let word = d[PUBLISHED+i]
+            if word >> 21 & 7 == 3 {
+                rect(mut frame, (word & 511).to_u64()-4, (word >> 9 & 511).to_u64()-4, 18, 22, ACCENT)
+            }
+        }
+    }
+    let palette = [FOREGROUND, QUIET, MINT, AMBER, ACCENT, SURFACE, RULE]
+    for i in 1u32..(count+1) {
+        let word = d[PUBLISHED+i]
+        if !full && rows & (1 << ((word >> 9 & 511)/20)) == 0 { continue }
+        let reverse = word >> 21 & 7 == 3
+        let ink = if reverse { BACKGROUND } else { palette[word >> 18 & 7] }
+        letter(mut frame, (word & 511).to_u64(), (word >> 9 & 511).to_u64(), (word >> 24).to_u8(),
+            ink, if reverse { ACCENT } else { BACKGROUND })
+    }
 }
 
-priv fn key_state(mut frame: [u32], row: u64, pressed: bool) {
-    let cells = if pressed { b" PRESSED" } else { b"released" }
-    let ink = if pressed { ACCENT } else { QUIET }
-    for i in 0..8 { put_char(mut frame, 16 + i, row, cells[i], ink) }
-}
-
-priv fn button_panel(mut frame: [u32], controls: u32, changed: u32) {
-    if changed & 15 != 0 { hex_word(mut frame, 9, controls & 15, FOREGROUND) }
-    if changed & POWER != 0 { key_state(mut frame, 11, controls & POWER != 0) }
-    if changed & HOME != 0 { key_state(mut frame, 12, controls & HOME != 0) }
-    if changed & VOLUME_UP != 0 { key_state(mut frame, 13, controls & VOLUME_UP != 0) }
-    if changed & VOLUME_DOWN != 0 { key_state(mut frame, 14, controls & VOLUME_DOWN != 0) }
-}
-
-/// Each page tracks its own layout, last touch and System values. A
+/// Each page tracks its own layout, Console revision and System values. A
 /// zeroed history means the page contains no pixels we can reuse.
 /// Return 0 for an incremental paint, 1 for bad geometry, 2 for a layout.
 @export("paint")
 pub fn paint(
-    mut frame: [u32], phase: u32, controls: u32, timer: u32, mut page: [u32],
+    mut frame: [u32], phase: u32, controls: u32, _timer: u32, mut page: [u32],
     touch: [u32], log: [u32], seconds: u32,
 ) -> u32 {
     if frame.len != 320 * 480 { return 1 }
@@ -93,9 +95,7 @@ pub fn paint(
         }
         if controls & SYSTEM != 0 {
             system_layout(mut frame)
-        } else if controls & CONSOLE != 0 {
-            console_layout(mut frame, touch)
-        } else if controls & (FILES | DECK) == 0 {
+        } else if controls & (FILES | DECK | CONSOLE) == 0 {
             home_layout(mut frame)
         }
         // A reused page can have the same prompt over a different screen.
@@ -105,12 +105,10 @@ pub fn paint(
     if controls & SYSTEM != 0 {
         system_status(mut frame, touch, log, seconds, mut page, changed & SCREEN != 0)
     } else if controls & CONSOLE != 0 {
-        if touch[0] != 0 && changed & SCREEN == 0 && page[1] != touch[8] {
-            paint_touch(mut frame, page[1], touch[8])
+        if changed & SCREEN != 0 || page[1] != log[DECK_LOG+VERSION] {
+            console_layout(mut frame, log[DECK_LOG..], mut page, changed & SCREEN != 0)
+            page[1] = log[DECK_LOG+VERSION]
         }
-        page[1] = touch[8]
-        hex_word(mut frame, 7, timer, ACCENT)
-        if changed & 15 != 0 { button_panel(mut frame, controls, changed) }
     }
     if controls & (FILES | DECK) != 0 && controls & PROMPT != 0 && changed & (SCREEN | PROMPT) != 0 {
         rect(mut frame, 16, 66, 288, 272, BACKGROUND)
@@ -138,31 +136,4 @@ pub fn paint(
     }
     rect(mut frame, 222, 27, 14, 14, if phase == 0 { RULE } else { ACCENT })
     if changed & SCREEN != 0 { 2 } else { 0 }
-}
-
-priv fn coordinate(mut frame: [u32], col: u64, value: u32) {
-    let digits = b"0123456789"
-    put_char(mut frame, col, 5, digits[value / 100], ACCENT)
-    put_char(mut frame, col + 1, 5, digits[value / 10 % 10], ACCENT)
-    put_char(mut frame, col + 2, 5, digits[value % 10], ACCENT)
-}
-
-// Only the firmware-equipped image repurposes the display geometry row.
-priv fn paint_touch(mut frame: [u32], previous: u32, value: u32) {
-    if value & previous & 0x80000000 == 0 {
-        rect(mut frame, 16, 122, 288, 16, BACKGROUND)
-        line(mut frame, 5, b"touch                   ", QUIET)
-    }
-    if value & 0x80000000 != 0 {
-        line(mut frame, 5, b"           x      y     ", QUIET)
-        coordinate(mut frame, 13, (value >> 16) & 511)
-        coordinate(mut frame, 20, value & 511)
-    } else if value == 0 {
-        line(mut frame, 5, b"                   ready", FOREGROUND)
-    } else if value == 1 {
-        line(mut frame, 5, b"                starting", QUIET)
-    } else {
-        line(mut frame, 5, b"          error         ", QUIET)
-        hex_word(mut frame, 5, value, ACCENT)
-    }
 }

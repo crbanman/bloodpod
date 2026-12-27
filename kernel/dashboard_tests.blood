@@ -1,10 +1,13 @@
 test "the dashboard cannot draw over shell controls or publish an incomplete list" {
     let d = [0u32; 352]
+    d[MAPPED] = DASHBOARD_APP
+    let state = [0u32; 16]
+    let cache = [0u32; 4096]
     let page = [0u32; 320]
     d[STATS] = PANEL_VIEW
     page[64] = 1
     page[65] = 294 | (384 << 9) | (65 << 24)
-    assert(dashboard_result(mut d[..], page[..], 1) == 1)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == 1)
     page[65] = 0
     assert(d[PUBLISHED+1] != 0 && d[PUBLISHED] == 1)
     assert(!allowed_draw(16 | (429 << 9) | (65 << 24)))
@@ -13,35 +16,38 @@ test "the dashboard cannot draw over shell controls or publish an incomplete lis
     assert(!allowed_draw(16 | (120 << 9) | (7 << 18)))
     assert(!allowed_draw(16 | (120 << 9) | (24 << 18)))
     assert(!allowed_draw(16 | (180 << 9) | (16 << 18) | (255 << 24)))
-    assert(dashboard_result(mut d[..], page[..], 1) == 1)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == 1)
     assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
     page[64] = 256
-    assert(dashboard_result(mut d[..], page[..], 1) == 1 && d[PUBLISHED] == 0)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == 1 && d[PUBLISHED] == 0)
 }
 
 test "preemption freezes dashboard inputs, times out and clears private state on relaunch" {
     let d = [0u32; 352]
-    let page = [0u32; 1024]
+    d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 16]
+    let cache = [0u32; 4096]
+    let page = [0u32; 1024]
+    let stage = [0u32; 2048]
     state[5] = DECK
     d[STATS] = PANEL_VIEW
     d[PANEL_NEW] = 1
     d[PANEL_READING] = 22
-    assert(deck_turn(mut state[..], mut d[..], mut page[..], 1, 1, 0) == 2)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 0, 0, [], mut stage[..], [], cache[..]) == 2)
     page[1023] = 1
     d[PANEL_READING] = 45
     d[PANEL_NEW] = 1
     for _ in 0..7 {
-        assert(dashboard_result(mut d[..], page[..], 0) == 0)
-        assert(deck_turn(mut state[..], mut d[..], mut page[..], 2, 1, 0) == 4)
+        assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..]) == 0)
+        assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 0, 0, [], mut stage[..], [], cache[..]) == 4)
         assert(page[0] == 22 && page[1023] == 1)
     }
-    assert(dashboard_result(mut d[..], page[..], 0) == 1)
+    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..]) == 1)
     assert(d[PANEL_FAULT] == EXPIRED && d[STATS] == 0)
     d[STATS] = PANEL_VIEW
     d[PANEL_NEW] = 1
-    assert(deck_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0) >> 1 == 1)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0, [], mut stage[..], [], cache[..]) >> 1 == 1)
     assert(page[0] == 45 && page[1023] == 0)
-    assert(deck_turn(mut state[..], mut d[..], mut page[..], 4, 1, RUNNING) == 0)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 4, 1, 0, RUNNING, [], mut stage[..], [], cache[..]) == 0)
     assert(d[PANEL_RUN] == 0)
 }

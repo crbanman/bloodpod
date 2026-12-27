@@ -37,6 +37,7 @@ deny_store &touch_image
 deny_store &page_tables
 deny_store &alt_tables
 deny_store &app_slot
+deny_store &app_bundle
 
 # LDRT performs a load with user permissions even from supervisor mode.
 reenter

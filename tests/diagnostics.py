@@ -427,7 +427,8 @@ with patch.dict(main.__globals__, device=scan), patch("sys.argv", ["bloodpod.py"
 # reuse. A lost status stage is resolved by reading, never by relaunching.
 image = struct.pack("<4s8I", b"BPA1", 1, 0x08012000, 36, 0x08012020, 320, 0, 0, 0xe12fff1e)
 reader["check_app"](image)
-for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192)):
+reader["check_app"](image[:24] + b"CON1" + image[28:])
+for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), image[:24] + b"CON2" + image[28:]):
     try:
         reader["check_app"](bad)
         raise AssertionError("invalid app accepted")

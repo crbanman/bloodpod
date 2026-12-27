@@ -50,14 +50,19 @@ end
 # Publish a different first instruction through the production EP0
 # handler. Its undefined instruction must fault and restore the old map.
 python
-import zlib
+import zlib, struct
 image = open("dashboard.app", "rb").read()
 def publish_app(data):
-    import struct
     ram = gdb.selected_inferior()
     ram.write_memory(int(gdb.parse_and_eval("(unsigned int)&transfer_banks")), data)
     ram.write_memory(int(gdb.parse_and_eval("(unsigned int)&transfer_state")),
                      struct.pack("<4I", 0, 1, len(data), zlib.crc32(data)))
+def tagged(name, tag):
+    data = open(name + ".app", "rb").read() + tag
+    return data[:12] + struct.pack("<I", len(data)) + data[16:]
+def check_image(data):
+    addr = int(gdb.parse_and_eval("(unsigned int)&app_slot"))
+    assert bytes(gdb.selected_inferior().read_memory(addr, len(data))) == data
 end
 define start_app
     set {unsigned int}$state = 1
@@ -73,25 +78,44 @@ define start_app
         quit 1
     end
     ack
-    expect_view 0x20000000
+    expect_view $arg0
 end
 python publish_app(image[:32] + bytes.fromhex("f000f0e7") + image[36:])
-start_app
+start_app 0x20000000
 if $deck[76] != 4 || $deck[80] != 0 || *(unsigned int*)&panic_record != 0
     x/18xw $deck+63
     echo Failed trial escaped user mode or published output\n
     quit 1
 end
-if *(unsigned int*)&app_main == 0xe7f000f0
-    echo Original program mapping was not restored\n
-    quit 1
-end
-python publish_app(image)
-start_app
+# Check the actual virtual mapping. The probe for framebuffer sentinels
+# normally makes GDB read physical RAM, which may now hold the other slot.
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(image)
+maintenance packet Qqemu.PhyMemMode:1
+python dashboard = tagged("dashboard", b"gpu!")
+python publish_app(dashboard)
+start_app 0x20000000
 if $deck[73] != 2 || $deck[76] != 2 || $deck[80] == 0
     echo App replacement did not publish its first frame\n
     quit 1
 end
+# Both replacements must survive switching away, including the image
+# outside the current user mapping. Distinguish them from the bundles.
+python console = tagged("console", b"dbg!")
+python publish_app(console)
+start_app 0x100
 set {unsigned int}$state = 0xffffffff
+set $shell[5] = 0x20000000
+set $deck[63] = 2
+set $deck[69] = 1
+expect_view 0x20000000
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(dashboard)
+maintenance packet Qqemu.PhyMemMode:1
+set $shell[5] = 0x100
+expect_view 0x100
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(console)
+maintenance packet Qqemu.PhyMemMode:1
 set $deck[0] = 0
 set $shell[5] = 0

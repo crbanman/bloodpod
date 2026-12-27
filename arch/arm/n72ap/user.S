@@ -23,10 +23,10 @@ unexpected_exit:
     b unexpected_exit
     .ltorg
 
-dashboard_return:
+app_return:
     cmp r0, #1
     bne unexpected_exit
-dashboard_done:
+app_done:
     svc #1
     b unexpected_exit
 
@@ -39,11 +39,11 @@ user_active:
     .space 4
 
 .section .text.user_slice, "ax"
-@ The dashboard owns its scratch page across updates. Blood clears it on
+@ The foreground app owns its scratch page across updates. Blood clears it on
 @ launch. Initialize a fresh call for each event, or resume a timer slice.
-.global dashboard_slice
-.type dashboard_slice, %function
-dashboard_slice:
+.global app_slice
+.type app_slice, %function
+app_slice:
     mrs r12, cpsr
     push {r4-r12, lr}
     cmp r0, #2
@@ -59,7 +59,7 @@ dashboard_slice:
     subs r3, r3, #1
     bne 1b
     ldr r1, =user_stack_top
-    ldr r2, =dashboard_return
+    ldr r2, =app_return
     ldr r3, =app_main
     mov r4, #0x150
     stm r0, {r1-r4}
@@ -146,7 +146,7 @@ user_fault:
     @ Accept only the completion SVC from the fixed return stub.
     mov r2, r0
     cmp r0, #5
-    ldreq r3, =dashboard_done
+    ldreq r3, =app_done
     cmpeq r1, r3
     moveq r2, #1
     b return_to_kernel
@@ -189,8 +189,10 @@ slice_done:
     add sp, sp, #24
     pop {r4-r12, pc}
 
-.section .boot_app, "ax"
+.section .bundle.dashboard, "a"
 .incbin "build/dashboard.app"
+.section .bundle.console, "a"
+.incbin "build/console.app"
 
 @ The two immutable maps differ only in the physical backing of the
 @ app and staging windows. IRQs are masked and user mode is stopped.

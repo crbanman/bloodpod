@@ -127,9 +127,12 @@ APP_LIMIT = 8192
 
 
 def check_app(data):
-    if not 32 < len(data) <= APP_LIMIT or len(data) % 4 or struct.unpack_from("<4s7I", data) != (
-            b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320, 0, 0):
-        sys.exit("Expected a BloodPod ARM panel image (BPA1)")
+    if 32 < len(data) <= APP_LIMIT and len(data) % 4 == 0:
+        header = struct.unpack_from("<4s5I4sI", data)
+        if (header[:6] == (b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320)
+                and header[6] in (bytes(4), b"CON1") and header[7] == 0):
+            return
+    sys.exit("Expected a bundled BloodPod app image (BPA1)")
 
 
 def app_status(fd):
@@ -907,7 +910,7 @@ def bounded(low, high):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    app = commands.add_parser("run-app", help="replace the Deck panel in RAM and wait for its first frame")
+    app = commands.add_parser("run-app", help="replace a bundled app in RAM and wait for its first frame")
     app.add_argument("path")
     companion = commands.add_parser("deck", help="start the Linux desktop companion")
     companion.add_argument("--session", action="store_true", help=argparse.SUPPRESS)

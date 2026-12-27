@@ -16,8 +16,6 @@ SECTIONS {
         . = user_text + 4K;
         app_slot = .;
         app_main = . + 32;
-        KEEP(*(.boot_app))
-        ASSERT(. <= app_slot + 8K, "boot app too large")
         . = app_slot + 8K;
         app_staging = .;
         . += 8K;
@@ -32,6 +30,13 @@ SECTIONS {
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
     .rodata : {
         *(.rodata*)
+        . = ALIGN(4);
+        app_bundle = .;
+        KEEP(*(.bundle.dashboard))
+        . = app_bundle + 8K;
+        KEEP(*(.bundle.console))
+        . = app_bundle + 16K;
+        bundle_words = ABSOLUTE((. - app_bundle) / 4);
         /* Only the private FIT builder fills the controller read program. */
         . = ALIGN(64);
         nand_read_seq = .;
@@ -84,6 +89,9 @@ SECTIONS {
         *(.bss .bss.* COMMON)
         . = ALIGN(4);
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
+        /* Zero magic means use the bundled image until a successful upload. */
+        app_overrides = .;
+        . += 16K;
         transfer_state = .;
         . += 9 * 4;
         snapshot = .;

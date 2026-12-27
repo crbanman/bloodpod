@@ -22,10 +22,10 @@ check_trap 3
 dump binary memory assertion.bin $fault ($fault + 36)
 dump binary memory assertion.xrgb $fb $end
 
-# Open the console with an empty touch slice to force a real bounds trap.
+# Open System with an empty touch slice to force a real bounds trap.
 reenter
 continue
-set $r3 = 0x100
+set $r3 = 0x200
 set {unsigned int}($sp + 16) = 0
 thbreak *__blood_trap_bounds_check
 continue

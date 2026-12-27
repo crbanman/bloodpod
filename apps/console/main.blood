@@ -1,0 +1,105 @@
+// One snapshot per call. The kernel holds it steady across timer slices.
+priv service Input {
+    fn buttons(page: [u32]) -> u32;
+    fn touch(page: [u32]) -> u32;
+    fn enabled(page: [u32]) -> bool;
+}
+priv layer Input.Page: Input {
+    fn buttons(page: [u32]) -> u32 { page[0] & 15 }
+    fn touch(page: [u32]) -> u32 { page[1] }
+    fn enabled(page: [u32]) -> bool { page[3] != 0 }
+}
+priv service Timer { fn sample(page: [u32]) -> u32; }
+priv layer Timer.Page: Timer {
+    fn sample(page: [u32]) -> u32 { page[2] }
+}
+
+priv const TEXT: u32 = 0
+priv const MUTED: u32 = 1
+priv const RED: u32 = 4
+priv const REVERSE: u32 = 3 << 3
+
+priv service Display {
+    fn cell(mut page: [u32], col: u32, row: u32, ch: u8, style: u32);
+}
+priv layer Display.Page: Display {
+    fn cell(mut page: [u32], col: u32, row: u32, ch: u8, style: u32) {
+        let x = 16 + col*12
+        let y = 22 + row*20
+        page[65+page[64]] = x | (y << 9) | (style << 18) | (ch.to_u32() << 24)
+        page[64] += 1
+    }
+}
+
+priv fn line(mut page: [u32], row: u32, text: [u8; 24], style: u32) needs { Display } {
+    for i in 0u32..24 {
+        if text[i] != ' ' { Display.cell(mut page, i, row, text[i], style) }
+    }
+}
+
+priv fn hex(mut page: [u32], row: u32, word: u32, style: u32) needs { Display } {
+    let digits = b"0123456789ABCDEF"
+    let value = word
+    for i in 0u32..8 {
+        Display.cell(mut page, 16+i, row, digits[value >> 28], style)
+        value = value << 4
+    }
+}
+
+priv fn coordinate(mut page: [u32], col: u32, value: u32) needs { Display } {
+    let digits = b"0123456789"
+    Display.cell(mut page, col, 5, digits[value / 100], RED)
+    Display.cell(mut page, col+1, 5, digits[value / 10 % 10], RED)
+    Display.cell(mut page, col+2, 5, digits[value % 10], RED)
+}
+
+priv fn touch_row(mut page: [u32]) needs { Input, Display } {
+    if !Input.enabled(page) {
+        line(mut page, 5, b"display                 ", MUTED)
+        line(mut page, 5, b"        320x480 XRGB8888", TEXT)
+        return
+    }
+    let value = Input.touch(page)
+    line(mut page, 5, b"touch                   ", MUTED)
+    if value & 0x80000000 != 0 {
+        line(mut page, 5, b"           x      y     ", MUTED)
+        coordinate(mut page, 13, (value >> 16) & 511)
+        coordinate(mut page, 20, value & 511)
+    } else if value == 0 {
+        line(mut page, 5, b"                   ready", TEXT)
+    } else if value == 1 {
+        line(mut page, 5, b"                starting", MUTED)
+    } else {
+        line(mut page, 5, b"          error         ", MUTED)
+        hex(mut page, 5, value, RED)
+    }
+}
+
+priv fn update(mut page: [u32]) needs { Input, Display, Timer } {
+    let timer = Timer.sample(page)
+    let keys = Input.buttons(page)
+    page[64] = 0
+    line(mut page, 3, b"cpu                     ", MUTED)
+    line(mut page, 3, b"            ARM1176JZF-S", TEXT)
+    touch_row(mut page)
+    line(mut page, 7, b"timer f       0x        ", MUTED)
+    hex(mut page, 7, timer, RED)
+    line(mut page, 9, b"BUTTONS                 ", REVERSE)
+    line(mut page, 9, b"              0x        ", MUTED)
+    hex(mut page, 9, keys, TEXT)
+    line(mut page, 11, b"power                   ", TEXT)
+    line(mut page, 12, b"home                    ", TEXT)
+    line(mut page, 13, b"volume +                ", TEXT)
+    line(mut page, 14, b"volume -                ", TEXT)
+    let masks = [4u32, 8, 1, 2]
+    for i in 0u32..4 {
+        if keys & masks[i] != 0 { line(mut page, 11+i, b"                 PRESSED", RED) }
+        else { line(mut page, 11+i, b"                released", MUTED) }
+    }
+}
+
+@export("app_main")
+pub fn app_main(mut page: [u32]) -> u32 {
+    provide { Input.Page, Display.Page, Timer.Page } { update(mut page) }
+    1
+}

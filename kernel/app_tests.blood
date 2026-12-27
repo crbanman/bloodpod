@@ -34,14 +34,17 @@ test "a stale, malformed or corrupt publication leaves the running app and both 
 
 test "a bad first display list or exhausted time budget requests exactly one rollback" {
     let d = [0u32; 352]
+    d[MAPPED] = DASHBOARD_APP
+    let state = [0u32; 16]
+    let cache = [0u32; 4096]
     let page = [0u32; 320]
     d[APP_RESULT] = TRIAL
-    assert(dashboard_result(mut d[..], page[..], 1) == (1 | REVERT))
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == (1 | REVERT))
     assert(d[APP_RESULT] == 10)
-    assert(dashboard_result(mut d[..], page[..], 1) == 1)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == 1)
     d[APP_RESULT] = TRIAL
     d[PANEL_RUN] = 8
-    assert(dashboard_result(mut d[..], page[..], 0) == (1 | REVERT))
+    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..]) == (1 | REVERT))
     assert(d[APP_RESULT] == EXPIRED)
 }
 
@@ -62,4 +65,63 @@ test "loading during a split GPU sample keeps both halves and CPU-only updates l
     log[DECK_LOG+PANEL_SLOT] = 0
     assert(deck_exchange(mut log[..], mut tx[..], 0x74c0, 0x2820, 43, 4) == 16)
     assert(log[DECK_LOG+STATS] == PANEL_VIEW)
+}
+
+test "Console freezes a preempted sample and rejects drawing into the shell" {
+    let d = [0u32; 352]
+    let state = [0u32; 16]
+    let touch = [0u32; 10]
+    let page = [0u32; 1024]
+    let stage = [0u32; 2048]
+    let bundle = [0u32; 4096]
+    let cache = [0u32; 4096]
+    state[5] = CONSOLE | POWER
+    touch[0] = 18
+    touch[8] = 0x80000055
+    bundle[2048] = 42
+    page[1023] = 99
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 1, 0,
+        touch[..], mut stage[..], bundle[..], cache[..]) == (SWITCH_APP | 2))
+    assert(stage[0] == 42 && page[1023] == 0)
+    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..]) == 0)
+    touch[8] = 0
+    state[5] = CONSOLE
+    deck_offline(mut d[..], 0)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 1, 0,
+        touch[..], mut stage[..], bundle[..], cache[..]) == 4)
+    assert(page[0] == POWER && page[1] == 0x80000055 && page[2] == 1)
+    page[64] = 1
+    page[65] = 292 | (302 << 9) | (3 << 21) | (65 << 24)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == 1)
+    assert(d[PUBLISHED] == 1 && d[PANEL_FAULT] == 0)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0,
+        touch[..], mut stage[..], bundle[..], cache[..]) == 2)
+    assert(page[0] == 0 && page[1] == 0 && page[2] == 3)
+    assert(!allowed_cell(16 | (82 << 9) | (7 << 18)))
+    assert(!allowed_cell(16 | (62 << 9)))
+    page[64] = 1
+    page[65] = 16 | (342 << 9)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..]) == 1)
+    assert(state[5] == 0 && d[PUBLISHED] == 0)
+}
+
+test "a staged Console failure restores the old role and cannot replace its saved image" {
+    let log = empty_log()
+    let state = [0u32; 16]
+    let dest = [0u32; 2048]
+    let banks = [0x31415042u32, 1, APP_BASE, 36, APP_BASE+32, 320, CONSOLE_TAG, 0, 0xe12fff1e]
+    let upload = [0u32, 1, 36, packet_crc(0, banks[..], 36)]
+    let page = [0u32; 1024]
+    let cache = [0u32; 4096]
+    let touch = [0u32; 10]
+    log[DECK_LOG+MAPPED] = DASHBOARD_APP
+    cache[2048] = 42
+    assert(load_app(upload[..], banks[..], mut dest[..], mut log[..], mut state[..], 1, 0) == 1)
+    assert(state[5] == CONSOLE && log[DECK_LOG+MAPPED] == CONSOLE_APP)
+    assert(app_result(mut log[DECK_LOG..], page[..], 7, mut state[..], dest[..], mut cache[..]) == (REVERT | 1))
+    assert(log[DECK_LOG+MAPPED] == DASHBOARD_APP && cache[2048] == 42 && state[5] == 0)
+    state[5] = CONSOLE
+    assert(app_turn(mut state[..], mut log[DECK_LOG..], mut page[..], 0, 2, 1, 0,
+        touch[..], mut dest[..], [], cache[..]) == 1)
+    assert(state[5] == 0 && log[DECK_LOG+MAPPED] == DASHBOARD_APP)
 }

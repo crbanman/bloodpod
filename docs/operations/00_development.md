@@ -19,7 +19,7 @@ compiler. Edit the patch in the repository, as the build replaces its source cop
 | --- | --- |
 | Run host tests and simulated DFU transfers | `make test` |
 | Build the Linux companion without connecting to USB | `make companion` |
-| Build just the dashboard in `build/dashboard.app` | `make app APP=dashboard` |
+| Build one bundled app locally | `make app APP=console` or `make app APP=dashboard` |
 | Link the board ELF | `make kernel` |
 | Package and check the U-Boot image in `build/bloodpod.itb` | `make fit` |
 | Run the extracted kernel under QEMU and check frames and reset request | `make smoke` |
@@ -120,25 +120,26 @@ open the device and drops privileges before starting the companion.
 Sudo may prompt again after credentials expire. Ctrl-C stops the
 launcher. No service is installed.
 
-### Reload a panel
+### Reload a bundled app
 
-Boot a kernel with the [app loader](../../kernel/app.blood) once. Leave
-`make deck` running with the GPU profile above for live samples. Edit
-[the dashboard](../../apps/dashboard/main.blood), then run this in another terminal.
+The boot image includes [Console](../../apps/console/main.blood) and the
+[GPU dashboard](../../apps/dashboard/main.blood). Edit either package
+and run its command while BloodPod is connected over USB.
 
 ```sh
+make run-app APP=console
 make run-app APP=dashboard
 ```
 
-This builds only the app, uploads it and opens the panel with fresh state.
-The command waits for the kernel to accept the first display list. Without
-GPU readings the dashboard shows **Data unavailable**. Use only trusted
-builds and hosts. USB carries native ARM code with no authentication.
+Each command builds just that app, opens it and waits for the kernel
+to accept its first display list. Console works without a companion.
+For live GPU readings, keep `make deck` running with the profile above.
+Use only trusted builds and hosts. USB carries unauthenticated native code.
 
-A malformed image leaves the running panel alone. If the first call fails,
-the kernel restores the previous image and returns to Deck. Tap the GPU tile
-to reopen it. Later faults stop the panel without reverting the image.
-Reboot to restore the bundled dashboard.
+Both replacements stay in RAM until reboot. Switching apps clears their
+working state. A malformed image leaves the running app alone. A failed
+first call restores the previous image. Later faults stop the app.
+Reopen Console from Home or the dashboard from Deck.
 
 The upload replaces the anonymous RAM transfer, including any prepared
 audio clip. Named RAM files survive. The host may use sudo for USB access.
@@ -235,7 +236,8 @@ boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
 USB is running. The three guard pages account for 12,288 bytes. BSS
 includes 84 KiB for both page tables and alignment, 512 KiB for USB transfers,
-768 KiB of RAM disk data and separate 600 KiB buffers for drawing and screenshots.
+768 KiB of RAM disk data, 16 KiB of app overrides and separate 600 KiB
+buffers for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.
 After screen sleep the base rate drops to 125 per second. Brief periods

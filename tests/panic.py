@@ -13,4 +13,4 @@ def report(name):
 
 
 assert "Site paint (entry check)" in report("assertion")
-assert "Site console_layout (expression " in report("bounds")
+assert "Site system_status (expression " in report("bounds")

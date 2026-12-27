@@ -184,35 +184,43 @@ confirmation stays strictly inside the red button throughout.
 
 ## User execution
 
-The dashboard and isolation probe share one user context. A working
-timer interrupt is required. Each launch clears the writable page and
-the [dispatcher](../../arch/arm/n72ap/user.S) initializes all registers.
-It keeps the kernel continuation on the supervisor stack. On a user IRQ, the timer handler still posts a tick.
-The dispatcher saves r0–r14, the resume PC and CPSR in privileged RAM and
-returns to the foreground loop. USB, touch and event dispatch run before
-the next slice.
+[Console](../../apps/console/main.blood), the [GPU dashboard](../../apps/dashboard/main.blood)
+and the isolation probe share one user context. Each app has a read-only
+8 KiB slot in the boot image and a separate privileged RAM slot for an
+accepted replacement. The [foreground loop](../../kernel/foreground.blood)
+stages the selected image on a change of app. Only one app runs at a time.
+Every launch clears the writable page and the [dispatcher](../../arch/arm/n72ap/user.S)
+initializes all registers. The shell retains navigation and restart.
 
-The [dashboard](../../apps/dashboard/main.blood) is a separately compiled
-Blood package bundled as the initial app. Its Input, Timer, Telemetry and Display
-services use a private 320-word slice. The [kernel](../../kernel/dashboard.blood)
-copies the current reading, memory sizes, uptime in seconds, button event
-and sample flag into words 0–4 before each new call. The app keeps its
-history and Hold state in words 5–63. An IRQ can suspend a call up to
-seven times without changing its inputs. A new sample replaces a pending
-sample. The shell retains control of navigation.
+The dispatcher keeps the kernel continuation on the supervisor stack.
+On a user IRQ, the timer handler posts a tick and the dispatcher saves
+r0–r14, PC and CPSR in privileged RAM. USB, touch and events run before
+the next slice. Only the bounded, bundled Console may run in polling
+mode after the initial timer timeout. Uploads require a working IRQ.
+
+Each call receives a frozen snapshot in a 320-word slice. Console gets
+the button mask, filtered touch value, Timer F sample and touch status
+in words 0–3. The dashboard gets GPU and memory readings, uptime in
+seconds, a tap and a sample flag in words 0–4. It keeps history and Hold
+state in words 5–63. A newer sample can replace a pending one.
 
 The return stub issues an SVC. Only that site can submit the list at
 word 64 (count, then up to 255 commands). Each word packs x and y in
 bits 0–8 and 9–17, palette in 18–20, primitive in 21–23 and glyph or
 column height in 24–31. Before repaint the kernel checks every command
-against the panel and button bounds and retains a private copy. The MMU
-denies access to scanout, devices and kernel state. A fault, invalid list
-or eighth preemption drops the call and returns to the Deck grid.
+against the app's bounds and retains a private copy. Console can draw
+normal and reverse-video glyphs on grid rows 3–14. Each scanout page
+remembers its last list to refresh only changed rows when geometry
+and styles match. The dashboard can draw inside its panel and Hold
+button. The MMU denies access to scanout, devices and kernel state.
+A fault, invalid list or eighth preemption returns to Home for Console
+or the Deck grid for the dashboard.
 
 The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
 of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
 base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
-words and two zeros. The [loader](../../kernel/app.blood) checks the
+words, an app tag (zero for the dashboard or `CON1` for Console) and a
+reserved zero. The [loader](../../kernel/app.blood) checks the
 published transfer ID, length, header and CRC32 before copying the image
 and clearing the rest of the privileged, execute-never staging window.
 CRC32 detects corruption. Only trusted hosts may supply code.
@@ -223,10 +231,11 @@ With user mode stopped and IRQs masked, the dispatcher discards any saved
 call, switches TTBR0 and invalidates the TLB and instruction cache. Neither
 map is ever writable after startup. The previous image stays available
 until the first valid display list. A failed trial switches back to the
-prior map and drops the failed call's state.
+prior map and drops the failed call's state. Only a successful first call
+updates that app's RAM slot.
 
 The [isolation probe](../../kernel/user.blood) runs on request in place of
-an idle wait and takes priority over the dashboard. After a tick observes
+an idle wait and takes priority over both apps. After a tick observes
 progress the kernel sets the stop flag. The resumed program attempts a
 protected read of `boot_status`. Success requires a
 read permission fault at that instruction and address. Other synchronous
@@ -634,7 +643,8 @@ The [user test](../../tests/user.gdb) interrupts the running loop, checks
 resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
 preempts a real update, checks a submitted chart pixel and forces a
 protected read on the next update. It then loads a faulting image, checks
-rollback and starts a valid replacement over simulated EP0. The timer and VIC
+rollback and switches between two individually tagged replacements
+loaded over simulated EP0. The timer and VIC
 registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 
