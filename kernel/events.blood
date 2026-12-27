@@ -110,12 +110,11 @@ priv fn dispatch(
         }
         if view == REBOOT { return 2 }
     }
-    light_adjust(mut light, view & LIGHT_ACTIONS)
     // USB contacts cannot start the speaker. Require a fresh finger
     // down on the visible button and a release on that same control.
     if sample != 0 || held != 0 { view &= 0xffffffff ^ PRESS_PLAY }
     let sound = sound_control(mut audio, view & PLAY != 0 && held == 0)
-    state[5] = controls | (view & (VIEW_MASK | APP_ACT))
+    state[5] = controls | (view & (VIEW_MASK | APP_ACT | LIGHT_ACTIONS))
     if view & (SCREEN | PROMPT) == 0 { state[5] |= sound }
     let touch_changed = before != touch[8] && view & CONSOLE != 0 && touch[0] != 0
     if touch_changed || state[4] != old_phase || state[5] != previous { action | 1 } else { action }

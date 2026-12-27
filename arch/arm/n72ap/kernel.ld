@@ -36,6 +36,8 @@ SECTIONS {
         . = app_bundle + 8K;
         KEEP(*(.bundle.console))
         . = app_bundle + 16K;
+        KEEP(*(.bundle.system))
+        . = app_bundle + 24K;
         bundle_words = ABSOLUTE((. - app_bundle) / 4);
         /* Only the private FIT builder fills the controller read program. */
         . = ALIGN(64);
@@ -91,7 +93,7 @@ SECTIONS {
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
-        . += 16K;
+        . += bundle_words * 4;
         transfer_state = .;
         . += 9 * 4;
         snapshot = .;

@@ -1,0 +1,62 @@
+test "only a completed System step can spend a matching release, once" {
+    let d = [0u32; 352]
+    let state = [0u32; 16]
+    let light = [0u32; 10]
+    light[0] = 96
+    state[5] = SYSTEM
+    for role in [CONSOLE_APP, DASHBOARD_APP, SYSTEM_APP] {
+        d[MAPPED] = role
+        d[LIGHT_GRANT] = 2
+        assert(submit_request(mut d[..], state[..], mut light[..], 2) == (role == SYSTEM_APP))
+        assert(!submit_request(mut d[..], state[..], mut light[..], 2))
+        assert(light[0] == (if role == SYSTEM_APP { 120 } else { 96 }))
+    }
+    for request in [1u32, 3, 0xffffffff] {
+        d[LIGHT_GRANT] = 2
+        assert(!submit_request(mut d[..], state[..], mut light[..], request))
+    }
+    for view in [SYSTEM | PROMPT, CONSOLE, 0u32] {
+        state[5] = view
+        d[LIGHT_GRANT] = 1
+        assert(!submit_request(mut d[..], state[..], mut light[..], 1))
+    }
+    assert(light[0] == 120)
+}
+
+test "a preempted System call keeps its original tap and a failed frame cannot change brightness" {
+    let d = [0u32; 352]
+    let state = [0u32; 16]
+    let light = [0u32; 10]
+    let touch = [0u32; 10]
+    let log = empty_log()
+    let page = [0u32; 1024]
+    let stage = [0u32; 2048]
+    let cache = [0u32; 6144]
+    d[MAPPED] = SYSTEM_APP
+    light[0] = 96
+    log[LIGHT] = 96
+    log[17] = 45
+    state[5] = SYSTEM | MORE
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 1, 0,
+        touch[..], mut stage[..], [], cache[..], log[..]) == 2)
+    assert(page[3] == 2 && page[14] == 4 && page[REQUEST] == 0 && state[5] == SYSTEM)
+    page[REQUEST] = 2
+    page[64] = 1
+    page[65] = 16 | (82 << 9) | (65 << 24)
+    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..]) == 0)
+    log[17] = 47
+    state[5] = SYSTEM | LESS
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 1, 0,
+        touch[..], mut stage[..], [], cache[..], log[..]) == 4)
+    assert(page[3] == 2 && page[5] == 45 && light[0] == 96)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+    assert(light[0] == 120)
+    assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0,
+        touch[..], mut stage[..], [], cache[..], log[..]) == 2)
+    assert(page[3] == 1 && page[5] == 47 && page[REQUEST] == 0)
+    page[REQUEST] = 1
+    page[64] = 1
+    page[65] = 16 | (342 << 9)
+    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+    assert(light[0] == 120 && state[5] == 0 && d[LIGHT_GRANT] == 0)
+}

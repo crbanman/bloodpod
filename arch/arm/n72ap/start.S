@@ -218,6 +218,10 @@ poll_power:
     ldr r1, =STATE_WORDS
     ldr r2, =deck_state
     ldr r3, =DECK_WORDS
+    ldr r10, =diagnostics
+    sub r11, r2, r10
+    lsr r11, r11, #2           @ Read-only prefix excludes mutable Deck state
+    push {r10, r11}
     ldr r10, =app_overrides
     ldr r11, =bundle_words
     push {r10, r11}
@@ -241,7 +245,7 @@ poll_power:
     push {r8, r12}
     push {r10-r11}
     bl app_turn
-    add sp, sp, #56
+    add sp, sp, #64
     and r1, r0, #1
     orr r5, r5, r1
     tst r0, #8
@@ -256,9 +260,12 @@ poll_power:
     bl app_slice
     ldr r2, =user_data
     mov r3, #320
+    ldr r10, =backlight_state
+    ldr r11, =LIGHT_WORDS
+    push {r10, r11, lr}
     ldr r10, =app_overrides
     ldr r11, =bundle_words
-    push {r10, r11, lr}
+    push {r10, r11}
     ldr r10, =event_state
     ldr r11, =STATE_WORDS
     ldr r12, =app_slot
@@ -268,7 +275,7 @@ poll_power:
     ldr r0, =deck_state
     ldr r1, =DECK_WORDS
     bl app_result
-    add sp, sp, #32
+    add sp, sp, #40
     and r1, r0, #1
     orr r5, r5, r1
     tst r0, #8

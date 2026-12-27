@@ -1,0 +1,6 @@
+Package {
+    name: "system"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["system_main"] }
+}

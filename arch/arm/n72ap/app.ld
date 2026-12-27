@@ -9,9 +9,9 @@ SECTIONS {
         LONG(SIZEOF(.image))
         LONG(app_main)
         LONG(320)        /* words in the shared page slice */
-        LONG(app_kind)   /* zero for dashboard, CON1 for Console */
+        LONG(app_kind)   /* dashboard, CON1 or SYS1 */
         LONG(0)
-        KEEP(*(.text.app_main))
+        KEEP(*(.text.*_main))
         *(.text* .rodata*)
         . = ALIGN(4);
     }

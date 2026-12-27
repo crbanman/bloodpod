@@ -1,0 +1,105 @@
+priv const TEXT: u32 = 0
+priv const MUTED: u32 = 1
+priv const RED: u32 = 4
+priv const REVERSE: u32 = 24
+
+priv fn value(mut page: [u32], row: u32, text: [u8; 12], ink: u32) needs { Display } {
+    for i in 0u32..12 {
+        if text[i] != ' ' { cell(mut page, 12+i, row, text[i], ink) }
+    }
+}
+
+priv fn number(mut page: [u32], row: u32, right: u32, n: u32, minimum: u32) needs { Display } {
+    let digits = b"0123456789"
+    let left = n
+    for i in 0u32..10 {
+        cell(mut page, right-i, row, digits[left%10], TEXT)
+        left /= 10
+        if left == 0 && i+1 >= minimum { break }
+    }
+}
+
+priv fn battery_rows(mut page: [u32]) needs { SystemInfo, Display } {
+    let result = SystemInfo.battery(page)
+    if result == 0 || result & 255 == 2 {
+        let label = if result == 0 { b"    sampling" } else { b" unavailable" }
+        value(mut page, 9, label, MUTED)
+        value(mut page, 10, b"          --", MUTED)
+        return
+    }
+    let flags = SystemInfo.power(page)
+    if flags & 1 == 0 { value(mut page, 10, b"     battery", TEXT) }
+    else if flags & 4 != 0 { value(mut page, 10, b" USB timeout", RED) }
+    else if flags & 2 != 0 { value(mut page, 10, b"    charging", TEXT) }
+    else { value(mut page, 10, b"    USB idle", TEXT) }
+    if result != 1 {
+        value(mut page, 9, b" unavailable", MUTED)
+        return
+    }
+    let percent = SystemInfo.percent(page)
+    let mv = SystemInfo.millivolts(page)
+    value(mut page, 9, b"   %      mV", TEXT)
+    number(mut page, 9, 14, percent, 1)
+    number(mut page, 9, 20, mv, 4)
+}
+
+priv fn brightness(mut page: [u32]) needs { Input, Backlight, Display } {
+    let level = Backlight.level(page)
+    let pressed = Input.buttons(page)
+    let action = Input.action(page)
+    if level != 0 && (action == 1 || action == 2) {
+        Backlight.step(mut page, action == 2)
+    }
+    let label = if level != 0 { b"BRIGHTNESS" } else { b"NO READING" }
+    for i in 0u32..10 {
+        Display.draw(mut page, 85+16*i, 422, MUTED, label[i].to_u32())
+        Display.draw(mut page, 82+16*i, 446, 5 << 3, if i < level { 1 } else { 0 })
+    }
+    Display.draw(mut page, 16, 416, 4 << 3, pressed & 1)
+    Display.draw(mut page, 256, 416, 4 << 3, (pressed >> 1) & 1)
+}
+
+priv fn update(mut page: [u32]) needs { Input, Timer, SystemInfo, Backlight, Display } {
+    page[64] = 0
+    line(mut page, 3, b"SYSTEM                  ", REVERSE)
+    line(mut page, 3, b"                   N72AP", MUTED)
+    line(mut page, 5, b"uptime                  ", MUTED)
+    line(mut page, 6, b"timer                   ", MUTED)
+    line(mut page, 7, b"interrupts              ", MUTED)
+    line(mut page, 8, b"USB                     ", MUTED)
+    line(mut page, 9, b"battery est             ", MUTED)
+    line(mut page, 10, b"power                   ", MUTED)
+    line(mut page, 12, b"touch                   ", MUTED)
+    line(mut page, 13, b"reports                 ", MUTED)
+    line(mut page, 14, b"bad replies             ", MUTED)
+    let seconds = Timer.sample(page)
+    number(mut page, 5, 23, seconds%60, 2)
+    number(mut page, 5, 20, seconds/60%60, 2)
+    number(mut page, 5, 17, seconds/3600, 2)
+    cell(mut page, 21, 5, ':', MUTED)
+    cell(mut page, 18, 5, ':', MUTED)
+    if SystemInfo.timer_mode(page) == 1 { value(mut page, 6, b"    IRQ idle", TEXT) }
+    else { value(mut page, 6, b"     polling", RED) }
+    let interrupts = SystemInfo.interrupts(page)
+    number(mut page, 7, 23, interrupts, 1)
+    let usb = if SystemInfo.configured(page) { b"  configured" } else { b"unconfigured" }
+    value(mut page, 8, usb, TEXT)
+    battery_rows(mut page)
+    match SystemInfo.touch_state(page) {
+        0 => value(mut page, 12, b"         off", MUTED),
+        1 => value(mut page, 12, b"    starting", MUTED),
+        2 => value(mut page, 12, b"       ready", TEXT),
+        _ => value(mut page, 12, b"       error", RED),
+    }
+    let reports = SystemInfo.reports(page)
+    let errors = SystemInfo.errors(page)
+    number(mut page, 13, 23, reports, 1)
+    number(mut page, 14, 23, errors, 1)
+    brightness(mut page)
+}
+
+@export("system_main")
+pub fn system_main(mut page: [u32]) -> u32 {
+    provide { Input.Page, Timer.Page, SystemInfo.Page, Backlight.Page, Display.Page } { update(mut page) }
+    1
+}

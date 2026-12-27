@@ -31,6 +31,21 @@ test "timer refresh leaves static screen contents untouched" {
     assert(pixels[24 * 320 + 46] == 43)
 }
 
+// Supply the renderer with checked app output, as the dispatcher does.
+priv fn grid_sample(mut log: [u32], screen: u32, digit: u32, pressed: u32) {
+    log[DECK_LOG+VERSION] += 1
+    log[DECK_LOG+MAPPED] = if screen & SYSTEM != 0 { SYSTEM_APP } else { CONSOLE_APP }
+    let list = DECK_LOG+PUBLISHED
+    log[list] = 1
+    log[list+1] = 292 | (162 << 9) | (digit << 24)
+    if screen & SYSTEM != 0 {
+        log[list] = 4
+        log[list+2] = 256 | (416 << 9) | (4 << 21) | (pressed << 24)
+        log[list+3] = 82 | (446 << 9) | (5 << 21) | ((1-pressed) << 24)
+        log[list+4] = 85 | (422 << 9) | (1 << 18) | (65 << 24)
+    }
+}
+
 test "canceling restart restores all idle screens exactly" {
     let idle_page = [0u32; 272]
     let idle = Vec.filled(320 * 480, 0u32)
@@ -39,6 +54,7 @@ test "canceling restart restores all idle screens exactly" {
     let touch = [0u32; 10]
     let log = empty_log()
     for screen in [0u32, CONSOLE, SYSTEM, SOUND_READY, SOUND_BUSY, SOUND_RETRY] {
+        grid_sample(mut log[..], screen, 48, 0)
         live_page[0] = 0
         idle_page[0] = 0
         let holding = (screen & SCREEN) | PROMPT | DISMISS | HOME
@@ -56,23 +72,14 @@ test "refreshing System and switching screens leaves no stale digits or labels" 
     let expected = Vec.filled(320 * 480, 0u32)
     let touch = [0u32; 10]
     let log = empty_log()
-    for i in 0..20 { log[i] = 0xffffffff }
-    log[BATTERY] = BAT_OK
-    log[BATTERY + 1] = 3
-    log[BATTERY + 2] = 4200
-    log[BATTERY + 3] = 100
-    touch[0] = 18
-    touch[1] = 1
+    grid_sample(mut log[..], SYSTEM, 57, 1)
+    log[DECK_LOG+PUBLISHED] = 5
+    log[DECK_LOG+PUBLISHED+5] = 280 | (162 << 9) | (49 << 24)
     assert(paint(mut live.items.slice_mut(0, 320 * 480), 1, SYSTEM, 0, mut live_page[..], touch[..], log[..], 0xffffffff) == 2)
-    log[0] = 1
-    log[3] = 0
-    log[4] = 123
-    log[16] = 1
-    log[17] = 42
-    log[BATTERY] = BAT_BUS
-    touch[1] = 0
+    assert(live[417*320+257] == ACCENT)
     let previous = SYSTEM
     for screen in [SYSTEM, CONSOLE, SYSTEM, 0u32] {
+        grid_sample(mut log[..], screen, 50, 0)
         assert(paint(mut live.items.slice_mut(0, 320 * 480), 0, screen, 0, mut live_page[..], touch[..], log[..], 60) == (if previous != screen { 2 } else { 0 }))
         expected_page[0] = 0
         assert(paint(mut expected.items.slice_mut(0, 320 * 480), 0, screen, 0, mut expected_page[..], touch[..], log[..], 60) == 2)
@@ -87,11 +94,9 @@ test "reusing a page across skipped states matches a fresh layout" {
     let page = [0u32; 272]
     let touch = [0u32; 10]
     let log = empty_log()
-    touch[0] = 18
     for view in [SYSTEM | PROMPT, CONSOLE | PROMPT, CONSOLE, CONSOLE, SYSTEM, SYSTEM, SYSTEM | PROMPT, SYSTEM] {
-        touch[8] ^= CONTACT | (123 << 16) | 234
-        log[17] += 900
-        log[LIGHT] += 24
+        let version = log[DECK_LOG+VERSION]
+        grid_sample(mut log[..], view, 48+version, version & 1)
         let blank = [0u32; 272]
         let _ = paint(mut pixels.items.slice_mut(0, 320 * 480), 0, view, 0, mut page[..], touch[..], log[..], 1)
         let _ = paint(mut expected.items.slice_mut(0, 320 * 480), 0, view, 0, mut blank[..], touch[..], log[..], 1)

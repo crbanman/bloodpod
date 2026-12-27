@@ -44,7 +44,7 @@ priv fn scroll_chart(mut log: [u32], count: u32, reading: u32) {
 priv fn deck_offline(mut d: [u32], base: u32) {
     d[base+SESSION] = 0
     d[base+SAMPLES] = 0
-    if d[base+MAPPED] != CONSOLE_APP { clear_panel(mut d, base) }
+    if d[base+MAPPED] == DASHBOARD_APP { clear_panel(mut d, base) }
     d[base+PANEL_READING] = 0
     d[base+STAGED] = 0
     d[base+ARMED] = BLOCKED

@@ -18,7 +18,7 @@ priv const PRESS_FILES: u32 = 0x800000
 priv const APP_KEY: u32 = 0x0f000000
 priv const APP_ACT: u32 = 0x10000000
 priv const TARGETS: u32 = PRESS_DECK | PRESS_FILES | APP_KEY | PRESS_CONSOLE | PRESS_SYSTEM | PRESS_HOME | PRESS_PLAY | PRESS_LESS | PRESS_MORE
-// One-shot actions consumed by event_turn before painting.
+// One-shot taps consumed by app_turn before painting.
 priv const LESS: u32 = 0x10000
 priv const MORE: u32 = 0x20000
 priv const LIGHT_ACTIONS: u32 = LESS | MORE

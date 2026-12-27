@@ -428,6 +428,7 @@ with patch.dict(main.__globals__, device=scan), patch("sys.argv", ["bloodpod.py"
 image = struct.pack("<4s8I", b"BPA1", 1, 0x08012000, 36, 0x08012020, 320, 0, 0, 0xe12fff1e)
 reader["check_app"](image)
 reader["check_app"](image[:24] + b"CON1" + image[28:])
+reader["check_app"](image[:24] + b"SYS1" + image[28:])
 for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), image[:24] + b"CON2" + image[28:]):
     try:
         reader["check_app"](bad)
@@ -436,7 +437,8 @@ for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), im
         assert "BPA1" in str(exc)
 launch = reader["launch_app"]
 upload = Mock(published=22, crc=zlib.crc32(image))
-for result, expected in ((2, None), (7, "previous image restored"), (10, "previous image restored")):
+for result, expected in ((2, None), (7, "previous image restored"), (10, "previous image restored"),
+                         (12, "service request denied (code 12), previous image restored")):
     attempt = Mock(side_effect=TimeoutError())
     reports = [(0xffffffff, 22, upload.crc, 2), (0, 22, upload.crc, 1), (0, 22, upload.crc, result)]
     with patch.dict(launch.__globals__, status=Mock(), app_status=Mock(side_effect=reports),

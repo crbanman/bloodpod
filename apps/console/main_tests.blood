@@ -9,17 +9,17 @@ priv fn displayed(page: [u32], col: u32, row: u32) -> u8 {
 test "the Console snapshot replaces geometry with coordinates, status and recovered errors" {
     let page = [0u32; 320]
     page[2] = 0xdeadbeef
-    assert(app_main(mut page[..]) == 1)
+    assert(console_main(mut page[..]) == 1)
     assert(displayed(page[..], 0, 5) == 'd' && displayed(page[..], 16, 7) == 'D' && displayed(page[..], 23, 7) == 'F')
     page[3] = 1
     page[1] = 0x80000000 | (319 << 16) | 478
-    let _ = app_main(mut page[..])
+    let _ = console_main(mut page[..])
     assert(displayed(page[..], 13, 5) == '3' && displayed(page[..], 22, 5) == '8')
     page[1] = 0
-    let _ = app_main(mut page[..])
+    let _ = console_main(mut page[..])
     assert(displayed(page[..], 13, 5) == ' ' && displayed(page[..], 19, 5) == 'r')
     page[1] = 0x40140011
-    let _ = app_main(mut page[..])
+    let _ = console_main(mut page[..])
     assert(displayed(page[..], 16, 5) == '4' && displayed(page[..], 23, 5) == '1')
 }
 
@@ -28,7 +28,7 @@ test "all four buttons use the board bit order and fit a single display list" {
     let masks = [4u32, 8, 1, 2]
     for keys in 0u32..16 {
         page[0] = keys
-        assert(app_main(mut page[..]) == 1)
+        assert(console_main(mut page[..]) == 1)
         assert(page[64] > 0 && page[64] <= 255)
         for i in 0u32..4 {
             let ch = if keys & masks[i] != 0 { 'P' } else { 'e' }

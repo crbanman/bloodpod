@@ -56,10 +56,11 @@ capture PNG screenshots, follow the kernel log, check timer wakeups and
 restart a responsive iPod. Upload a short audio clip and tap **Play Sound**
 on Home to hear it through the [built-in speaker](docs/operations/00_development.md#built-in-speaker).
 
-[Console](apps/console/main.blood) and the [GPU dashboard](apps/dashboard/main.blood)
-ship in the boot image as separate user-mode Blood apps. [Reload either app](docs/operations/00_development.md#reload-a-bundled-app)
-with `make run-app APP=console` or `make run-app APP=dashboard`. Both
-replacements survive switching apps and last until reboot.
+[System](apps/system/main.blood), [Console](apps/console/main.blood) and
+the [GPU dashboard](apps/dashboard/main.blood) ship as separate user-mode
+Blood apps. [Reload an app over USB](docs/operations/00_development.md#reload-a-bundled-app)
+with a command like `make run-app APP=system`. Replacements survive switching
+apps and last until reboot.
 
 The `user-test` command runs a built-in
 Blood program in user mode and checks preemption and recovery from a protected read.

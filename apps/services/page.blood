@@ -1,0 +1,75 @@
+// The kernel freezes the input words at the beginning of a call. Only
+// the completed display list and one service request leave this page.
+pub service Input {
+    fn buttons(page: [u32]) -> u32;
+    fn touch(page: [u32]) -> u32;
+    fn action(page: [u32]) -> u32;
+}
+pub layer Input.Page: Input {
+    fn buttons(page: [u32]) -> u32 { page[0] & 15 }
+    fn touch(page: [u32]) -> u32 { page[1] }
+    fn action(page: [u32]) -> u32 { page[3] }
+}
+
+pub service Timer { fn sample(page: [u32]) -> u32; }
+pub layer Timer.Page: Timer {
+    fn sample(page: [u32]) -> u32 { page[2] }
+}
+
+pub service Display {
+    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32);
+}
+pub layer Display.Page: Display {
+    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32) {
+        page[65+page[64]] = x | (y << 9) | (style << 18) | (value << 24)
+        page[64] += 1
+    }
+}
+
+pub fn cell(mut page: [u32], col: u32, row: u32, ch: u8, style: u32) needs { Display } {
+    Display.draw(mut page, 16+12*col, 22+20*row, style, ch.to_u32())
+}
+
+pub fn line(mut page: [u32], row: u32, text: [u8; 24], style: u32) needs { Display } {
+    for i in 0u32..24 {
+        if text[i] != ' ' { cell(mut page, i, row, text[i], style) }
+    }
+}
+
+// Only the System slot receives this snapshot. A level of zero means
+// the backlight driver has no reliable reading.
+pub service SystemInfo {
+    fn timer_mode(page: [u32]) -> u32;
+    fn interrupts(page: [u32]) -> u32;
+    fn configured(page: [u32]) -> bool;
+    fn battery(page: [u32]) -> u32;
+    fn power(page: [u32]) -> u32;
+    fn millivolts(page: [u32]) -> u32;
+    fn percent(page: [u32]) -> u32;
+    fn touch_state(page: [u32]) -> u32;
+    fn reports(page: [u32]) -> u32;
+    fn errors(page: [u32]) -> u32;
+}
+pub layer SystemInfo.Page: SystemInfo {
+    fn timer_mode(page: [u32]) -> u32 { page[4] }
+    fn interrupts(page: [u32]) -> u32 { page[5] }
+    fn configured(page: [u32]) -> bool { page[6] == 1 }
+    fn battery(page: [u32]) -> u32 { page[7] }
+    fn power(page: [u32]) -> u32 { page[8] }
+    fn millivolts(page: [u32]) -> u32 { page[9] }
+    fn percent(page: [u32]) -> u32 { page[10] }
+    fn touch_state(page: [u32]) -> u32 { page[11] }
+    fn reports(page: [u32]) -> u32 { page[12] }
+    fn errors(page: [u32]) -> u32 { page[13] }
+}
+
+// The return SVC submits at most one request alongside the display list.
+// The kernel checks the foreground role and the original tap independently.
+pub service Backlight {
+    fn level(page: [u32]) -> u32;
+    fn step(mut page: [u32], up: bool);
+}
+pub layer Backlight.Page: Backlight {
+    fn level(page: [u32]) -> u32 { page[14] }
+    fn step(mut page: [u32], up: bool) { page[63] = if up { 2 } else { 1 } }
+}

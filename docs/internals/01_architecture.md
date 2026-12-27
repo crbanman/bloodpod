@@ -62,9 +62,9 @@ history, read-only touch and diagnostics slices and uptime in seconds. The
 [shell](../../kernel/shell.blood) keeps debounced keys in bits 0–3, the pressed
 navigation target in bits 4–6, the foreground screen in bits 8–9 and the
 restart prompt and its controls in bits 10–13. Each page remembers
-its own display word plus one (zero means unpainted), touch value and
-[System](../../kernel/system.blood) readings. Compare with that page's
-last draw so skipped updates cannot leave stale rows. Startup supplies
+its own display word plus one (zero means unpainted) and a copy of
+the last validated app display list. Compare with that page's last
+draw so skipped updates cannot leave stale rows. Startup supplies
 the ARM EABI byte fill that Clang uses for padded console rows.
 
 USB request 0x68 returns ten little-endian words. These are paint count,
@@ -184,8 +184,9 @@ confirmation stays strictly inside the red button throughout.
 
 ## User execution
 
-[Console](../../apps/console/main.blood), the [GPU dashboard](../../apps/dashboard/main.blood)
-and the isolation probe share one user context. Each app has a read-only
+[System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
+the [GPU dashboard](../../apps/dashboard/main.blood) and the isolation
+probe share one user context. Each app has a read-only
 8 KiB slot in the boot image and a separate privileged RAM slot for an
 accepted replacement. The [foreground loop](../../kernel/foreground.blood)
 stages the selected image on a change of app. Only one app runs at a time.
@@ -195,35 +196,51 @@ initializes all registers. The shell retains navigation and restart.
 The dispatcher keeps the kernel continuation on the supervisor stack.
 On a user IRQ, the timer handler posts a tick and the dispatcher saves
 r0–r14, PC and CPSR in privileged RAM. USB, touch and events run before
-the next slice. Only the bounded, bundled Console may run in polling
-mode after the initial timer timeout. Uploads require a working IRQ.
+the next slice. Only the bundled versions of Console and System may
+run in polling mode after the initial timer timeout. Uploaded apps
+require a working IRQ.
 
-Each call receives a frozen snapshot in a 320-word slice. Console gets
-the button mask, filtered touch value, Timer F sample and touch status
-in words 0–3. The dashboard gets GPU and memory readings, uptime in
-seconds, a tap and a sample flag in words 0–4. It keeps history and Hold
-state in words 5–63. A newer sample can replace a pending one.
+The apps share [Blood services](../../apps/services/page.blood) backed
+by a 320-word page. The kernel freezes inputs for the duration of a call.
+Console gets the button mask, filtered touch value, Timer F sample and
+touch status in words 0–3. System gets the pressed brightness button,
+uptime and released action in words 0, 2 and 3. Words 4–14 report timer,
+USB, battery, touch and backlight state. The dashboard gets GPU and
+memory readings, uptime in seconds, a tap and a sample flag in words 0–4.
+It keeps history and Hold state in words 5–62. A newer sample can replace
+a pending one.
 
 The return stub issues an SVC. Only that site can submit the list at
 word 64 (count, then up to 255 commands). Each word packs x and y in
 bits 0–8 and 9–17, palette in 18–20, primitive in 21–23 and glyph or
 column height in 24–31. Before repaint the kernel checks every command
-against the app's bounds and retains a private copy. Console can draw
-normal and reverse-video glyphs on grid rows 3–14. Each scanout page
-remembers its last list to refresh only changed rows when geometry
-and styles match. The dashboard can draw inside its panel and Hold
-button. The MMU denies access to scanout, devices and kernel state.
-A fault, invalid list or eighth preemption returns to Home for Console
-or the Deck grid for the dashboard.
+against the app's bounds and retains a private copy. Console and System
+can draw normal and reverse-video glyphs on grid rows 3–14. System can
+also draw buttons, labels and meter segments in its brightness row.
+Each scanout page refreshes only changed rows when geometry and styles
+match. The dashboard can draw inside its panel and Hold button. The MMU
+denies access to scanout, devices and kernel state. A fault, invalid list
+or eighth preemption returns to Home for Console and System or the Deck
+grid for the dashboard.
+
+The same SVC submits word 63 (0 for no request, 1 for dimmer, 2 for
+brighter). Blood `needs` declarations describe service use. The
+[kernel](../../kernel/system.blood) enforces access after validating
+the whole list. Only foreground System with the restart prompt closed
+can request a step. The direction must match a completed tap saved in
+privileged memory for this call, even across preemption. Returning
+consumes the tap. A denied request stops the app with code 12 and
+discards its frame.
 
 The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
 of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
 base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
-words, an app tag (zero for the dashboard or `CON1` for Console) and a
-reserved zero. The [loader](../../kernel/app.blood) checks the
+words, an app tag (zero for the dashboard, `CON1` for Console or `SYS1`
+for System) and a reserved zero. The [loader](../../kernel/app.blood) checks the
 published transfer ID, length, header and CRC32 before copying the image
 and clearing the rest of the privileged, execute-never staging window.
-CRC32 detects corruption. Only trusted hosts may supply code.
+CRC32 detects corruption. The uploader chooses the slot through the tag.
+Only trusted hosts may supply code.
 
 The boot map is an identity map. The alternate map exchanges the physical
 frames behind the active and staging windows, keeping permissions fixed.
@@ -548,7 +565,7 @@ These commands can only address RAM.
 Vendor OUT 0x7a takes the published app ID in wValue and 0x4150 in
 wIndex. Vendor IN 0x79 with wValue 0x4250 and zero index returns six
 words. They hold `BPL1`, slot capacity, launch generation, ID, CRC32 and
-first-frame result (0 bundled, 1 pending, 2 accepted, 3–11 failed).
+first-frame result (0 bundled, 1 pending, 2 accepted, 3–12 failed).
 The host matches generation, ID and CRC32 even if the launch ACK was lost.
 
 The [Deck link](../../kernel/deck.blood) uses vendor IN requests with
@@ -643,9 +660,10 @@ The [user test](../../tests/user.gdb) interrupts the running loop, checks
 resumption and compares the recovered Home frame. The [dashboard test](../../tests/dashboard.gdb)
 preempts a real update, checks a submitted chart pixel and forces a
 protected read on the next update. It then loads a faulting image, checks
-rollback and switches between two individually tagged replacements
-loaded over simulated EP0. The timer and VIC
-registers remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
+rollback and exercises all three replacements over simulated EP0.
+It checks that a System tap changes brightness once and that a Console
+request fails without changing brightness. The timer and VIC registers
+remain synthetic. QEMU cannot confirm USB enumeration on a real bus, panel scanout,
 button timing or a physical reset.
 
 [ARM1176 fault tests](../../tests/pages.gdb) exercise read-only mappings,

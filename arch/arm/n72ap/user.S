@@ -193,6 +193,8 @@ slice_done:
 .incbin "build/dashboard.app"
 .section .bundle.console, "a"
 .incbin "build/console.app"
+.section .bundle.system, "a"
+.incbin "build/system.app"
 
 @ The two immutable maps differ only in the physical backing of the
 @ app and staging windows. IRQs are masked and user mode is stopped.

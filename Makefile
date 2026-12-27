@@ -19,8 +19,7 @@ GDB ?= gdb-multiarch
 
 verify: test smoke companion
 	cd companion && blood check && blood lint
-	cd apps/dashboard && blood check && blood lint
-	cd apps/console && blood check && blood lint
+	cd apps && blood check && blood lint
 	blood check
 	blood lint
 	git diff --check $$(git hash-object -t tree /dev/null) --
@@ -28,8 +27,7 @@ verify: test smoke companion
 test:
 	blood test
 	cd companion && blood test
-	cd apps/dashboard && blood test
-	cd apps/console && blood test
+	cd apps && blood test
 	bash tests/deploy.sh
 	python3 tests/diagnostics.py
 
@@ -75,8 +73,10 @@ build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
 	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
 
 APP ?= dashboard
-# Existing standalone panels use the dashboard slot unless tagged CON1.
-APP_KIND = $(if $(filter console,$*),0x314e4f43,0)
+# A zero tag selects the dashboard. Console and System have dedicated slots.
+APP_KIND_console := 0x314e4f43
+APP_KIND_system := 0x31535953
+APP_KIND = $(or $(APP_KIND_$*),0)
 .PHONY: app run-app FORCE
 app: build/$(APP).app
 
@@ -88,15 +88,15 @@ build/%.app: build/arm/casts/sysroot.k2 FORCE
 	[[ '$*' =~ ^[a-z][a-z0-9_]*$$ && -f apps/$*/package.blood ]]
 	rm -rf build/apps/$*
 	mkdir -p build/apps/$*/obj
-	cd apps/$* && BLOOD_STD_STORE=$(abspath build/arm/casts) ../../build/arm/blood --db ../../build/arm/$*-app-store build $* \
-	    --target armv6-none-eabi --cdylib --emit-ir -o ../../build/apps/$*/ir
+	cd apps && BLOOD_STD_STORE=$(abspath build/arm/casts) ../build/arm/blood --db ../build/arm/$*-apps-store build $* \
+	    --target armv6-none-eabi --cdylib --emit-ir -o ../build/apps/$*/ir
 	cd build/apps/$*/obj && clang $(ARM) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/app.S -o build/apps/$*/obj/app.o
 	clang $(ARM) -c $(BOARD)/memset.S -o build/apps/$*/obj/memset.o
-	ld.lld -m armelf --gc-sections --defsym=app_kind=$(APP_KIND) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
+	ld.lld -m armelf --gc-sections --defsym=app_main=$*_main --defsym=app_kind=$(APP_KIND) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
 	objcopy -I elf32-little -O binary -j .image $@.elf $@
 
-kernel: build/arm/casts/sysroot.k2 build/dashboard.app build/console.app
+kernel: build/arm/casts/sysroot.k2 build/dashboard.app build/console.app build/system.app
 	rm -rf build/pkg build/ir build/obj
 	mkdir -p build/pkg build/obj
 	tar --exclude='*_tests.blood' -cf - package.blood kernel | tar -xf - -C build/pkg

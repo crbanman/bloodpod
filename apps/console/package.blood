@@ -1,6 +1,6 @@
 Package {
     name: "console"
-    toolchain: "0.0.22"
+    deps: [Dep { name: "pod" }]
     caps: []
-    ffi: Ffi { symbols: ["app_main"] }
+    ffi: Ffi { symbols: ["console_main"] }
 }

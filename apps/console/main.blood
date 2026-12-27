@@ -1,60 +1,26 @@
-// One snapshot per call. The kernel holds it steady across timer slices.
-priv service Input {
-    fn buttons(page: [u32]) -> u32;
-    fn touch(page: [u32]) -> u32;
-    fn enabled(page: [u32]) -> bool;
-}
-priv layer Input.Page: Input {
-    fn buttons(page: [u32]) -> u32 { page[0] & 15 }
-    fn touch(page: [u32]) -> u32 { page[1] }
-    fn enabled(page: [u32]) -> bool { page[3] != 0 }
-}
-priv service Timer { fn sample(page: [u32]) -> u32; }
-priv layer Timer.Page: Timer {
-    fn sample(page: [u32]) -> u32 { page[2] }
-}
-
 priv const TEXT: u32 = 0
 priv const MUTED: u32 = 1
 priv const RED: u32 = 4
 priv const REVERSE: u32 = 3 << 3
 
-priv service Display {
-    fn cell(mut page: [u32], col: u32, row: u32, ch: u8, style: u32);
-}
-priv layer Display.Page: Display {
-    fn cell(mut page: [u32], col: u32, row: u32, ch: u8, style: u32) {
-        let x = 16 + col*12
-        let y = 22 + row*20
-        page[65+page[64]] = x | (y << 9) | (style << 18) | (ch.to_u32() << 24)
-        page[64] += 1
-    }
-}
-
-priv fn line(mut page: [u32], row: u32, text: [u8; 24], style: u32) needs { Display } {
-    for i in 0u32..24 {
-        if text[i] != ' ' { Display.cell(mut page, i, row, text[i], style) }
-    }
-}
-
 priv fn hex(mut page: [u32], row: u32, word: u32, style: u32) needs { Display } {
     let digits = b"0123456789ABCDEF"
     let value = word
     for i in 0u32..8 {
-        Display.cell(mut page, 16+i, row, digits[value >> 28], style)
+        cell(mut page, 16+i, row, digits[value >> 28], style)
         value = value << 4
     }
 }
 
 priv fn coordinate(mut page: [u32], col: u32, value: u32) needs { Display } {
     let digits = b"0123456789"
-    Display.cell(mut page, col, 5, digits[value / 100], RED)
-    Display.cell(mut page, col+1, 5, digits[value / 10 % 10], RED)
-    Display.cell(mut page, col+2, 5, digits[value % 10], RED)
+    cell(mut page, col, 5, digits[value / 100], RED)
+    cell(mut page, col+1, 5, digits[value / 10 % 10], RED)
+    cell(mut page, col+2, 5, digits[value % 10], RED)
 }
 
 priv fn touch_row(mut page: [u32]) needs { Input, Display } {
-    if !Input.enabled(page) {
+    if Input.action(page) == 0 {
         line(mut page, 5, b"display                 ", MUTED)
         line(mut page, 5, b"        320x480 XRGB8888", TEXT)
         return
@@ -98,8 +64,8 @@ priv fn update(mut page: [u32]) needs { Input, Display, Timer } {
     }
 }
 
-@export("app_main")
-pub fn app_main(mut page: [u32]) -> u32 {
+@export("console_main")
+pub fn console_main(mut page: [u32]) -> u32 {
     provide { Input.Page, Display.Page, Timer.Page } { update(mut page) }
     1
 }

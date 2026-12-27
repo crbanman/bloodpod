@@ -5,12 +5,14 @@ priv fn clear_panel(mut d: [u32], base: u32) {
     d[base+PANEL_NEW] = 0
     d[base+PANEL_TAP] = 0
     d[base+PUBLISHED] = 0
+    d[base+LIGHT_PENDING] = 0
+    d[base+LIGHT_GRANT] = 0
 }
 
 @overflow(wrap)
 priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
     clear_panel(mut d, 0)
-    if state[5] & SCREEN == CONSOLE {
+    if state[5] & (CONSOLE | SYSTEM) != 0 {
         state[5] &= 15
     } else { d[PANEL_FAULT] = reason }
     d[STATS] = 0
@@ -39,11 +41,20 @@ priv fn copy_slot(mut dst: [u32], at: u32, src: [u32], start: u32) {
 @export("app_turn")
 pub fn app_turn(
     mut state: [u32], mut d: [u32], mut page: [u32], now: u32, timer: u32,
-    dirty: u32, probe: u32, touch: [u32], mut staging: [u32], bundle: [u32], overrides: [u32],
+    dirty: u32, probe: u32, touch: [u32], mut staging: [u32], bundle: [u32], overrides: [u32], log: [u32],
 ) -> u32 {
     let draw = deck_poll(mut state, mut d, now)
     let console = state[5] & SCREEN == CONSOLE
-    let app = if console { CONSOLE_APP } else if d[STATS] == PANEL_VIEW { DASHBOARD_APP } else { 0u32 }
+    let system = state[5] & SCREEN == SYSTEM
+    let grid = console || system
+    let app = if console { CONSOLE_APP } else if system { SYSTEM_APP }
+        else if d[STATS] == PANEL_VIEW { DASHBOARD_APP } else { 0u32 }
+    let tap = (state[5] & LIGHT_ACTIONS) >> 16
+    state[5] &= 0xffffffff ^ LIGHT_ACTIONS
+    if !system || state[5] & PROMPT != 0 {
+        d[LIGHT_PENDING] = 0
+        d[LIGHT_GRANT] = 0
+    } else if tap != 0 { d[LIGHT_PENDING] = tap }
     if d[APP_RESULT] == TRIAL && (app != d[MAPPED] || probe == RUNNING ||
         state[5] & PROMPT != 0 || (d[PANEL_RUN] == 0 && d[PANEL_NEW] == 0)) {
         return stop_app(mut d, mut state, 11)
@@ -52,16 +63,16 @@ pub fn app_turn(
         if d[PANEL_RUN] != 0 { clear_panel(mut d, 0) }
         return draw
     }
-    if !console && state[5] & PROMPT != 0 { return draw }
+    if !grid && state[5] & PROMPT != 0 { return draw }
     let start = (app-1)*(APP_BYTES/4)
-    // On initial timer timeout the fixed, bounded Console still provides
+    // On initial timer timeout the fixed, bounded apps still provide
     // diagnostics. Never run a USB image without IRQ preemption.
-    if timer != 1 && !(timer == 2 && console && d[APP_RESULT] != TRIAL && overrides[start] == 0) {
+    if timer != 1 && !(timer == 2 && grid && d[APP_RESULT] != TRIAL && overrides[start] == 0) {
         return stop_app(mut d, mut state, NO_TICK)
     }
     let action = draw
     if app != d[MAPPED] {
-        if !console && d[PANEL_NEW] == 0 { return draw }
+        if !grid && d[PANEL_NEW] == 0 { return draw }
         if overrides[start] == 0 { copy_slot(mut staging, 0, bundle, start) }
         else { copy_slot(mut staging, 0, overrides, start) }
         d[MAPPED] = app
@@ -70,7 +81,7 @@ pub fn app_turn(
         action |= SWITCH_APP
     }
     let run = d[PANEL_RUN]
-    if console && (dirty != 0 || run == 0) { d[PANEL_NEW] = 1 }
+    if grid && (dirty != 0 || run == 0 || tap != 0) { d[PANEL_NEW] = 1 }
     if run > 1 { return draw | 4 }
     if d[PANEL_NEW] == 0 && d[PANEL_TAP] == 0 { return draw }
     if run == 0 {
@@ -78,7 +89,12 @@ pub fn app_turn(
         while end != 0 { end -= 1; page[end] = 0 }
         d[PANEL_RUN] = 1
     }
-    if console {
+    page[REQUEST] = 0
+    if system {
+        d[LIGHT_GRANT] = d[LIGHT_PENDING]
+        d[LIGHT_PENDING] = 0
+        system_snapshot(mut page, state, touch, log, d[LIGHT_GRANT])
+    } else if console {
         page[0] = state[5] & 15
         page[1] = touch[8]
         page[2] = now
@@ -125,7 +141,7 @@ priv fn allowed_cell(word: u32) -> bool {
 @overflow(wrap)
 @export("app_result")
 pub fn app_result(
-    mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32], mut overrides: [u32],
+    mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32], mut overrides: [u32], mut light: [u32],
 ) -> u32 {
     if result == 0 {
         if d[PANEL_RUN] >= 8 { return stop_app(mut d, mut state, EXPIRED) }
@@ -137,10 +153,13 @@ pub fn app_result(
     if count == 0 || count > 255 { return stop_app(mut d, mut state, 10) }
     for i in 1u32..(count+1) {
         let word = page[64+i]
-        let valid = if d[MAPPED] == CONSOLE_APP { allowed_cell(word) } else { allowed_draw(word) }
+        let valid = if d[MAPPED] == SYSTEM_APP { allowed_cell(word) || allowed_footer(word) }
+            else if d[MAPPED] == CONSOLE_APP { allowed_cell(word) }
+            else { allowed_draw(word) }
         if !valid { return stop_app(mut d, mut state, 10) }
         d[PUBLISHED+i] = word
     }
+    if !submit_request(mut d, state, mut light, page[REQUEST]) { return stop_app(mut d, mut state, DENIED) }
     if d[APP_RESULT] == TRIAL {
         copy_slot(mut overrides, (d[MAPPED]-1)*(APP_BYTES/4), active, 0)
         d[APP_RESULT] = ACCEPTED

@@ -1,0 +1,46 @@
+priv fn system_char(page: [u32], col: u32, row: u32) -> u8 {
+    let point = (16+12*col) | ((22+20*row) << 9)
+    for i in 0u32..page[64] {
+        if page[65+i] & 0x3ffff == point { return (page[65+i] >> 24).to_u8() }
+    }
+    ' '
+}
+
+test "full counters, battery and brightness fit the System display list" {
+    let page = [0u32; 320]
+    page[2] = 0xffffffff
+    page[4] = 1
+    page[5] = 0xffffffff
+    page[7] = 1
+    page[8] = 5
+    page[9] = 4200
+    page[10] = 100
+    page[12] = 0xffffffff
+    page[13] = 0xffffffff
+    page[14] = 4
+    assert(system_main(mut page[..]) == 1)
+    assert(page[64] <= 255 && page[63] == 0)
+    assert(system_char(page[..], 11, 5) == '1' && system_char(page[..], 23, 5) == '5')
+    assert(system_char(page[..], 12, 9) == '1' && system_char(page[..], 17, 9) == '4')
+    assert(system_char(page[..], 14, 14) == '4' && system_char(page[..], 23, 14) == '5')
+    page[7] = 2
+    page[13] = 0
+    let _ = system_main(mut page[..])
+    assert(system_char(page[..], 12, 9) == ' ' && system_char(page[..], 13, 9) == 'u')
+    assert(system_char(page[..], 14, 14) == ' ' && system_char(page[..], 23, 14) == '0')
+}
+
+test "only releases with a valid backlight reading request a single step" {
+    let page = [0u32; 320]
+    page[3] = 2
+    let _ = system_main(mut page[..])
+    assert(page[63] == 0)
+    page[14] = 4
+    for tap in 0u32..4 {
+        page[0] = 1
+        page[3] = tap
+        page[63] = 0
+        let _ = system_main(mut page[..])
+        assert(page[63] == (if tap == 1 || tap == 2 { tap } else { 0 }))
+    }
+}

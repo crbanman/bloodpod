@@ -65,6 +65,7 @@ def check_image(data):
     assert bytes(gdb.selected_inferior().read_memory(addr, len(data))) == data
 end
 define start_app
+    set ((unsigned int*)&user_data)[60] = 0x12345678
     set {unsigned int}$state = 1
     set {unsigned int}&diagnostics = 1
     set {unsigned int}$rx = 0x00017a40
@@ -73,11 +74,15 @@ define start_app
     set {unsigned int}($usbbase + 0xb08) = 8
     thbreak *app_main
     continue
-    if $pc != (unsigned int)&app_main || $deck[76] != 1 || *(unsigned int*)($r0 + 20) != 0
+    if $pc != (unsigned int)&app_main || $deck[76] != 1 || *(unsigned int*)($r0 + 240) != 0 || ($cpsr & 31) != 16
         echo Expected a fresh user call for the new app\n
         quit 1
     end
     ack
+    if $arg0 == 0
+        # Simulate a Console image writing an unauthorized backlight request.
+        set ((unsigned int*)&user_data)[63] = 2
+    end
     expect_view $arg0
 end
 python publish_app(image[:32] + bytes.fromhex("f000f0e7") + image[36:])
@@ -99,7 +104,7 @@ if $deck[73] != 2 || $deck[76] != 2 || $deck[80] == 0
     echo App replacement did not publish its first frame\n
     quit 1
 end
-# Both replacements must survive switching away, including the image
+# The replacements must survive switching away, including the image
 # outside the current user mapping. Distinguish them from the bundles.
 python console = tagged("console", b"dbg!")
 python publish_app(console)
@@ -117,5 +122,46 @@ expect_view 0x100
 maintenance packet Qqemu.PhyMemMode:0
 python check_image(console)
 maintenance packet Qqemu.PhyMemMode:1
+set $light = (unsigned int*)&backlight_state
+set $light[0] = 96
+set $light[1] = 96
+set $light[3] = 0
+# Keep the PMU in its STOP interval. This test checks the requested
+# level. battery.gdb separately drives the hardware transactions.
+set $light[5] = *(unsigned int*)$timer
+python system_app = tagged("system", b"sys!")
+python publish_app(system_app)
+start_app 0x200
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(system_app)
+maintenance packet Qqemu.PhyMemMode:1
+# Complete one brightness tap with the real app and return SVC.
+set {unsigned int}$rx = 0x01185a40
+set {unsigned int}($rx + 4) = 440
+set {unsigned int}($usbbase + 0x14) = 0x80000
+set {unsigned int}($usbbase + 0xb08) = 8
+expect_view 0x8200
+ack
+set {unsigned int}$rx = 0x42505d40
+set {unsigned int}($rx + 4) = 0
+set {unsigned int}($usbbase + 0x14) = 0x80000
+set {unsigned int}($usbbase + 0xb08) = 8
+expect_view 0x200
+ack
+expect_view 0x200
+if $light[0] != 120
+    echo System did not adjust brightness exactly once\n
+    quit 1
+end
+python publish_app(console)
+start_app 0
+if $deck[76] != 12 || $light[0] != 120 || $deck[80] != 0
+    echo Unauthorized Console request changed the backlight or published output\n
+    quit 1
+end
+maintenance packet Qqemu.PhyMemMode:0
+python check_image(system_app)
+maintenance packet Qqemu.PhyMemMode:1
+set {unsigned int}$state = 0xffffffff
 set $deck[0] = 0
 set $shell[5] = 0

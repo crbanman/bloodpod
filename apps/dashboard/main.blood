@@ -1,15 +1,3 @@
-// One event per invocation. The first five words are supplied by BloodPod.
-// The rest of the page holds private state, drawing commands and the stack.
-priv service Input { fn tapped(page: [u32]) -> bool; }
-priv layer Input.Page: Input {
-    fn tapped(page: [u32]) -> bool { page[3] != 0 }
-}
-
-priv service Timer { fn seconds(page: [u32]) -> u32; }
-priv layer Timer.Page: Timer {
-    fn seconds(page: [u32]) -> u32 { page[2] }
-}
-
 priv service Telemetry {
     fn fresh(page: [u32]) -> bool;
     fn reading(page: [u32]) -> u32;
@@ -19,17 +7,6 @@ priv layer Telemetry.Page: Telemetry {
     fn fresh(page: [u32]) -> bool { page[4] != 0 }
     fn reading(page: [u32]) -> u32 { page[0] }
     fn memory(page: [u32]) -> u32 { page[1] }
-}
-
-priv service Display {
-    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32);
-}
-priv layer Display.Page: Display {
-    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32) {
-        let at = 65+page[64]
-        page[at] = x | (y << 9) | (style << 18) | (value << 24)
-        page[64] += 1
-    }
 }
 
 // Style low bits select a palette entry. The high bits select a glyph,
@@ -103,8 +80,8 @@ priv fn chart(mut page: [u32]) needs { Display } {
 
 @overflow(wrap)
 priv fn update(mut page: [u32]) needs { Telemetry, Input, Timer, Display } {
-    let tap = Input.tapped(page)
-    let now = Timer.seconds(page)
+    let tap = Input.action(page) != 0
+    let now = Timer.sample(page)
     if tap {
         page[HELD] ^= 1
         page[START] = now
@@ -151,8 +128,8 @@ priv fn update(mut page: [u32]) needs { Telemetry, Input, Timer, Display } {
     measurement(mut page, 266, 350, reading >> 16, 87, GREEN)
 }
 
-@export("app_main")
-pub fn app_main(mut page: [u32]) -> u32 {
+@export("dashboard_main")
+pub fn dashboard_main(mut page: [u32]) -> u32 {
     provide { Input.Page, Timer.Page, Telemetry.Page, Display.Page } {
         update(mut page)
     }

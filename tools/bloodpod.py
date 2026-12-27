@@ -130,7 +130,7 @@ def check_app(data):
     if 32 < len(data) <= APP_LIMIT and len(data) % 4 == 0:
         header = struct.unpack_from("<4s5I4sI", data)
         if (header[:6] == (b"BPA1", 1, 0x08012000, len(data), 0x08012020, 320)
-                and header[6] in (bytes(4), b"CON1") and header[7] == 0):
+                and header[6] in (bytes(4), b"CON1", b"SYS1") and header[7] == 0):
             return
     sys.exit("Expected a bundled BloodPod app image (BPA1)")
 
@@ -167,6 +167,8 @@ def launch_app(fd, data):
             if result == 2:
                 print(f"App {generation} running in RAM, first frame accepted")
                 return
+            if result == 12:
+                sys.exit("App service request denied (code 12), previous image restored")
             if result != 1:
                 sys.exit(f"App failed before its first frame (code {result}), previous image restored")
         time.sleep(0.02)

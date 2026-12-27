@@ -1,136 +1,45 @@
-// The foreground samples the same counters as USB diagnostics while IRQs
-// are masked. No extra polling or stack scans are needed for this screen.
-priv fn system_layout(mut frame: [u32]) {
-    stamp(mut frame, 3, b"SYSTEM                  ", 6)
-    line(mut frame, 3, b"                   N72AP", QUIET)
-    line(mut frame, 5, b"uptime                  ", QUIET)
-    line(mut frame, 6, b"timer                   ", QUIET)
-    line(mut frame, 7, b"interrupts              ", QUIET)
-    line(mut frame, 8, b"USB                     ", QUIET)
-    line(mut frame, 9, b"battery est             ", QUIET)
-    line(mut frame, 10, b"power                   ", QUIET)
-    line(mut frame, 12, b"touch                   ", QUIET)
-    line(mut frame, 13, b"reports                 ", QUIET)
-    line(mut frame, 14, b"bad replies             ", QUIET)
+// Above the published list, outside user memory. A pending release can
+// arrive while the previous snapshot is suspended on a timer interrupt.
+priv const LIGHT_PENDING: u32 = PUBLISHED+256
+priv const LIGHT_GRANT: u32 = LIGHT_PENDING+1
+priv const REQUEST: u32 = 63
+priv const DENIED: u32 = 12
+
+priv fn system_snapshot(mut page: [u32], state: [u32], touch: [u32], log: [u32], tap: u32) {
+    page[0] = (state[5] & (PRESS_LESS | PRESS_MORE)) >> 14
+    page[2] = state[9]
+    page[3] = tap
+    page[4] = log[16]
+    page[5] = log[17]
+    page[6] = log[0]
+    for i in 0u32..4 { page[7+i] = log[BATTERY+i] }
+    page[11] = if touch[0] == 0 { 0u32 } else if touch[1] == 1 { 1 }
+        else if touch[1] == 0 || touch[1] & CONTACT != 0 { 2 } else { 3 }
+    page[12] = log[4]
+    page[13] = log[3]
+    page[14] = if log[LIGHT+3] == 0 { (log[LIGHT]+LIGHT_STEP-1)/LIGHT_STEP } else { 0 }
 }
 
-priv fn status_value(mut frame: [u32], row: u64, text: [u8; 12], ink: u32) {
-    for i in 0..12 { put_char(mut frame, 12 + i, row, text[i], ink) }
+// Treat every user word as untrusted. Only System may spend a matching
+// one-shot release, after its entire display list passes inspection.
+priv fn submit_request(mut d: [u32], state: [u32], mut light: [u32], request: u32) -> bool {
+    let grant = d[LIGHT_GRANT]
+    d[LIGHT_GRANT] = 0
+    if request == 0 { return true }
+    if request > 2 || d[MAPPED] != SYSTEM_APP || state[5] & (SCREEN | PROMPT) != SYSTEM ||
+        grant != request { return false }
+    let before = light[0]
+    light_adjust(mut light, if request == 1 { LESS } else { MORE })
+    if light[0] != before { d[PANEL_NEW] = 1 }
+    true
 }
 
-priv fn counter(mut frame: [u32], row: u64, value: u32) {
-    let digits = b"0123456789"
-    let remaining = value
-    for i in 0..10 {
-        let ch = if remaining != 0 || i == 0 { digits[remaining % 10] } else { ' ' }
-        put_char(mut frame, 23 - i, row, ch, FOREGROUND)
-        remaining /= 10
-    }
-}
-
-// Compare against the last paint of this page, which may be several
-// events older than the visible frame. Always refresh a new layout.
-priv fn system_status(
-    mut frame: [u32], touch: [u32], log: [u32], seconds: u32, mut page: [u32], fresh: bool,
-) {
-    if fresh || page[2] != seconds { uptime(mut frame, 5, seconds) }
-    if fresh || page[3] != log[16] {
-        if log[16] == 1 {
-            status_value(mut frame, 6, b"    IRQ idle", FOREGROUND)
-        } else {
-            status_value(mut frame, 6, b"     polling", ACCENT)
-        }
-    }
-    if fresh || page[4] != log[17] { counter(mut frame, 7, log[17]) }
-    if fresh || page[5] != log[0] {
-        let usb = if log[0] == 1 { b"  configured" } else { b"unconfigured" }
-        status_value(mut frame, 8, usb, FOREGROUND)
-    }
-    page[2] = seconds
-    page[3] = log[16]
-    page[4] = log[17]
-    page[5] = log[0]
-    let power_changed = fresh
-    for i in 0u32..4 {
-        if page[6 + i] != log[BATTERY + i] { power_changed = true }
-        page[6 + i] = log[BATTERY + i]
-    }
-    if power_changed { battery_status(mut frame, log[BATTERY..]) }
-    let status = if touch[0] == 0 {
-        0u32
-    } else if touch[1] == 1 {
-        1
-    } else if touch[1] == 0 || touch[1] & CONTACT != 0 {
-        2
-    } else { 3 }
-    if fresh || page[10] != status {
-        match status {
-            0 => status_value(mut frame, 12, b"         off", QUIET),
-            1 => status_value(mut frame, 12, b"    starting", QUIET),
-            2 => status_value(mut frame, 12, b"       ready", FOREGROUND),
-            _ => status_value(mut frame, 12, b"       error", ACCENT),
-        }
-    }
-    if fresh || page[11] != log[4] { counter(mut frame, 13, log[4]) }
-    if fresh || page[12] != log[3] { counter(mut frame, 14, log[3]) }
-    page[10] = status
-    page[11] = log[4]
-    page[12] = log[3]
-}
-
-priv fn battery_status(mut frame: [u32], sample: [u32]) {
-    if sample[0] == 0 || sample[0] & 255 == BAT_BUS {
-        let text = if sample[0] == 0 { b"    sampling" } else { b" unavailable" }
-        status_value(mut frame, 9, text, QUIET)
-        status_value(mut frame, 10, b"          --", QUIET)
-        return
-    }
-    let flags = sample[1]
-    if flags & 1 == 0 {
-        status_value(mut frame, 10, b"     battery", FOREGROUND)
-    } else if flags & 4 != 0 {
-        status_value(mut frame, 10, b" USB timeout", ACCENT)
-    } else if flags & 2 != 0 {
-        status_value(mut frame, 10, b"    charging", FOREGROUND)
-    } else {
-        status_value(mut frame, 10, b"    USB idle", FOREGROUND)
-    }
-    if sample[0] != BAT_OK {
-        status_value(mut frame, 9, b" unavailable", QUIET)
-        return
-    }
-    let text = b"   % 0000 mV"
-    let digits = b"0123456789"
-    let percent = sample[3]
-    let mv = sample[2]
-    for i in 0..4 {
-        text[8 - i] = digits[mv % 10]
-        mv /= 10
-        if i < 3 && (i == 0 || percent > 0) {
-            text[2 - i] = digits[percent % 10]
-            percent /= 10
-        }
-    }
-    status_value(mut frame, 9, text, FOREGROUND)
-}
-
-priv fn brightness_panel(mut frame: [u32], view: u32, changed: u32, light: [u32]) {
-    let available = light[0] != 0 && light[3] == 0
-    let label = if available { b"BRIGHTNESS" } else { b"NO READING" }
-    for i in 0..10 {
-        let x = 82 + 16 * i
-        letter(mut frame, x + 3, CHOICE_Y + 6, label[i], QUIET, BACKGROUND)
-        let lit = available && light[0] > i.to_u32() * LIGHT_STEP
-        rect(mut frame, x, CHOICE_Y + 30, 12, 10, if lit { ACCENT } else { RULE })
-    }
-    if changed & (PROMPT | SCREEN | PRESS_LESS | PRESS_MORE) == 0 { return }
-    for key in [PRESS_LESS, PRESS_MORE] {
-        let x = if key == PRESS_LESS { 16u64 } else { 304 - BUTTON_HEIGHT }
-        let pressed = view & key != 0
-        let paper = if pressed { ACCENT } else { SURFACE }
-        let ink = if pressed { BACKGROUND } else { FOREGROUND }
-        rect(mut frame, x, CHOICE_Y, BUTTON_HEIGHT, BUTTON_HEIGHT, paper)
-        rect(mut frame, x + 14, CHOICE_Y + 22, 20, 4, ink)
-        if key == PRESS_MORE { rect(mut frame, x + 22, CHOICE_Y + 14, 4, 20, ink) }
-    }
+priv fn allowed_footer(word: u32) -> bool {
+    let x = word & 511
+    let y = word >> 9 & 511
+    let style = word >> 18 & 63
+    let value = word >> 24
+    if style == 32 { return y == 416 && (x == 16 || x == 256) && value <= 1 }
+    if style == 40 { return y == 446 && x >= 82 && x <= 226 && (x-82)%16 == 0 && value <= 1 }
+    style == 1 && y == 422 && x >= 85 && x <= 229 && (x-85)%16 == 0
 }
