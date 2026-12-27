@@ -226,6 +226,22 @@ test "the field layer accepts exactly 48 samples but rejects a 49th" {
     }
 }
 
+test "mixed layers bound both parts and reject an incomplete field" {
+    let state = [0u32; 16]
+    let d = [0u32; 384]
+    let page = [0u32; 320]
+    let light = [0u32; 10]
+    let cache = [0u32; 1]
+    for header in [0xa0a00060u32, 0xa0a00061, 0xa1a00060, 0x5fa00060, 0x01a00000] {
+        state[5] = app_spec(FLUX_APP).screen
+        d[MAPPED] = FLUX_APP
+        page[64] = (header >> 24)+1
+        page[65] = header
+        assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+        assert(d[PUBLISHED] == (if header == 0xa0a00060 { 161u32 } else { 0u32 }))
+    }
+}
+
 test "a mid-frame exit survives Home and distinguishes timeouts from user traps" {
     let log = empty_log()
     let state = [0u32; 16]

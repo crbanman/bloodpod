@@ -1,11 +1,22 @@
 // One optional prefix on a grid display list. Each segment consists of
 // four unsigned bytes. Coordinates cannot escape the 256-square viewport.
 priv const VECTOR_LAYER: u32 = 7 << 21
+priv const MIXED_LAYER: u32 = 5 << 21
 priv const FIELD_LAYER: u32 = 6 << 21
 
 priv fn layer_count(first: u32) -> u32 {
     let kind = first & 0xffffff
-    if kind == VECTOR_LAYER || kind == FIELD_LAYER { first >> 24 } else { 0 }
+    if kind == VECTOR_LAYER || kind == FIELD_LAYER || kind & 0xffff00 == MIXED_LAYER {
+        first >> 24
+    } else { 0 }
+}
+
+// Mixed lists split one bounded payload into density samples and strokes.
+priv fn valid_layer(first: u32, samples: u32) -> bool {
+    if first & 0xffffff == FIELD_LAYER { return samples <= 48 }
+    if first & 0xffff00 != MIXED_LAYER { return true }
+    let points = first & 255
+    points != 0 && points <= 96 && points <= samples && samples-points <= 64
 }
 
 // Blue's high nibble is the accumulated coverage. Saturation at white

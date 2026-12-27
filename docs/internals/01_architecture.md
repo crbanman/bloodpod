@@ -273,6 +273,10 @@ includes n in its high byte. The low 24 bits select one format.
   [particle simulation](../../apps/flux/liquid.blood) runs in user mode.
   Its 48 positions and 96 velocity components occupy words 176–319,
   above the fluid list. Switching to vectors reuses that space.
+- A mixed layer uses `0xa00000 | points`. The first 1–96 samples form a
+  density field with extra shading for deep pools. The remaining 0–64
+  samples draw foreground segments over it. The same lattice fits
+  96 × 457 per cell.
 
 Each scanout page refreshes only changed rows when geometry and styles
 match. Both charts can draw inside the panel. Only the GPU dashboard

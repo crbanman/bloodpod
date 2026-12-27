@@ -175,6 +175,11 @@ test "density samples at both corners cannot reach the shell and overlapping dro
     for i in 0u32..48 { d[PUBLISHED+2+i] = 0x80008000 }
     draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 48)
     assert(pixels[250*320+160] == 0x85091e)
+    d[PUBLISHED+1] = MIXED_LAYER | 96 | (96 << 24)
+    for i in 48u32..96 { d[PUBLISHED+2+i] = 0x80008000 }
+    draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 96)
+    assert(pixels[250*320+160] == 0x85091e)
+    d[PUBLISHED+1] = FIELD_LAYER | (2 << 24)
     d[PUBLISHED+2] = 0
     d[PUBLISHED+3] = 0xffffffff
     draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 2)
@@ -184,4 +189,24 @@ test "density samples at both corners cannot reach the shell and overlapping dro
             assert(pixels[i] == BACKGROUND)
         }
     }
+}
+
+test "mixed layers draw foreground strokes over the field and clear them on the next frame" {
+    let pixels = Vec.filled(320*480, 0u32)
+    let page = [0u32; 272]
+    let log = empty_log()
+    let screen = app_spec(FLUX_APP).screen
+    let list = DECK_LOG+PUBLISHED
+    log[DECK_LOG+MAPPED] = FLUX_APP
+    log[list] = 3
+    log[list+1] = MIXED_LAYER | 1 | (2 << 24)
+    log[list+2] = 0x80008000
+    log[list+3] = 0x80ff8000
+    let _ = paint(mut pixels.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
+    assert(pixels[250*320+160] == FOREGROUND && pixels[250*320+32] == FOREGROUND)
+    assert(pixels[251*320+160] != BACKGROUND && pixels[251*320+160] != FOREGROUND)
+    log[DECK_LOG+VERSION] += 1
+    log[list+3] = 0
+    let _ = paint(mut pixels.items.slice_mut(0, 320*480), 0, screen, 0, mut page[..], [], log[..], 0)
+    assert(pixels[250*320+160] == pixels[251*320+160] && pixels[250*320+32] == BACKGROUND)
 }

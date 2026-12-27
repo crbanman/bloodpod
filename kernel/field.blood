@@ -27,27 +27,35 @@ priv fn splat(mut grid: [u16; 4225], point: u32) {
     }
 }
 
+// The largest negative difference is twice the peak lattice density.
+priv const SLOPE_BIAS: u32 = 1 << 17
+
 // A narrow rim and a light from the upper left. Use the slope of
 // the density field to shade the surface, including merged drops.
 @overflow(wrap)
-priv fn shade(density: u32, slope: u32) -> u32 {
+priv fn shade(density: u32, slope: u32, layered: bool) -> u32 {
     if density < 72 { return BACKGROUND }
     if density < 112 { return 0x490e17 }
     if density < 129 { return ACCENT }
     if density < 155 { return 0xa00a26 }
-    if slope > 65536+108 && density < 300 { return 0xffddd6 }
-    if slope > 65536+70 && density < 340 { return ACCENT }
+    if slope > SLOPE_BIAS+108 && density < 300 { return 0xffddd6 }
+    if slope > SLOPE_BIAS+70 && density < 340 { return ACCENT }
     if density < 202 { return 0xf31d3d }
-    if slope < 65536-72 { return 0x85091e }
+    if slope < SLOPE_BIAS-72 { return 0x85091e }
     if density < 270 { return BRAND }
     if density < 324 { return 0xb60c2a }
     if density < 395 { return 0x980822 }
-    0x780618
+    if !layered { return 0x780618 }
+    if density < 455 { return 0xa30b20 }
+    if density < 550 { return 0xc10f29 }
+    if density < 650 { return 0xa40821 }
+    if density < 750 { return 0x82051a }
+    0x600311
 }
 
 @overflow(wrap)
-priv fn quad(mut frame: [u32], pos: u32, density: u32, slope: u32) {
-    let color = shade(density, slope)
+priv fn quad(mut frame: [u32], pos: u32, density: u32, slope: u32, layered: bool) {
+    let color = shade(density, slope, layered)
     frame[pos+321] = color
     frame[pos+320] = color
     frame[pos+1] = color
@@ -56,8 +64,9 @@ priv fn quad(mut frame: [u32], pos: u32, density: u32, slope: u32) {
 
 @overflow(wrap)
 priv fn draw_field(mut frame: [u32], d: [u32], count: u32) {
-    // At most 48 contributions of 457 per cell. The scratch pad uses
+    // At most 96 contributions of 457 per cell. The scratch pad uses
     // 8,450 bytes of the 16 KiB supervisor stack only during this draw.
+    let layered = d[PUBLISHED+1] & 0xffff00 == MIXED_LAYER
     let grid = [0u16; 4225]
     for i in 0u32..count { splat(mut grid, d[PUBLISHED+2+i]) }
     for row in 0u32..64 {
@@ -71,13 +80,13 @@ priv fn draw_field(mut frame: [u32], d: [u32], count: u32) {
             let pos = (122+4*row)*320 + 32+4*col
             // Four two-pixel samples. The directional derivative on
             // both edge midpoints is the mean of the two diagonals.
-            let near = 65536+b+c-a*2
-            let far = 65536+e-a
+            let near = SLOPE_BIAS+b+c-a*2
+            let far = SLOPE_BIAS+e-a
             let edge = (near+far)/2
-            quad(mut frame, pos, a, near)
-            quad(mut frame, pos+2, (a+b)/2, edge)
-            quad(mut frame, pos+640, (a+c)/2, edge)
-            quad(mut frame, pos+642, (a+b+c+e)/4, far)
+            quad(mut frame, pos, a, near, layered)
+            quad(mut frame, pos+2, (a+b)/2, edge, layered)
+            quad(mut frame, pos+640, (a+c)/2, edge, layered)
+            quad(mut frame, pos+642, (a+b+c+e)/4, far, layered)
         }
     }
 }
