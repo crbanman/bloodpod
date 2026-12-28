@@ -128,3 +128,31 @@ if $report[2] != 2 || $report[3] != 4100 || $report[4] != $burst_crc
 end
 ack
 check_frame
+
+# Verify High-Speed 4 KiB bulk IN staging (EP1 IN) for the published RAM bank.
+set $bulkin = (unsigned int)&usb_bulk_tx
+setup 0x00026140 0x8000 0
+if *(unsigned int*)($usbbase + 0x934) != $bulkin || *(unsigned int*)($usbbase + 0x930) != ((8 << 19) | 4096) || *(unsigned int*)($usbbase + 0x920) != 0x84488200
+    echo Bulk IN chunk 0 did not arm EP1 IN DMA cleanly\n
+    quit 1
+end
+if *(unsigned int*)$bulkin != (19 | (92 << 8) | (165 << 16) | (238 << 24))
+    echo Bulk IN chunk 0 payload mismatch\n
+    quit 1
+end
+ack
+# Simulate EP1 IN DMA completion clearing DIEPINT1 and EPENA.
+set {unsigned int}($usbbase + 0x920) = 0x04488200
+set {unsigned int}($usbbase + 0x928) = 1
+set {unsigned int}($usbbase + 0x818) = 2
+set {unsigned int}($usbbase + 0x14) = 0x40000
+check_frame
+set {unsigned int}($usbbase + 0x818) = 0
+setup 0x00026140 0x8001 0
+if *(unsigned int*)($usbbase + 0x930) != ((1 << 19) | 4)
+    echo Bulk IN tail chunk armed wrong length\n
+    quit 1
+end
+set {unsigned int}($usbbase + 0x920) = 0x04488200
+ack
+check_frame

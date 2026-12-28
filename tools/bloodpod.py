@@ -59,6 +59,15 @@ def bulk_out(fd, data):
         sys.exit(f"Short USB write ({count}/{len(data)})")
 
 
+def bulk_in(fd, size):
+    buf = ctypes.create_string_buffer(size)
+    request = struct.pack("@IIIP", 0x81, size, 1000, ctypes.addressof(buf))
+    count = fcntl.ioctl(fd, 0xc0005502 | (len(request) << 16), bytearray(request))
+    if count != size:
+        sys.exit(f"Short USB read ({count}/{size})")
+    return buf.raw
+
+
 def status(fd):
     magic, version, *fields = struct.unpack("<4s7I", control(fd, 0x51, 0x4250, 0, 32))
     if magic != b"BPOD" or version != 1 or fields[2] > 64:
@@ -309,8 +318,25 @@ def get(fd, info):
     if not info.published:
         sys.exit("No data published in RAM")
     data = bytearray()
-    for offset in range(0, info.length, 64):
-        data.extend(control(fd, 0x64, info.published, offset // 64, min(64, info.length - offset)))
+    if info.length:
+        use_bulk = True
+        try:
+            control(fd, 0x61, info.published, 0x8000, 0)
+        except OSError as exc:
+            if exc.errno != errno.EPIPE:
+                raise
+            use_bulk = False
+        if use_bulk:
+            if fd is not None:
+                fcntl.ioctl(fd, 0x8004550f, bytearray(4))
+            data.extend(bulk_in(fd, min(4096, info.length)))
+            for offset in range(4096, info.length, 4096):
+                size = min(4096, info.length - offset)
+                control(fd, 0x61, info.published, 0x8000 | (offset // 4096), 0)
+                data.extend(bulk_in(fd, size))
+        else:
+            for offset in range(0, info.length, 64):
+                data.extend(control(fd, 0x64, info.published, offset // 64, min(64, info.length - offset)))
     if zlib.crc32(data) != info.crc:
         sys.exit("RAM download CRC32 mismatch")
     return data
@@ -1095,19 +1121,44 @@ def capture_png(fd, width, height, token, words):
     # Bounds-check each run before expanding it, including across row edges.
     pixels = bytearray()
     expected = width * height * 3
-    for offset in range(0, words, 16):
-        size = min(16, words - offset) * 4
-        try:
-            packet = control(fd, 0x56, token, offset // 16, size)
-        except OSError as exc:
-            if exc.errno == errno.EPIPE:
-                sys.exit("Screenshot expired or was replaced. Capture again.")
-            raise
+
+    def unpack_runs(packet):
         for b, g, r, repeat in struct.iter_unpack("4B", packet):
             count = repeat + 1
             if len(pixels) + count * 3 > expected:
                 sys.exit("Screenshot exceeds the display bounds")
             pixels.extend(bytes((r, g, b)) * count)
+
+    use_bulk = True
+    try:
+        control(fd, 0x61, token, 0, 0)
+    except OSError as exc:
+        if exc.errno != errno.EPIPE:
+            raise
+        use_bulk = False
+    if use_bulk:
+        if fd is not None:
+            fcntl.ioctl(fd, 0x8004550f, bytearray(4))
+        unpack_runs(bulk_in(fd, min(1024, words) * 4))
+        for offset in range(1024, words, 1024):
+            size = min(1024, words - offset) * 4
+            try:
+                control(fd, 0x61, token, offset // 1024, 0)
+            except OSError as exc:
+                if exc.errno == errno.EPIPE:
+                    sys.exit("Screenshot expired or was replaced. Capture again.")
+                raise
+            unpack_runs(bulk_in(fd, size))
+    else:
+        for offset in range(0, words, 16):
+            size = min(16, words - offset) * 4
+            try:
+                packet = control(fd, 0x56, token, offset // 16, size)
+            except OSError as exc:
+                if exc.errno == errno.EPIPE:
+                    sys.exit("Screenshot expired or was replaced. Capture again.")
+                raise
+            unpack_runs(packet)
     if len(pixels) != expected:
         sys.exit("Incomplete screenshot")
 

@@ -5,13 +5,13 @@ test "EP0 honors descriptor lengths and rejects unknown descriptors" {
     let shot = [0u32; 2]
     let tx: [u32; 16] = [0; 16]
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x01000680, 8 << 16, 0) == 8)
-    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x02000680, 255 << 16, 0) == 25)
-    assert(tx[0] == 0x00190209 && tx[3] == 0x42ff0100 && tx[5] == 0x02000202)
-    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x07000680, 255 << 16, 0) == 25)
-    assert(tx[5] == 0x00400202)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x02000680, 255 << 16, 0) == 32)
+    assert(tx[0] == 0x00200209 && tx[3] == 0x42ff0200 && tx[5] == 0x02000202 && tx[6] == 0x81050700 && tx[7] == 0x00020002)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x07000680, 255 << 16, 0) == 32)
+    assert(tx[5] == 0x00400202 && tx[7] == 0x00004002)
     log[14] = 2
-    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x02000680, 255 << 16, 0) == 25)
-    assert(tx[5] == 0x00400202)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x02000680, 255 << 16, 0) == 32)
+    assert(tx[5] == 0x00400202 && tx[7] == 0x00004002)
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x03010680, 0xff0409, 0) == 18)
     assert(tx[0] == 0x00420312)
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x03ee0680, 0xff0000, 0) == 0xffffffff)

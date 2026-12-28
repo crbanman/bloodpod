@@ -165,6 +165,8 @@ def ram_packet(fd, ioctl, setup):
         return size
     direction, request, value, index, size, _, address = struct.unpack("@BBHHHIP", setup)
     if direction == 0x40:
+        if request == 0x61:
+            raise OSError(errno.EPIPE, "legacy kernel without bulk IN")
         packets.append((request, value, index, ctypes.string_at(address, size)))
     else:
         assert direction == 0xc0
@@ -186,6 +188,19 @@ with patch("fcntl.ioctl", side_effect=ram_packet), contextlib.redirect_stdout(io
     reader["put"](None, info, data)
     assert packets == [struct.pack("<HH", 1, 7) + data[60:], (0x63, 7, 0, b"")]
     assert reader["get"](None, complete) == data
+    # High-speed bulk IN download (0x61 + EP1 IN 0x81) transfers 4 KiB chunks.
+    big = bytes((i * 37 + 11) & 255 for i in range(5000))
+    big_info = complete._replace(published=9, length=len(big), crc=zlib.crc32(big))
+    armed_chunks = []
+
+    def arm_bulk(fd, req, val, idx, sz):
+        assert (req, val, sz) == (0x61, 9, 0) and idx & 0x8000
+        armed_chunks.append(idx & 0x7fff)
+        return b""
+
+    with patch.dict(reader["get"].__globals__, control=arm_bulk,
+                    bulk_in=lambda fd, sz: big[armed_chunks.pop(0) * 4096:][:sz]):
+        assert reader["get"](None, big_info) == big
     try:
         reader["get"](None, complete._replace(crc=crc ^ 1))
     except SystemExit as exc:

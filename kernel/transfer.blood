@@ -93,3 +93,35 @@ priv fn usb_transfer(
     }
     REJECT
 }
+
+// Stage up to 4 KiB from either the frozen RLE screenshot (bit 15 clear) or the
+// published RAM transfer bank (bit 15 set) into the uncached EP1 IN DMA buffer.
+// Returns the byte count (1..4096) to arm on EP1 IN, or 0 to STALL.
+@export("bulk_in_stage")
+pub fn bulk_in_stage(
+    state: [u32], banks: [u32], shot: [u32], mut bulk_tx: [u32], request: u32, params: u32,
+) -> u32 {
+    if state.len != 9 || banks.len == 0 || shot.len < 2 || bulk_tx.len < 1024 { return 0 }
+    let id = request >> 16
+    let index = params & 0xffff
+    let chunk = index & 0x7fff
+    if id == 0 { return 0 }
+    if index & 0x8000 == 0 {
+        let start = chunk * 1024
+        if id != shot[0] || shot[1] == 0 || start >= shot[1] { return 0 }
+        let rem = shot[1] - start
+        let words = if rem < 1024 { rem } else { 1024u32 }
+        if (2 + start + words).to_u64() > shot.len { return 0 }
+        for i in 0u32..words { bulk_tx[i] = shot[2 + start + i] }
+        return words * 4
+    }
+    let start = chunk * 4096
+    if id != state[1] || start >= state[2] { return 0 }
+    let rem = state[2] - start
+    let bytes = if rem < 4096 { rem } else { 4096u32 }
+    let words = (bytes + 3) / 4
+    let base = state[0] + start / 4
+    if (base + words).to_u64() > banks.len { return 0 }
+    for i in 0u32..words { bulk_tx[i] = banks[base + i] }
+    bytes
+}

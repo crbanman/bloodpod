@@ -1,4 +1,4 @@
-// EP0 control and EP2 bulk OUT. Descriptors are little-endian words for the uncached DMA buffer.
+// EP0 control, EP2 bulk OUT and EP1 bulk IN. Descriptors are little-endian words for the uncached DMA buffer.
 // 1209:0001 is shared by private experiments. Never ship this VID/PID.
 priv fn descriptor(mut tx: [u32], value: u32, language: u32, full_speed: bool) -> u32 {
     if value == 0x0301 && language == 0x0409 {
@@ -20,14 +20,16 @@ priv fn descriptor(mut tx: [u32], value: u32, language: u32, full_speed: bool) -
             18
         }
         0x0200 | 0x0700 => {
-            tx[0] = 0x00190009 | value
+            let mps = if full_speed == (value == 0x0200) { 64u32 } else { 512u32 }
+            tx[0] = 0x00200009 | value
             tx[1] = 0x80000101
             tx[2] = 0x00040932
-            tx[3] = 0x42ff0100
+            tx[3] = 0x42ff0200
             tx[4] = 0x05070001
-            tx[5] = if full_speed == (value == 0x0200) { 0x00400202 } else { 0x02000202 }
-            tx[6] = 0
-            25
+            tx[5] = (mps << 16) | 0x0202
+            tx[6] = 0x81050700
+            tx[7] = (mps << 8) | 0x02
+            32
         }
         0x0300 => {
             tx[0] = 0x04090304
@@ -83,7 +85,8 @@ pub fn usb_setup(
         return 1
     }
     if request == 0x0b01 && params == 0 { return 0 }
-    if (request == 0x81 && params == 0x20000) || (request == 0x82 && params == 0x20002) {
+    if (request == 0x81 && params == 0x20000) ||
+        (request == 0x82 && (params == 0x20002 || params == 0x20081)) {
         tx[0] = 0
         return 2
     }
@@ -150,6 +153,10 @@ pub fn usb_setup(
     if request == 0x425060c0 && params == 0x040001 {
         tx[0] = if log[14] == 0 { 4080 } else { 60 }
         return 4
+    }
+    if op == 0x6140 && size == 0 {
+        log[15] = now
+        return 0xc0000
     }
     if op == 0x70c0 || op == 0x71c0 || op == 0x60c0 || op == 0x6340 || op == 0x64c0 {
         log[15] = now

@@ -26,7 +26,10 @@ usb_rx:
 usb_tx:
     .space 64
 usb_bulk_rx:
-    .space 4096          @ Up to 8 high-speed bulk packets (4 KiB DMA burst)
+    .space 4096          @ Up to 8 high-speed bulk OUT packets (4 KiB DMA burst)
+.balign 64
+usb_bulk_tx:
+    .space 4096          @ Up to 8 high-speed bulk IN packets (4 KiB DMA burst)
 .balign 64
 nand_buffers:
     .space 2 * (64 + 4096)     @ Independent descriptors, metadata and data
@@ -159,6 +162,12 @@ check_out:
 check_in:
     tst r7, #0x40000
     beq usb_idle
+    ldr r0, [r4, #0x818]       @ DAINT
+    tst r0, #2
+    beq check_in0
+    ldr r1, [r4, #0x928]       @ DIEPINT1
+    str r1, [r4, #0x928]
+check_in0:
     ldr r0, [r4, #0x908]       @ DIEPINT0
     str r0, [r4, #0x908]
     tst r0, #12                @ AHB error or timeout cancels a pending reset
@@ -194,6 +203,8 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0xc0000
+    beq bulk_in_arm
     cmp r0, #0xb0000
     beq report_spaces
     and r1, r0, #0xff0000
@@ -337,6 +348,47 @@ launch_app:
     beq reject_request
     mov r0, #0
     b transmit
+bulk_in_arm:
+    ldr r0, [r4, #0x920]       @ DIEPCTL1
+    tst r0, #0x80000000        @ Refuse while an earlier EP1 IN DMA is active
+    bne reject_request
+    push {r6, r7}              @ request, params
+    ldr r0, =usb_bulk_tx
+    mov r1, #1024
+    push {r0, r1}              @ bulk_tx slice
+    ldr r0, =snapshot
+    ldr r1, =snapshot_words
+    push {r0, r1}              @ shot slice
+    ldr r0, =transfer_state
+    mov r1, #9
+    ldr r2, =transfer_banks
+    ldr r3, =transfer_words
+    bl bulk_in_stage
+    add sp, sp, #24
+    cmp r0, #0
+    beq reject_request
+    mcr p15, 0, r1, c7, c10, 4
+    ldr r1, =diagnostics
+    ldr r1, [r1, #56]          @ 0 = high speed, non-zero = full speed
+    sub r2, r0, #1
+    cmp r1, #0
+    moveq r1, #512
+    lsreq r2, r2, #9
+    movne r1, #64
+    lsrne r2, r2, #6
+    add r2, r2, #1
+    orr r2, r0, r2, lsl #19    @ DIEPTSIZ1: PktCnt | XferSize
+    str r2, [r4, #0x930]
+    ldr r3, =usb_bulk_tx
+    str r3, [r4, #0x934]       @ DIEPDMA1
+    mvn r2, #0
+    str r2, [r4, #0x928]       @ Clear stale DIEPINT1 flags
+    ldr r2, =0x84488000        @ EPENA | CNAK | TxFNum=1 | bulk | USBACTEP
+    orr r2, r2, r1
+    str r2, [r4, #0x920]       @ DIEPCTL1
+    mov r0, #0
+    b transmit
+
 transfer_control:
     ldr r0, =usb_tx
     mov r1, #16
@@ -400,8 +452,11 @@ bulk_config:
     mov r6, r0
     bl bulk_stop
     cmp r6, #0
-    movne r2, #0x10000000      @ Reset data toggle on configuration
-    blne bulk_arm
+    beq bulk_config_done
+    mov r2, #0x10000000        @ Reset data toggle on configuration
+    bl bulk_arm
+    bl bulk_in_init
+bulk_config_done:
     mov r0, #0
     b transmit
 
@@ -413,6 +468,24 @@ bulk_stop:
     str r0, [r4, #0xb40]
     mvn r0, #0
     str r0, [r4, #0xb48]
+    ldr r0, [r4, #0x920]
+    tst r0, #0x80000000
+    movne r0, #0x48000000      @ EPDIS | SNAK
+    moveq r0, #0x08000000
+    str r0, [r4, #0x920]
+    mvn r0, #0
+    str r0, [r4, #0x928]
+    bx lr
+
+bulk_in_init:
+    ldr r0, =diagnostics
+    ldr r0, [r0, #56]
+    cmp r0, #0
+    moveq r0, #512
+    movne r0, #64
+    ldr r1, =0x18488000        @ SETD0PID | SNAK | TxFNum=1 | bulk | USBACTEP
+    orr r0, r0, r1
+    str r0, [r4, #0x920]
     bx lr
 
 bulk_arm:

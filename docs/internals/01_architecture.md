@@ -833,9 +833,10 @@ so the directory bookmarks remain available even after a failed read.
 After touch startup, [Blood](../../kernel/usb_init.blood) brings up
 the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-otg-phy.c)
 and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
-control endpoint zero and bulk OUT endpoint two. DMA is confined to two
-64-byte control buffers and a separate 4 KiB bulk buffer (up to 8 high-speed
-512-byte packets per DMA transfer, or one 64-byte packet at full speed).
+control endpoint zero, bulk OUT endpoint two and bulk IN endpoint one. DMA is
+confined to two 64-byte control buffers, a 4 KiB bulk OUT buffer (up to 8
+high-speed 512-byte packets per DMA transfer, or one 64-byte packet at full
+speed) and a 4 KiB bulk IN buffer backed by dedicated TxFIFO 1 (3 KiB).
 This assumes identity mapping and uncached buffers. Clock and controller
 setup waits are bounded so the button loop can still run without a host.
 
@@ -851,6 +852,10 @@ banks. Request 0x60 index 0 reports `BPR1`, capacity, published and pending
 (ID, length, CRC32) triples, received bytes and prefix CRC32 as little-endian
 words. Zero IDs mean empty slots. Request 0x60 index 1 reports the active
 bulk burst payload limit (4,080 bytes at high speed, 60 bytes at full speed).
+Request 0x61 (vendor OUT, no data) stages one 4 KiB chunk into EP1 bulk IN from
+either the active screenshot capture (bit 15 of wIndex clear, 1,024 RLE words
+per chunk) or the published RAM bank (bit 15 set, 4,096 bytes per chunk),
+stalling if EP1 IN is still active or the ID/chunk is stale.
 Request 0x64 reads the published ID in wValue at a 64-byte packet index in
 wIndex. Request 0x63 swaps banks only when wValue names the pending upload
 and its length and running CRC32 match.

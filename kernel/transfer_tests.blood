@@ -97,3 +97,36 @@ test "high-speed multi-packet bursts advance by up to 4080 bytes and allow 60-by
     assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0x16340, 0) == 0)
     assert(s[1] == 1 && s[2] == 5080 && s[3] == expected_crc)
 }
+
+test "bulk_in_stage copies 4 KiB chunks from screenshot and published RAM bank" {
+    let s = [0u32; 9]
+    let b: Vec<u32> = Vec.with_capacity(4096)
+    for i in 0u32..4096 { b.push(0x10000000 + i) }
+    s[0] = 2048 // published bank offset
+    s[1] = 7    // published ID
+    s[2] = 4101 // 4096 + 5 bytes
+    let shot: Vec<u32> = Vec.with_capacity(1100)
+    shot.push(3)    // token
+    shot.push(1030) // 1024 + 6 RLE words
+    for i in 0u32..1098 { shot.push(0xaa000000 + i) }
+    let tx: Vec<u32> = Vec.with_capacity(1024)
+    for _ in 0..1024 { tx.push(0) }
+
+    // Screenshot chunk 0 (1024 words = 4096 bytes) and chunk 1 (6 words = 24 bytes).
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00036140, 0) == 4096
+    assert tx[0] == 0xaa000000 && tx[1023] == 0xaa0003ff
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00036140, 1) == 24
+    assert tx[0] == 0xaa000400 && tx[5] == 0xaa000405
+    // Stale token or out-of-range chunk rejected.
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00026140, 0) == 0
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00036140, 2) == 0
+
+    // Published RAM bank chunk 0 (4096 bytes) and chunk 1 (5 bytes).
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00076140, 0x8000) == 4096
+    assert tx[0] == 0x10000800 && tx[1023] == 0x10000bff
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00076140, 0x8001) == 5
+    assert tx[0] == 0x10000c00 && tx[1] == 0x10000c01
+    // Wrong published ID or out-of-range chunk rejected.
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00086140, 0x8000) == 0
+    assert bulk_in_stage(s[..], b.view_of(), shot.view_of(), mut tx.items.slice_mut(0, 1024), 0x00076140, 0x8002) == 0
+}
