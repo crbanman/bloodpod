@@ -7,22 +7,26 @@ second-generation iPod touch (N72AP).
 <p align="center">
   <a href="docs/screenshots/tour.gif"><picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/home.png">
-    <img src="docs/screenshots/tour.gif" width="160" alt="Tour from Home through Flux, Files, System and Console, ending with a cancelled restart">
+    <img src="docs/screenshots/tour.gif" width="480" alt="BloodPod opens the blood simulation in Flux, live CPU stats, Surge and the landscape platformer Suture">
   </picture></a>
+</p>
+
+This [tour](docs/screenshots/tour.gif) was captured over USB from the iPod.
+The two games, [Surge](apps/surge/) and [Suture](apps/suture/), were
+[installed in RAM](docs/operations/00_development.md#install-an-app-in-ram).
+
+<p align="center">
   <a href="docs/screenshots/deck.png"><img src="docs/screenshots/deck.png" width="160" alt="Deck with Stats, a live GPU panel and two example shortcuts"></a>
   <a href="docs/screenshots/files.png"><img src="docs/screenshots/files.png" width="160" alt="Files showing folders and files on the iPod’s System volume"></a>
   <a href="docs/screenshots/system.png"><img src="docs/screenshots/system.png" width="160" alt="System showing uptime, interrupts, USB, battery voltage and brightness controls"></a>
   <a href="docs/screenshots/console.png"><img src="docs/screenshots/console.png" width="160" alt="Console showing touch coordinates, the timer and all four hardware buttons"></a>
 </p>
 
-The [screen tour](docs/screenshots/tour.gif) uses 320 × 480 screenshots
-captured over USB from the iPod. Open any image to see it at full size.
-
 ## On the iPod
 
-- **[Home](docs/screenshots/home.png)** shows six tiles from the
-  [app registry](apps/registry.json). Press Home or tap **Home** in
-  the top right to leave an app.
+- **[Home](docs/screenshots/home.png)** shows six built-in tiles from the
+  [app registry](apps/registry.json) and up to two installed apps.
+  Press Home to leave any app.
 - **[Flux](docs/screenshots/flux.png)** simulates a pool of blood. Tap to
   scatter drops, drag to stir and lift to let them settle. Tap **Twist**
   to rotate a wire sculpture by hand and **Blood** to return. Volume
