@@ -87,12 +87,12 @@ check_frame
 source ../tests/transfer.gdb
 setup 0x425057c0 0x380000 56
 set $mem = (unsigned int*)$tx
-if $mem[0] != 128 * 1024 * 1024 || $mem[1] != 3 * 1024 * 1024 || $mem[2] != $end - $fb || $mem[3] != 4096
+if $mem[0] != 128 * 1024 * 1024 || $mem[1] != 11 * 1024 * 1024 || $mem[2] != $end - $fb || $mem[3] != 4096
     echo Wrong RAM, kernel or scanout size\n
     quit 1
 end
 set $reserved = $mem[4] + $mem[5] + $mem[6] + 3 * $mem[7] + $mem[8] + $mem[10] + $mem[12]
-if $mem[4] != (unsigned int)&touch_image + 4 - (unsigned int)&_start || $reserved != (unsigned int)&stack_top - (unsigned int)&_start
+if $mem[4] != (unsigned int)&touch_image + 4 - (unsigned int)&_start || $reserved != (unsigned int)&image_end - (unsigned int)&_start + (unsigned int)&stack_top - (unsigned int)&bss_start
     echo Kernel accounting missed or double-counted a reservation\n
     quit 1
 end

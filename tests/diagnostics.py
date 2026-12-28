@@ -443,7 +443,15 @@ reader["check_app"](image[:24] + b"CON1" + image[28:])
 reader["check_app"](image[:24] + b"SYS1" + image[28:])
 reader["check_app"](image[:24] + b"CPU1" + image[28:])
 reader["check_app"](image[:24] + b"FLX1" + image[28:])
-for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), image[:24] + b"CON2" + image[28:]):
+
+
+def sized_app(size, abi=2, words=16384):
+    return struct.pack("<4s7I", b"BPA1", abi, 0x08012000, size, 0x08012020, words, 0, 0) + bytes(size - 32)
+
+
+reader["check_app"](sized_app(262144))
+for bad in (image[:32], image[:-1], b"XXXX" + image[4:], image + bytes(8192), image[:24] + b"CON2" + image[28:],
+            sized_app(262148), sized_app(40, 1), sized_app(40, 2, 320), sized_app(40, 2, 16385)):
     try:
         reader["check_app"](bad)
         raise AssertionError("invalid app accepted")

@@ -50,7 +50,8 @@ app_slice:
     beq resume_dashboard
     ldr r0, =user_context
     ldr r1, =user_data
-    mov r2, #320              @ Five inputs, private state and display list
+    ldr r2, =app_slot
+    ldr r2, [r2, #20]         @ Validated word count, ABI 1 or 2
     stmia r0!, {r1,r2}
     mov r2, #0
     mov r3, #11
@@ -81,14 +82,18 @@ user_slice:
     cmp r0, #0
     bne resume_user
 
-    @ Initialize every user-visible register and the whole writable page.
-    ldr r0, =user_data
-    ldr r1, =user_stack_top
+    @ Clear both writable regions without touching the stack guard.
     mov r2, #0
+    .macro clear_region first, end
+    ldr r0, =\first
+    ldr r1, =\end
 1:
     str r2, [r0], #4
     cmp r0, r1
     blo 1b
+    .endm
+    clear_region user_data, user_guard
+    clear_region user_stack, user_stack_top
     ldr r0, =user_context
     mov r3, #13
 1:

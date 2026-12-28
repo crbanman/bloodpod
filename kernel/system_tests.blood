@@ -24,21 +24,22 @@ test "only a completed System step can spend a matching release, once" {
 }
 
 test "a preempted System call keeps its original tap and a failed frame cannot change brightness" {
+    let stack = [55u32; 4]
     let d = [0u32; 384]
     let state = [0u32; 17]
     let light = [0u32; 10]
     let touch = [0u32; 10]
     let log = empty_log()
     let page = [0u32; 1024]
-    let stage = [0u32; 2048]
-    let cache = [0u32; 6144]
+    let stage = [0u32; 1]
+    let cache = [0u32; 1]
     d[MAPPED] = SYSTEM_APP
     light[0] = 96
     log[LIGHT] = 96
     log[17] = 45
     state[5] = SYSTEM | MORE
     assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 1, 0,
-        touch[..], mut stage[..], [], cache[..], log[..]) == 2)
+        touch[..], mut stage[..], [], cache[..], log[..], mut stack[..]) == 2)
     assert(page[3] == 2 && page[14] == 4 && page[REQUEST] == 0 && state[5] == SYSTEM)
     page[REQUEST] = 2
     page[64] = 1
@@ -47,12 +48,12 @@ test "a preempted System call keeps its original tap and a failed frame cannot c
     log[17] = 47
     state[5] = SYSTEM | LESS
     assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 1, 0,
-        touch[..], mut stage[..], [], cache[..], log[..]) == 4)
+        touch[..], mut stage[..], [], cache[..], log[..], mut stack[..]) == 4)
     assert(page[3] == 2 && page[5] == 45 && light[0] == 96)
     assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
     assert(light[0] == 120)
     assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0,
-        touch[..], mut stage[..], [], cache[..], log[..]) == 2)
+        touch[..], mut stage[..], [], cache[..], log[..], mut stack[..]) == 2)
     assert(page[3] == 1 && page[5] == 47 && page[REQUEST] == 0)
     page[REQUEST] = 1
     page[64] = 1

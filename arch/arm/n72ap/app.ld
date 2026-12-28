@@ -4,11 +4,11 @@ ENTRY(app_main)
 SECTIONS {
     .image 0x08012000 : {
         LONG(0x31415042) /* BPA1 */
-        LONG(1)          /* panel ABI */
+        LONG(2)          /* shared prefix plus private workspace */
         LONG(ADDR(.image))
         LONG(SIZEOF(.image))
         LONG(app_main)
-        LONG(320)        /* words in the shared page slice */
+        LONG(user_words)
         LONG(app_kind)   /* registered slot tag */
         LONG(0)
         KEEP(*(.text.*_main))
@@ -16,7 +16,7 @@ SECTIONS {
         . = ALIGN(4);
     }
     ASSERT(app_main == ADDR(.image) + 32, "unexpected app entry")
-    ASSERT(SIZEOF(.image) <= 8192, "app exceeds the two-page slot")
+    ASSERT(SIZEOF(.image) <= app_bytes, "app exceeds the executable window")
     .data : { *(.data* .bss* COMMON) }
     ASSERT(SIZEOF(.data) == 0, "use the supplied page for app state")
     /DISCARD/ : { *(.ARM.exidx* .ARM.extab*) }

@@ -30,9 +30,11 @@ pairs the raw kernel with a minimal [device tree](../../arch/arm/n72ap/n72ap.dts
 The Linux OS tag selects the ARM calling convention. BloodPod ignores the incoming
 register arguments and uses a fixed board layout.
 
-The [linker](../../arch/arm/n72ap/kernel.ld) places the kernel and stack in a 3 MiB
-window at 0x08010000, clear of the low page, initial loader stack and staged FIT.
-The loader must leave that window free and enter in little-endian ARM supervisor
+The [linker](../../arch/arm/n72ap/kernel.ld) places the image in 3 MiB at
+0x08010000 and writable memory in 8 MiB at 0x0a000000. The low window ends
+before the loader stack at 0x08400000. The high window starts just past the
+16 MiB DFU target and ends below the loader at 0x0b000000.
+The loader must leave both windows free and enter in little-endian ARM supervisor
 mode with MMU and caches off. [Startup](../../arch/arm/n72ap/start.S) parks on a
 mode, endian or control register mismatch before initializing RAM.
 
@@ -128,33 +130,34 @@ Result 16 stops at the first unexplained difference.
 ## RAM and stacks
 
 The [board description](../../arch/arm/n72ap/n72ap.dts) declares 128 MiB,
-including a reserved low page and framebuffer. Only unused space above
-`stack_top` in the kernel window is available for growth. Leave the rest
-unmanaged, including the loader stack and FIT staging area. The linker
-counts alignment padding with the preceding reservation. Both FIT variants
-reserve the full touch buffer. BSS includes a 600 KiB back buffer, a
-separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
-RAM disk plus metadata and two 40 KiB translation tables with 8 KiB of
-alignment padding between them. The kernel window
-can span four 1 MiB regions. The kernel, display and peripherals together
-need up to 22 coarse tables. Reserve 24 per map for page alignment.
+including a reserved low page and framebuffer. Only the two linker windows
+are available for kernel growth. Unused space in each window and the gap
+between them remain unmapped. The loader copies only the low image. Both
+FIT variants reserve the full touch buffer. The high window holds BSS,
+app working memory, tables and stacks. BSS includes a 600 KiB back buffer,
+a separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
+RAM disk plus metadata and seven 256 KiB package slots. Each 48 KiB
+translation table supports up to 32 distinct 1 MiB regions, including
+device mappings.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build two maps
 using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
-Domain zero checks permissions. Four 4 KiB pages allow user access.
-One holds the probe and return stubs, two hold the active app, and one
-holds private data and a descending stack in writable, non-executable RAM.
+Domain zero checks permissions. User mode sees the 4 KiB probe and return
+stubs, the active 256 KiB code window, 64 KiB of writable data and a
+separate 16 KiB descending stack. A 4 KiB unmapped guard separates data
+from stack. Put alignment padding before user data so every writable user
+page is cleared on launch.
 All other mappings require privilege. Only text is executable. Text, constants, touch data and
 the tables are read-only.
 Startup invalidates both caches before enabling them. Code and its literal
-pools, the three privileged stacks and the app data/stack page are cacheable.
+pools, the three privileged stacks and the app workspace and stack are cacheable.
 Keep the CPU's write-back data private. Both maps leave staging, page
 tables, framebuffers and all USB, audio and GPU buffers uncached. Only the
 register pages used after startup are mapped, with strongly ordered
 accesses. DMA still uses physical addresses and is outside CPU protection.
 
-Startup checks translation, instruction caching and extended descriptors
+Startup checks translation, both caches and extended descriptors
 before starting the timer. A rejected map parks with status 6. Each
 descending stack has an unmapped 4 KiB page below it. Accessing one
 raises a data abort with the faulting PC and address. A large stack
@@ -239,12 +242,13 @@ inside the red button throughout.
 [System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
 [Flux](../../apps/flux/main.blood), [CPU Stats](../../apps/stats/main.blood),
 the [GPU dashboard](../../apps/dashboard/main.blood)
-and the isolation probe share one user context. Each bundled app has a read-only
-8 KiB slot in the boot image and a separate privileged RAM slot for an
-accepted replacement. The [foreground loop](../../kernel/foreground.blood)
-stages the selected image on a change of app. Only one app runs at a time.
-Every launch clears the writable page and the [dispatcher](../../arch/arm/n72ap/user.S)
-initializes all registers. The shell retains navigation and restart.
+and the isolation probe share one user context. The read-only boot bundle
+starts with one word offset per app followed by the unpadded packages.
+Each accepted replacement or install has a privileged RAM slot. The
+[foreground loop](../../kernel/foreground.blood) copies only the selected
+package into staging, clears the unused tail and switches maps. Only one
+app runs at a time. Every launch clears the workspace and stack and the
+[dispatcher](../../arch/arm/n72ap/user.S) initializes all registers. The shell retains navigation and restart.
 
 The [registry](../../apps/registry.json) binds each bundled package and entry
 symbol to a USB tag, a shell route and a set of services. The ordered
@@ -270,7 +274,9 @@ run in polling mode after the initial timer timeout. Uploaded apps
 require a working IRQ.
 
 The apps share [Blood services](../../apps/services/page.blood) backed
-by a 320-word page. The kernel freezes inputs for the duration of a call.
+by the first 320 words of the workspace. The kernel freezes inputs for
+the duration of a call. Words 320–16383 belong to the app and survive
+across calls. They never extend the drawing list or service grants.
 Console gets the button mask, filtered touch value, Timer F sample and
 touch status in words 0–3. System gets the pressed brightness button,
 uptime and released action in words 0, 2 and 3. Words 4–14 report timer,
@@ -357,9 +363,8 @@ can overlay it anywhere. The header stores n in its high byte. The low
   each 16-bit cell of a 65 × 65 lattice on the supervisor stack.
   It interpolates density and slope at each pixel. The
   [particle simulation](../../apps/flux/liquid.blood) runs in user mode.
-  The display list doubles as position storage. Words 22–62 and 233–319
-  hold two signed 14-bit velocities and the four low x bits displaced
-  by each falloff index. Switching to vectors reuses that space.
+  Flux stores Q8.8 positions and signed velocities in words 320–703,
+  separate from the published samples.
 - A mixed layer uses `0xa00000 | points`. The first 1–96 samples form a
   density field with extra shading for deep pools. The remaining 0–64
   samples draw foreground segments over it. The same lattice fits
@@ -382,13 +387,15 @@ consumes the tap. A denied request stops the app with code 12 and
 discards its frame.
 
 The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
-of up to 8192 bytes. Its eight little-endian words are `BPA1`, ABI 1,
-base 0x08012000, image bytes including header, entry 0x08012020, 320 slice
+of up to 256 KiB. Its eight little-endian words are `BPA1`, ABI 2,
+base 0x08012000, image bytes including header, entry 0x08012020, 16384 slice
 words, an app tag (zero for the dashboard, `CON1` for Console, `SYS1`
-for System, `CPU1` for Stats or `FLX1` for Flux) and a reserved zero. The
-[loader](../../kernel/app.blood) checks the
-published transfer ID, length, header and CRC32 before copying the image
-and clearing the rest of the privileged, execute-never staging window.
+for System, `CPU1` for Stats or `FLX1` for Flux) and a reserved zero.
+The [loader](../../kernel/app.blood) also accepts ABI 1 with exactly
+320 words. The dispatcher passes the checked length to the entry point.
+The loader checks the published transfer ID, length, header and CRC32
+before copying the image and clearing the rest of the privileged,
+execute-never staging window.
 CRC32 detects corruption. The tag identifies the app.
 Only trusted hosts may supply code.
 
@@ -402,8 +409,8 @@ The kernel validates the metadata and selects a matching or free slot
 after the bundle. Two slots have RAM backing only.
 On first-frame acceptance the shell publishes the icon and grants,
 invalidates both Home histories by revision and returns to Home.
-Removing a tag revokes its route and grants. Its backing bytes are
-overwritten on reuse.
+Removing a tag revokes its route and grants. Reuse replaces the header and
+payload. Bytes past the declared length stay private to the kernel.
 
 The boot map is an identity map. The alternate map exchanges the physical
 frames behind the active and staging windows, keeping permissions fixed.
@@ -411,9 +418,8 @@ With user mode stopped and IRQs masked, the dispatcher discards any saved
 call and cleans and invalidates the data cache before changing TTBR0.
 This preserves dirty stacks and discards literals from the old app
 before its pages become staging RAM. The dispatcher then invalidates
-the TLB and instruction cache. Neither
-map is ever writable after startup. The previous image stays available
-until the first valid display list. A failed trial switches back to the
+the TLB and instruction cache. Neither map is writable after startup.
+The previous image stays available until the first valid display list. A failed trial switches back to the
 prior map and drops the failed call's state. Only a successful first call
 updates that app's RAM slot.
 

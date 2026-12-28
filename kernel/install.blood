@@ -1,6 +1,5 @@
 // The last Home row holds two RAM-only grid apps. The accepted records
 // follow the display list and light grants in the diagnostics tail.
-priv const INSTALL_LIMIT: u32 = 2
 priv const TRIAL_GRANTS: u32 = LIGHT_GRANT+1
 priv const HOME_REVISION: u32 = TRIAL_GRANTS+1
 priv const INSTALL_MASK: u32 = HOME_REVISION+1
@@ -73,7 +72,7 @@ priv fn publish_install(mut d: [u32], mut state: [u32], image: [u32]) {
 }
 
 // Revoke the route and grants together. A subsequent install overwrites
-// the entire slot. Removing one tile never moves the other under a finger.
+// the saved header and payload. Removing one tile never moves the other.
 @overflow(wrap)
 priv fn remove_install(mut log: [u32], tag: u32) -> u32 {
     let stall = 0xffffffffu32

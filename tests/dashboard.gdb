@@ -15,8 +15,8 @@ set $deck[68] = 0x00f23259
 set $deck[69] = 1
 thbreak *app_main
 continue
-if $pc != (unsigned int)&app_main || ($cpsr & 0xff) != 0x50 || $r0 != (unsigned int)&user_data || $r1 != 320
-    echo Dashboard did not receive a private page in interruptible user mode\n
+if $pc != (unsigned int)&app_main || ($cpsr & 0xff) != 0x50 || $r0 != (unsigned int)&user_data || $r1 != 16384
+    echo Dashboard did not receive a private workspace in interruptible user mode\n
     quit 1
 end
 fire_tick 0
@@ -69,10 +69,15 @@ def tagged(name, tag):
     return data[:12] + struct.pack("<I", len(data)) + data[16:]
 def check_image(data):
     addr = int(gdb.parse_and_eval("(unsigned int)&app_slot"))
-    assert bytes(gdb.selected_inferior().read_memory(addr, len(data))) == data
+    # Also check the final page of both mappings after a shorter image.
+    ram = gdb.selected_inferior()
+    assert bytes(ram.read_memory(addr, len(data))) == data
+    assert bytes(ram.read_memory(addr + 262144 - 4, 4)) == data.ljust(262144, b"\0")[-4:]
 end
 define start_app
     set ((unsigned int*)&user_data)[60] = 0x12345678
+    set ((unsigned int*)&user_data)[16383] = 0xaabbccdd
+    set *(unsigned int*)&user_stack = 0x11223344
     set {unsigned int}$state = 1
     set {unsigned int}&diagnostics = 1
     set {unsigned int}$rx = 0x00017a40
@@ -83,6 +88,14 @@ define start_app
     continue
     if $pc != (unsigned int)&app_main || $deck[76] != 1 || *(unsigned int*)($r0 + 240) != 0 || ($cpsr & 31) != 16
         echo Expected a fresh user call for the new app\n
+        quit 1
+    end
+    if ((unsigned int*)&user_data)[16383] != 0 || *(unsigned int*)&user_stack != 0 || $sp != (unsigned int)&user_stack_top
+        echo Leaked workspace or stack across app launch\n
+        quit 1
+    end
+    if $r1 != ((unsigned int*)&transfer_banks)[5]
+        echo Wrong workspace length for app ABI\n
         quit 1
     end
     ack
@@ -104,7 +117,8 @@ end
 maintenance packet Qqemu.PhyMemMode:0
 python check_image(image)
 maintenance packet Qqemu.PhyMemMode:1
-python dashboard = tagged("dashboard", b"gpu!")
+# A full window carries a sentinel at the end of its last code page.
+python dashboard = tagged("dashboard", bytes(262144 - len(image) - 4) + b"gpu!")
 python publish_app(dashboard)
 start_app 0x20000000
 if $deck[73] != 2 || $deck[76] != 2 || $deck[80] == 0
@@ -113,7 +127,11 @@ if $deck[73] != 2 || $deck[76] != 2 || $deck[80] == 0
 end
 # The replacements must survive switching away, including the image
 # outside the current user mapping. Distinguish them from the bundles.
-python console = tagged("console", b"dbg!")
+# The Console only uses the original 320-word prefix. Check ABI 1 entry.
+python console = bytearray(tagged("console", b"dbg!"))
+python struct.pack_into("<I", console, 4, 1)
+python struct.pack_into("<I", console, 20, 320)
+python console = bytes(console)
 python publish_app(console)
 start_app 0x100
 set {unsigned int}$state = 0xffffffff

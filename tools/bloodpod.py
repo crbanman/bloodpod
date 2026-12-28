@@ -124,7 +124,7 @@ def put(fd, info, data):
     return result
 
 
-APP_LIMIT = 8192
+APP_LIMIT = 256 * 1024
 
 
 def registered_apps():
@@ -141,7 +141,8 @@ def check_app(data, install=False):
     if 32 < len(data) <= APP_LIMIT and len(data) % 4 == 0:
         header = struct.unpack_from("<4s5I4sI", data)
         tags = {a["tag"].encode().ljust(4, b"\0") for a in registered_apps()}
-        if header[1:6] == (1, 0x08012000, len(data), 0x08012020, 320):
+        if (header[2:5] == (0x08012000, len(data), 0x08012020)
+                and (header[1], header[5]) in ((1, 320), (2, 16384))):
             if not install and header[0] == b"BPA1" and header[6] in tags and header[7] == 0:
                 return
             if install and header[0] == b"BPA2" and len(data) > 32 + 56 and header[6] not in tags:
@@ -906,7 +907,7 @@ def memory(fd):
     if (reserved > window or window + display + low > ram or bss < display
             or any(peak > size or size == 0 for _, size, peak in stacks)):
         sys.exit("Invalid BloodPod memory report")
-    print(f"RAM {ram:,} bytes   kernel window {window:,}   unmanaged {ram - window - display - low:,}")
+    print(f"RAM {ram:,} bytes   kernel windows {window:,}   unmanaged {ram - window - display - low:,}")
     print(f"  framebuffer {display:,}   low page {low:,}")
     print(f"Kernel {reserved:,} reserved   {window - reserved:,} available")
     print(f"  image {image:,}   touch reserve {touch:,}   BSS {bss:,} "

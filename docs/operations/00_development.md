@@ -148,7 +148,10 @@ uppercase alphanumeric tag, a label of up to ten characters and matching
 `needs` in `app.json`. Supply an 11 × 11 `icon.txt` using `#` and `.`.
 Use `Display` with optional `Input`, `Timer`, `Frames`, `MultiTouch` (requires
 `Input`), `Fullscreen` and `Motion`. Leave the boot
-registry unchanged. The entire package must fit in 8 KiB.
+registry unchanged. The entire package, including artwork, must fit in
+256 KiB. ABI 2 apps receive a 64 KiB workspace and a separate 16 KiB
+stack. Use words 320–16383 for private state between calls. Switching
+apps clears that state. Older ABI 1 builds still receive 320 words.
 `make app APP=ink` builds locally. To install a prebuilt package, run
 `python3 tools/bloodpod.py install-app build/ink.app`.
 
@@ -360,14 +363,15 @@ edge. Screenshots read the framebuffer upstream of the display link.
 A panel fault persists until reboot. Save the full `display` line
 before restarting.
 
-`memory` reports bytes. Available space is inside the 3 MiB kernel window.
+`memory` reports bytes. Available space adds the unused portions of
+the 3 MiB image and 8 MiB work windows. Each must fit independently.
 SVC is the foreground stack. Peaks estimate the deepest word written since
 boot, including the diagnostic request itself. Untouched space in a stack
 frame can make the estimate low. The panic stack should read zero while
-USB is running. The three guard pages account for 12,288 bytes. BSS
-includes 84 KiB for both page tables and alignment, 512 KiB for USB transfers,
-768 KiB of RAM disk data, 56 KiB of app code slots and separate 600 KiB
-buffers for drawing and screenshots.
+USB is running. The three privileged guard pages account for 12,288 bytes.
+BSS includes both page tables, seven package slots, the user workspace,
+its stack and guard, USB transfers, the RAM disk and both display buffers
+for drawing and screenshots.
 
 In `mode=idle`, expect about 1,000 waits per second with the backlight on.
 After screen sleep the base rate drops to 125 per second. Brief periods

@@ -1,8 +1,12 @@
 ENTRY(_start)
+INCLUDE build/apps.ld
+app_words = app_bytes / 4;
 
 /* Leave the low page and the loader's stack at 0x08400000 alone. */
 MEMORY {
     kernel (rwx) : ORIGIN = 0x08010000, LENGTH = 3M
+    /* Beyond the 16 MiB DFU target and below the 0x0b000000 loader. */
+    work (rw) : ORIGIN = 0x0a000000, LENGTH = 8M
     display (rw) : ORIGIN = 0x0fc00000, LENGTH = 600K
 }
 
@@ -16,15 +20,16 @@ SECTIONS {
         . = user_text + 4K;
         app_slot = .;
         app_main = . + 32;
-        . = app_slot + 8K;
+        . = app_slot + app_bytes;
         app_staging = .;
-        . += 8K;
+        . += app_bytes;
         *(.text*)
         text_end = .;
         . = ALIGN(4K);
     } > kernel
     ASSERT(user_main >= user_text && user_main < user_text + 4K, "user entry outside user text")
     ASSERT(app_slot == 0x08012000, "app address must match app.ld")
+    ASSERT(app_staging + app_bytes <= 0x08100000, "app maps must share a coarse table")
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
     .note.gnu.build-id : ALIGN(4) { ro_start = .; build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
@@ -44,11 +49,11 @@ SECTIONS {
            private stack boundaries. RAM and low page follow n72ap.dts. */
         memory_layout = .;
         LONG(128M)
-        LONG(LENGTH(kernel))
+        LONG(LENGTH(kernel) + LENGTH(work))
         LONG(LENGTH(display))
         LONG(4K)
         LONG(touch_image + 4 - _start)
-        LONG(bss_start - (touch_image + 4))
+        LONG(image_end - (touch_image + 4))
         LONG(panic_guard - bss_start)
         LONG(guard_bytes)
         LONG(panic_guard)
@@ -72,6 +77,9 @@ SECTIONS {
         LONG(user_text)
         LONG(user_data)
         LONG(alt_tables)
+        LONG(image_end)
+        LONG(user_guard)
+        LONG(user_stack)
         layout_words = ABSOLUTE((. - page_layout) / 4);
     } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
@@ -80,7 +88,7 @@ SECTIONS {
     /* The private FIT replaces this final word with a length, then appends
        calibration words and the firmware stream before the zeroed BSS. */
     .touch : ALIGN(4) { touch_image = .; LONG(0); } > kernel
-    .touch_data (NOLOAD) : { . += 1024 + 48612; } > kernel
+    .touch_data (NOLOAD) : { . += 1024 + 48612; . = ALIGN(4K); image_end = .; } > kernel
     .bss (NOLOAD) : ALIGN(4K) {
         bss_start = .;
         *(.bss .bss.* COMMON)
@@ -88,7 +96,6 @@ SECTIONS {
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
-        override_words = ABSOLUTE(bundle_words + 2 * 2048);
         . += override_words * 4;
         transfer_state = .;
         . += 9 * 4;
@@ -116,19 +123,27 @@ SECTIONS {
         mbx_scratch = .;
         ASSERT((mbx_scratch & 0xfff) == 0, "MBX tables require page alignment")
         . += 16K;
-        /* Private user data and descending stack end at the table boundary. */
-        . = ALIGN(. + 4K, 16K) - 4K;
+        /* Put table alignment padding before user memory, keeping it
+           privileged. The guard separates workspace and descending stack. */
+        . = ALIGN(. + user_words * 4 + 4K, 16K) - user_words * 4 - 4K;
         user_data = .;
+        . += user_words * 4;
+        user_guard = .;
         . += 4K;
+        user_stack = .;
+        . += 16K;
         user_stack_top = .;
-        /* One 16 KiB first-level table and up to 24 coarse tables. */
+        user_stack_words = ABSOLUTE((. - user_stack) / 4);
+        /* One 16 KiB first-level table and up to 32 coarse tables. */
+        . = ALIGN(16K);
         page_tables = .;
-        . += 40K;
+        . += 48K;
         table_words = ABSOLUTE((. - page_tables) / 4);
         . = ALIGN(16K);
         alt_tables = .;
         . += table_words * 4;
-    } > kernel
+    } > work
+    ASSERT(user_stack_top == page_tables, "user stack mapping includes uncleared padding")
     stack_fill = 0xa5a5a5a5;
     guard_bytes = 4K;
     .stack (NOLOAD) : ALIGN(4K) {
@@ -144,7 +159,7 @@ SECTIONS {
         . += guard_bytes;
         . += 16K;
         stack_top = .;
-    } > kernel
+    } > work
 
     /* The loader owns scanout. Never include its bytes in an ELF load segment. */
     framebuffer = ORIGIN(display);

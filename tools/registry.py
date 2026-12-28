@@ -1,10 +1,14 @@
-"""Build the kernel slot table, link arguments and padded boot bundle in the same order."""
+"""Build the kernel slot table, link arguments and packed boot bundle in the same order."""
 import json
 from pathlib import Path
 import re
 import struct
 import subprocess
 import sys
+
+APP_BYTES = 256 * 1024
+DATA_WORDS = 16 * 1024
+INSTALL_LIMIT = 2
 
 ROUTES = {
     "home.console": ("CONSOLE", "0"),
@@ -21,7 +25,7 @@ def tag(app):
 
 
 def validate(apps):
-    if not 1 <= len(apps) <= 13:
+    if not 1 <= len(apps) <= 15 - INSTALL_LIMIT:
         sys.exit("Reserve two of the fifteen grid slots for RAM installs")
     routes = [a["route"] for a in apps if a["route"] != "grid"]
     if len(set(routes)) != len(routes):
@@ -88,8 +92,8 @@ def package(app, image):
         sys.exit("An installed app needs a visible icon")
     data = bytearray(image)
     data.extend(struct.pack("<12s11I", app["label"].ljust(12).encode("ascii"), *rows))
-    if len(data) > 8192:
-        sys.exit("App and Home artwork exceed 8192 bytes")
+    if len(data) > APP_BYTES:
+        sys.exit(f"App and Home artwork exceed {APP_BYTES} bytes")
     grants = sum(1 << SERVICES.index(service) for service in app["needs"])
     struct.pack_into("<4s", data, 0, b"BPA2")
     struct.pack_into("<I", data, 12, len(data))
@@ -128,6 +132,9 @@ def launcher(apps, home):
 
 def table(apps, home):
     rows = ["// Generated from apps/registry.json by make registry.",
+            f"priv const APP_BYTES: u32 = {APP_BYTES}",
+            f"priv const DATA_WORDS: u32 = {DATA_WORDS}",
+            f"priv const INSTALL_LIMIT: u32 = {INSTALL_LIMIT}",
             f"priv const APP_COUNT: u32 = {len(apps)}"]
     for i, app in enumerate(apps, 1):
         rows.append(f'priv const {app["name"].upper()}_APP: u32 = {i}')
@@ -153,19 +160,31 @@ def main(command, *args):
         bundled = next((a for a in apps if a["name"] == name), None)
         app = bundled or standalone(name, apps)
         if command == "link":
-            print(f'--defsym=app_main={app["entry"]} --defsym=app_kind={tag(app)}')
+            print(f'--defsym=app_main={app["entry"]} --defsym=app_kind={tag(app)} '
+                  f'--defsym=app_bytes={APP_BYTES} --defsym=user_words={DATA_WORDS}')
         else:
             image = Path(f"build/apps/{name}/image").read_bytes()
             if int.from_bytes(image[24:28], "little") != tag(app):
                 sys.exit("App tag changed during build")
             Path(f"build/{name}.app").write_bytes(image if bundled else package(app, image))
     elif command == "bundle":
+        # Offsets in words let the boot image carry only actual packages.
+        Path("build/apps.ld").write_text(
+            f"app_bytes = {APP_BYTES};\nuser_words = {DATA_WORDS};\n"
+            f"override_words = {(len(apps) + INSTALL_LIMIT) * APP_BYTES // 4};\n")
         with Path("build/apps.bundle").open("wb") as out:
+            offsets = []
+            out.write(bytes(4 * len(apps)))
             for app in apps:
                 data = Path(f'build/{app["name"]}.app').read_bytes()
-                if not 32 < len(data) <= 8192 or int.from_bytes(data[24:28], "little") != tag(app):
+                if (not 32 < len(data) <= APP_BYTES or len(data) % 4 or
+                        struct.unpack_from("<4s7I", data) !=
+                        (b"BPA1", 2, 0x08012000, len(data), 0x08012020, DATA_WORDS, tag(app), 0)):
                     sys.exit(f'Wrong image for {app["name"]}')
-                out.write(data.ljust(8192, b"\0"))
+                offsets.append(out.tell() // 4)
+                out.write(data)
+            out.seek(0)
+            out.write(struct.pack(f"<{len(apps)}I", *offsets))
     elif command == "generate":
         check_needs(apps)
         source = table(apps, registry["home"])

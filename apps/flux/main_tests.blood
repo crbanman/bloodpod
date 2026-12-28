@@ -1,5 +1,5 @@
 test "only a completed mode tap changes views and switching back reseeds the fluid" {
-    let p = [0u32; 320]
+    let p = [0u32; 704]
     for mode in [0u32, 1, 0] {
         p[1] = 0x81080199
         p[3] = 0
@@ -13,8 +13,8 @@ test "only a completed mode tap changes views and switching back reseeds the flu
 }
 
 test "stirring changes the fluid, lifting preserves momentum, and the densest list stays bounded" {
-    let p = [0u32; 320]
-    let idle = [0u32; 320]
+    let p = [0u32; 704]
+    let idle = [0u32; 704]
     for keys in [1u32, 0, 1, 0, 1, 0] {
         p[0] = keys
         idle[0] = keys
@@ -30,15 +30,15 @@ test "stirring changes the fluid, lifting preserves momentum, and the densest li
         p[3] = if i == 60 { 1 } else { 0 }
         let _ = flux_main(mut p[..])
         let _ = flux_main(mut idle[..])
-        assert(p[SHAPE] == 0 && p[65] == 0x80c00000 && 65+p[64] <= velocity_slot(41))
+        assert(p[SHAPE] == 0 && p[65] == 0x80c00000 && 65+p[64] <= POS)
         for j in 0u32..MAX_DROPS {
             let point = p[POS+j]
             let x = point >> 8 & 255
             let y = point >> 24
-            assert((point & 15) == (j*13 & 15) && x >= 16 && y >= 16 && x <= 239 && y <= 239)
-            let speed = p[velocity_slot(j)]
-            let u = signed_shift(speed << 14, 18)
-            let v = signed_shift(speed, 18)
+            assert(p[66+j] == (point & 0xfffffff0) | (j*13 & 15))
+            assert(x >= 16 && y >= 16 && x <= 239 && y <= 239)
+            let u = p[VX+j]
+            let v = p[VY+j]
             assert((u <= 3072 || u >= 0xfffff400) && (v <= 3072 || v >= 0xfffff400))
         }
         if i == 60 || i == 179 { assert(p[POS] != idle[POS]) }
@@ -46,7 +46,7 @@ test "stirring changes the fluid, lifting preserves momentum, and the densest li
 }
 
 test "switching out of a dense fluid frame respects the vector budget" {
-    let p = [0u32; 320]
+    let p = [0u32; 704]
     p[DENSITY] = 7
     p[1] = 0x81080199
     let _ = flux_main(mut p[..])
@@ -62,7 +62,7 @@ test "switching out of a dense fluid frame respects the vector budget" {
 }
 
 test "volume edges change the line budget once and the largest list fits" {
-    let p = [0u32; 320]
+    let p = [0u32; 704]
     p[SHAPE] = 1
     for keys in [1u32, 1, 0, 1, 0] {
         p[0] = keys
@@ -79,7 +79,7 @@ test "volume edges change the line budget once and the largest list fits" {
 }
 
 test "flip rate accounts for elapsed time, timer wrap and a long suspension" {
-    let p = [0u32; 320]
+    let p = [0u32; 704]
     p[4] = 0xffff0000
     p[5] = 0xfffffff0
     let _ = flux_main(mut p[..])
@@ -97,7 +97,7 @@ test "flip rate accounts for elapsed time, timer wrap and a long suspension" {
 }
 
 test "dragging up through zero keeps the turn inside its periodic range" {
-    let p = [0u32; 320]
+    let p = [0u32; 704]
     p[SHAPE] = 1
     for sample in [0x8094010eu32, 0x809400e6, 0x809400d6, 0] {
         p[1] = sample

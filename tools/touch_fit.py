@@ -49,8 +49,8 @@ def build(source, work, fmss=None):
             sys.exit("Missing NAND read program slot")
         kernel = kernel[:offset] + program + kernel[end:]
     image = kernel[:-4] + struct.pack("<257I", len(fw), *cal) + fw
-    if addr["_start"] + len(image) > addr["bss_start"]:
-        sys.exit("Private payload would overlap BSS")
+    if addr["_start"] + len(image) > addr["image_end"]:
+        sys.exit("Private payload exceeds reserved image space")
     (work / "bloodpod.bin").write_bytes(image)
     for name in ("bloodpod.its", "n72ap.dtb"):
         shutil.copy(Path("build") / name, work)

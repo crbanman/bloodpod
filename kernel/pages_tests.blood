@@ -12,10 +12,11 @@ test "identity map crosses a coarse table boundary and rejects overlaps or exhau
 }
 
 test "app maps exchange physical frames and keep staging privileged and execute-never" {
-    let layout = [0x08010000u32, 0x08018000, 0x08019000, 0x08020000, 0x08036000,
-        0x08038000, 0x0803a000, 0x0803f000, 0x0fc00000, 0x0fc96000, 0x08011000, 0x0801f000, 0x0802c000]
+    let layout = [0x08010000u32, 0x08098000, 0x0a000000, 0x0a420000, 0x0a438000,
+        0x0a43a000, 0x0a43c000, 0x0a441000, 0x0fc00000, 0x0fc96000, 0x08011000,
+        0x0a40b000, 0x0a42c000, 0x080b0000, 0x0a41b000, 0x0a41c000]
     for swap in 0u32..2 {
-        let tables = [0u32; 10240]
+        let tables = [0u32; 12288]
         assert(build_pages(mut tables[..], layout[..], swap) != 0)
         let base = if swap == 0 { layout[3] } else { layout[12] }
         let gpu = (tables[MBX >> 20] - base - 1) >> 2
@@ -24,18 +25,28 @@ test "app maps exchange physical frames and keep staging privileged and execute-
             let coarse = (tables[device >> 20] - base - 1) >> 2
             assert(tables[coarse] == device | 0x13 && tables[coarse+1] == 0)
         }
-        for i in 0u32..2 {
+        let pages = APP_BYTES/PAGE
+        for i in 0u32..pages {
             assert(tables[4096+18+i] == APP_BASE + swap*APP_BYTES + i*PAGE + 0x26e)
-            assert(tables[4096+20+i] == APP_BASE + (1-swap)*APP_BYTES + i*PAGE + 0x53)
+            assert(tables[4096+18+pages+i] == APP_BASE + (1-swap)*APP_BYTES + i*PAGE + 0x53)
         }
-        assert(tables[4096+30] == 0x0801e053 && tables[4096+31] == 0x0801f07f)
+        assert(tables[4096+176] == 0 && tables[0x84] == 0 && tables[0x90] == 0)
+        let work = (tables[0xa4] - base - 1) >> 2
+        assert(tables[work+10] == 0x0a40a053 && tables[work+11] == 0x0a40b07f)
+        assert(tables[work+26] == 0x0a41a07f && tables[work+27] == 0)
+        assert(tables[work+28] == 0x0a41c07f && tables[work+31] == 0x0a41f07f)
         for i in 4..7 {
-            let guard = (layout[i] - 0x08000000) >> 12
-            assert(tables[4096+guard] == 0)
-            assert(tables[4096+guard+1] == layout[i]+PAGE+0x5f)
+            let guard = (layout[i] - 0x0a400000) >> 12
+            assert(tables[work+guard] == 0)
+            assert(tables[work+guard+1] == layout[i]+PAGE+0x5f)
         }
         let display = (tables[layout[8] >> 20] - base - 1) >> 2
         assert(tables[display] == layout[8]+0x53)
-        assert(tables[4096+32] == layout[3]+0x253 && tables[4096+44] == layout[12]+0x253)
+        assert(tables[work+32] == layout[3]+0x253 && tables[work+44] == layout[12]+0x253)
     }
+    // The stack must end exactly at the tables. A gap would make
+    // uncleared padding accessible to every app.
+    layout[3] += 4*PAGE
+    let bad = [0u32; 12288]
+    assert(build_pages(mut bad[..], layout[..], 0) == 0)
 }

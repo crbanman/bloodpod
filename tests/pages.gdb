@@ -40,12 +40,18 @@ deny_store &app_slot
 deny_store &app_bundle
 
 # LDRT performs a load with user permissions even from supervisor mode.
-reenter
-continue
-set {unsigned int}$bad = 0xe4b01000
-set $r0 = (unsigned int)&packet
-set $pc = $bad
-check_abort 7 ((unsigned)&packet)
+define deny_user_load
+    reenter
+    continue
+    set {unsigned int}$bad = 0xe4b01000
+    set $r0 = (unsigned int)$arg0
+    set $pc = $bad
+    check_abort 7 ((unsigned)$arg0)
+end
+deny_user_load &packet
+deny_user_load &user_stack_top
+deny_user_load &app_staging
+deny_user_load &app_overrides
 
 # A real push across each boundary must fault before the next turn.
 # Substitute MOV SP, r0 and PUSH {r0} in the same test-only text slot
@@ -86,4 +92,8 @@ define deny_load
 end
 deny_load 0
 deny_load &stack_top
+deny_load &user_guard
+deny_load &image_end
+deny_load 0x08400000
+deny_load 0x09000000
 deny_load $end

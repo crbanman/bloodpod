@@ -288,7 +288,7 @@ launch_app:
     ldr r1, =DIAG_WORDS
     push {r0, r1}
     ldr r0, =app_staging
-    mov r1, #2048
+    ldr r1, =app_words
     push {r0, r1}
     ldr r2, =transfer_banks
     ldr r3, =transfer_words

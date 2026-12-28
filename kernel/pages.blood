@@ -28,10 +28,10 @@ priv fn map_pages(mut tables: [u32], base: u32, next: u32, start: u32, end: u32,
 }
 
 // Startup supplies a zeroed table and the linker's page boundaries.
-// Leave all unused RAM, including the three stack guards, unmapped.
+// Leave all unused RAM, including all four stack guards, unmapped.
 @export("build_pages")
 pub fn build_pages(mut tables: [u32], layout: [u32], swapped: u32) -> u32 {
-    if tables.len < 4096 || layout.len != 13 || swapped > 1 { return 0 }
+    if tables.len < 4096 || layout.len != 16 || swapped > 1 { return 0 }
     let base = if swapped == 0 { layout[3] } else { layout[12] }
     let ro = RAM_PAGE | READ_ONLY
     // TEX=001, C=B=1 is write-back, write-allocate. Keep DMA, display,
@@ -40,11 +40,15 @@ pub fn build_pages(mut tables: [u32], layout: [u32], swapped: u32) -> u32 {
     let data = RAM_PAGE | XN
     let stack = data | 12
     // APX:AP=110 is read-only at both levels. Only the user stack
-    // and private data page has AP=11 (user RW), always execute-never.
+    // and private workspace have AP=11 (user RW), always execute-never.
     let code = layout[10]
     let scratch = layout[11]
-    if code <= layout[0] || code >= layout[1] || scratch <= layout[2] || scratch >= layout[3] || layout[3] - scratch != PAGE { return 0 }
-    if code + PAGE != APP_BASE { return 0 }
+    let image_end = layout[13]
+    let guard = layout[14]
+    let user_stack = layout[15]
+    if code <= layout[0] || code + PAGE != APP_BASE || layout[1] <= APP_BASE+2*APP_BYTES ||
+        image_end > layout[2] || scratch <= layout[2] || guard != scratch + DATA_WORDS*4 ||
+        user_stack != guard+PAGE || user_stack+4*PAGE != layout[3] { return 0 }
     let next = map_pages(mut tables, base, 4096, layout[0], code, text)
     next = map_pages(mut tables, base, next, code, APP_BASE + APP_BYTES, 0x26e)
     next = map_pages(mut tables, base, next, APP_BASE + APP_BYTES, APP_BASE + 2*APP_BYTES, data)
@@ -52,15 +56,17 @@ pub fn build_pages(mut tables: [u32], layout: [u32], swapped: u32) -> u32 {
         // Both windows fit in the same coarse table. Keep permissions
         // attached to virtual addresses, swapping only physical frames.
         let first = ((tables[APP_BASE >> 20] - 1 - base) >> 2) + ((APP_BASE >> 12) & 255)
-        for i in first..(first+2) {
+        let pages = APP_BYTES/PAGE
+        for i in first..(first+pages) {
             tables[i] += APP_BYTES
-            tables[i+2] -= APP_BYTES
+            tables[i+pages] -= APP_BYTES
         }
     }
     next = map_pages(mut tables, base, next, APP_BASE + 2*APP_BYTES, layout[1], text)
-    next = map_pages(mut tables, base, next, layout[1], layout[2], ro | XN)
+    next = map_pages(mut tables, base, next, layout[1], image_end, ro | XN)
     next = map_pages(mut tables, base, next, layout[2], scratch, data)
-    next = map_pages(mut tables, base, next, scratch, layout[3], stack | 32)
+    next = map_pages(mut tables, base, next, scratch, guard, stack | 32)
+    next = map_pages(mut tables, base, next, user_stack, layout[3], stack | 32)
     next = map_pages(mut tables, base, next, layout[3], layout[4], ro | XN)
     for i in 4..7 {
         next = map_pages(mut tables, base, next, layout[i] + PAGE, layout[i + 1], stack)

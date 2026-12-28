@@ -39,14 +39,19 @@ priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
     1
 }
 
-// Copy the complete slot including padding. Uploaded images are already
-// zero-padded by load_app. No user-accessible pointer selects a bank.
-priv fn copy_slot(mut dst: [u32], at: u32, src: [u32], start: u32) {
-    let i = APP_BYTES/4
-    while i != 0 {
-        i -= 1
-        dst[at+i] = src[start+i]
-    }
+// The boot directory and accepted RAM packages are kernel-owned. Only
+// checked or linked headers reach here. Clear the rest of the executable
+// mapping so a short replacement cannot read any of the previous image.
+priv fn stage_image(mut dst: [u32], src: [u32], start: u32) {
+    let words = src[start+3]/4
+    for i in 0u32..words { dst[i] = src[start+i] }
+    for i in words..(APP_BYTES/4) { dst[i] = 0 }
+}
+
+// Iterating a mutable slice directly pulls in runtime TLS on ARM.
+priv fn clear_app_memory(mut words: [u32]) {
+    let end = words.len
+    while end != 0 { end -= 1; words[end] = 0 }
 }
 
 // Remember the submission counter, not the number of app calls. A busy
@@ -59,6 +64,7 @@ priv const FRAME_PAINT: u32 = PREVIOUS_APP+1
 pub fn app_turn(
     mut state: [u32], mut d: [u32], mut page: [u32], now: u32, timer: u32,
     dirty: u32, probe: u32, touch: [u32], mut staging: [u32], bundle: [u32], overrides: [u32], log: [u32],
+    mut stack: [u32],
 ) -> u32 {
     let draw = deck_poll(mut state, mut d, now)
     if state[HOME_EXTRAS] != d[INSTALL_MASK] {
@@ -114,9 +120,9 @@ pub fn app_turn(
         if !grid && d[PANEL_NEW] == 0 { return draw }
         if overrides[start] == 0 {
             if app > APP_COUNT { return stop_app(mut d, mut state, DENIED) }
-            copy_slot(mut staging, 0, bundle, start)
+            stage_image(mut staging, bundle, bundle[app-1])
         }
-        else { copy_slot(mut staging, 0, overrides, start) }
+        else { stage_image(mut staging, overrides, start) }
         d[MAPPED] = app
         d[PANEL_RUN] = 0
         d[PUBLISHED] = 0
@@ -128,8 +134,8 @@ pub fn app_turn(
     if run > 1 { return draw | 4 }
     if d[PANEL_NEW] == 0 && d[PANEL_TAP] == 0 { return draw }
     if run == 0 {
-        let end = page.len
-        while end != 0 { end -= 1; page[end] = 0 }
+        clear_app_memory(mut page)
+        clear_app_memory(mut stack)
         d[PANEL_RUN] = 1
     }
     page[REQUEST] = 0
@@ -278,7 +284,8 @@ pub fn app_result(
     }
     if !submit_request(mut d, state, mut light, page[REQUEST]) { return stop_app(mut d, mut state, DENIED) }
     if d[APP_RESULT] == TRIAL {
-        copy_slot(mut overrides, (d[MAPPED]-1)*(APP_BYTES/4), active, 0)
+        let start = (d[MAPPED]-1)*(APP_BYTES/4)
+        for i in 0u32..(active[3]/4) { overrides[start+i] = active[i] }
         d[APP_RESULT] = ACCEPTED
         if d[MAPPED] > APP_COUNT {
             publish_install(mut d, mut state, active)

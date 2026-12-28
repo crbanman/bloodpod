@@ -33,30 +33,31 @@ test "standalone packages cannot claim a system tag, a device service or malform
 }
 
 test "a failed update leaves the tile, grants and saved code together" {
+    let slot_words = (APP_BYTES/4).to_u64()
     let log = empty_log()
     let state = [0u32; 17]
-    let stage = [0u32; 2048]
-    let words = (APP_COUNT+INSTALL_LIMIT).to_u64() * (APP_BYTES/4).to_u64()
+    let stage = Vec.filled(slot_words, 0u32)
+    let words = (APP_COUNT+INSTALL_LIMIT).to_u64() * slot_words
     let saved = Vec.filled(words, 0u32)
     let page = [0u32; 320]
     let light = [0u32; 10]
     let image = sample_install()
     let upload = [0u32, 1, 92, packet_crc(0, image[..], 92)]
     let first = DECK_LOG+INSTALLED
-    assert(load_app(upload[..], image[..], mut stage[..], mut log[..], mut state[..], 1, 0) == 1)
+    assert(load_app(upload[..], image[..], mut stage.items.slice_mut(0, slot_words), mut log[..], mut state[..], 1, 0) == 1)
     assert(log[first] == 0 && state[HOME_EXTRAS] == 0)
     page[64] = 1
     page[65] = 16 | (82 << 9) | (65 << 24)
-    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage[..],
+    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage.view_of(),
         mut saved.items.slice_mut(0, words), mut light[..]) == 1)
     assert(state[5] == 0 && state[HOME_EXTRAS] == 1 && log[first] == image[6])
     image[7] = USE_DISPLAY
     image[8] = 42
     image[9] = 0x2057454e
     upload[3] = packet_crc(0, image[..], 92)
-    assert(load_app(upload[..], image[..], mut stage[..], mut log[..], mut state[..], 1, 0) == 1)
+    assert(load_app(upload[..], image[..], mut stage.items.slice_mut(0, slot_words), mut log[..], mut state[..], 1, 0) == 1)
     page[REQUEST] = 1
-    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage[..],
+    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage.view_of(),
         mut saved.items.slice_mut(0, words), mut light[..]) == (1 | REVERT))
     assert(log[first+1] == 3 && log[first+2] == 0x204b4e49 && saved[APP_COUNT*(APP_BYTES/4)+8] == 0xe12fff1e)
     assert(log[DECK_LOG+HOME_REVISION] == 1 && log[DECK_LOG+APP_RESULT] == DENIED)
