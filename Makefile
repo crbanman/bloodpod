@@ -7,6 +7,7 @@ include toolchain/uboot.mk
 # Clang 18 expands Blood's short target name differently from the emitted IR.
 ARM_TRIPLE := armv6kz-unknown-none-eabi
 ARM := --target=$(ARM_TRIPLE) -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
+ARM_APP := --target=$(ARM_TRIPLE) -mcpu=arm1176jzf-s -marm -mfloat-abi=softfp -mfpu=vfp
 BOARD := arch/arm/n72ap
 ifneq ($(wildcard .local/qemu/usr/bin/qemu-system-arm),)
 QEMU ?= env LD_LIBRARY_PATH=.local/qemu/usr/lib/x86_64-linux-gnu .local/qemu/usr/bin/qemu-system-arm
@@ -63,6 +64,7 @@ endif
 toolchain-test: $(ARM_BLOOD)
 	cd build/arm/src && blood test compiler/codegen/target_spec_tests.blood compiler/codegen/target_profile_tests.blood compiler/drive_core/target_tests.blood
 	cd build/arm/src && blood test compiler/llvm/llvm_p0_tls_cone_tests.blood -k "ARMv6 export cones" -k "closed-bundle cones"
+	cd build/arm/src && blood test compiler/emit/cc_tests.blood -k "propagate through emit_target_cpu_attrs"
 
 # Seal just the intrinsic declarations from the pinned checkout. The full
 # hosted sysroot brings runtime code and has a different compiler identity.
@@ -71,7 +73,7 @@ build/arm/casts/sysroot.k2: $(ARM_BLOOD) Makefile
 	mkdir -p build/arm/intrinsics/std
 	echo 'Workspace { members: ["std"] }' > build/arm/intrinsics/workspace.blood
 	echo 'Package { name: "std", trust: .Std, batches: [ Batch { name: "std", include: ["std/*.blood"] } ] }' > build/arm/intrinsics/std/package.blood
-	grep -E '^pub fn std\.(u[0-9]+\.to_u[0-9]+|u32\.to_i32|i32\.to_u32)\(.* = @intrinsic\("cast"\);$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
+	grep -E '^pub fn std\.((u[0-9]+\.to_u[0-9]+|u32\.to_i32|i32\.to_u32|(u32|i32)\.to_f(32|64)|f(32|64)\.to_(u32|i32|f32|f64))\(.* = @intrinsic\("cast"\)|f(32|64)\.(to_bits|from_bits)\(.* = @intrinsic\("bitcast"\)|f(32|64)\.(sqrt|abs)\(.* = @intrinsic\("f(32|64)_(sqrt|abs)"\));$$' build/arm/src/std/num.blood > build/arm/intrinsics/std/num.blood
 	cd build/arm/intrinsics && BLOOD_STD_STORE=0 ../blood build --std-store ../casts
 
 APP ?= dashboard
@@ -91,9 +93,9 @@ build/%.app: build/arm/casts/sysroot.k2 FORCE | registry
 	[[ '$*' =~ ^[a-z][a-z0-9_]*$$ && -f apps/$*/package.blood ]]
 	rm -rf build/apps/$*
 	mkdir -p build/apps/$*/obj
-	cd apps && BLOOD_STD_STORE=$(abspath build/arm/casts) ../build/arm/blood --db ../build/arm/$*-apps-store build $* \
+	cd apps && BLOOD_CPU=-mfpu=vfp BLOOD_STD_STORE=$(abspath build/arm/casts) ../build/arm/blood --db ../build/arm/$*-apps-store build $* \
 	    --target armv6-none-eabi --cdylib --emit-ir -o ../build/apps/$*/ir
-	cd build/apps/$*/obj && clang $(ARM) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
+	cd build/apps/$*/obj && clang $(ARM_APP) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/app.S -o build/apps/$*/obj/app.o
 	clang $(ARM) -c $(BOARD)/memset.S -o build/apps/$*/obj/memset.o
 	ld.lld -m armelf --gc-sections $$(python3 tools/registry.py link $*) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
@@ -165,7 +167,7 @@ define check_frames
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
 
-smoke: fit build/ink.app build/touch.app build/tilt.app build/surge.app build/suture.app build/arena.app
+smoke: fit build/ink.app build/touch.app build/tilt.app build/surge.app build/suture.app build/arena.app build/fpu.app
 	rm -f build/{contact,timeout,home,user-home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb && cmp marker.xrgb user-home.xrgb

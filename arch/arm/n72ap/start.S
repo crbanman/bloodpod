@@ -1,6 +1,7 @@
 #include "touch.h"
 .syntax unified
 .arm
+.fpu vfpv2
 .equ HISTORY_WORDS, 16 + 256  @ Per-buffer shell state and last Console list
 .equ EVENT_WORDS, 2 + 4 * 2   @ FIFO header and four events
 .section .text.boot, "ax"
@@ -105,6 +106,17 @@ write_control:
     tstne r0, #0x1000
     tstne r0, #(1 << 23)
     beq bad_mapping
+    @ Grant CP10/CP11 (VFP11) access, record FPSID, and keep FPEXC.EN clear so
+    @ kernel execution stays hardware-enforced integer-only.
+    mrc p15, 0, r0, c1, c0, 2
+    orr r0, r0, #(0xf << 20)
+    mcr p15, 0, r0, c1, c0, 2
+    mov r1, #0
+    mcr p15, 0, r1, c7, c5, 4      @ ISB before VFP system register access
+    vmrs r0, fpsid
+    ldr r2, =vfp_id
+    str r0, [r2]
+    vmsr fpexc, r1
     ldr r0, =phys_pool
     ldr r1, =phys_words
     bl phys_init
@@ -434,6 +446,9 @@ back_history:
     .space HISTORY_WORDS * 4
 .global boot_status
 boot_status:
+    .space 4
+.global vfp_id
+vfp_id:
     .space 4
 .global event_state, STATE_WORDS
 event_state:

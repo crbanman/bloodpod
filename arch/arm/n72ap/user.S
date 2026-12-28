@@ -1,5 +1,6 @@
 .syntax unified
 .arm
+.fpu vfpv2
 
 @ User entry stubs. No address comes from USB.
 .section .user, "ax"
@@ -34,6 +35,11 @@ app_done:
 .balign 4
 user_context:
     .space 17 * 4             @ r0-r14, PC, CPSR. Never mapped for the user.
+.balign 8
+.global user_vfp_context
+user_vfp_context:
+    .space 32 * 4             @ d0-d15 (128 bytes)
+    .space 4                  @ FPSCR (default 0x03000000 RunFast: DN|FZ)
 .global user_active
 user_active:
     .space 4
@@ -65,6 +71,7 @@ app_slice:
     ldr r3, =app_main
     mov r6, #0x150
     stm r0, {r1-r3, r6}
+    bl reset_vfp_context
 switch_app_space:
     mov r0, #0
     mcr p15, 0, r0, c13, c0, 1 @ CONTEXTIDR = 0 (kernel ASID)
@@ -112,12 +119,19 @@ user_slice:
     ldr r3, =user_main
     mov r4, #0x150            @ ARM user mode, A/F masked, IRQ enabled
     stm r0, {r1-r4}
+    bl reset_vfp_context
 
 resume_user:
     mov r1, #1
 enter_user:
     ldr r0, =user_active
     str r1, [r0]
+    mov r0, #0x40000000       @ FPEXC.EN = 1, clear EX/DEX
+    vmsr fpexc, r0
+    ldr r0, =user_vfp_context
+    vldmia r0!, {d0-d15}
+    ldr r1, [r0]
+    vmsr fpscr, r1
     ldr lr, =user_context
     ldr r0, [lr, #64]
     msr spsr_cxsf, r0
@@ -125,6 +139,20 @@ enter_user:
     nop
     ldr lr, [lr, #60]
     movs pc, lr
+
+@ Zero d0-d15 and configure VFP11 RunFast (DN|FZ) so subnormals flush cleanly
+@ in hardware without triggering VFP bounce traps on ARM1176JZF-S silicon.
+reset_vfp_context:
+    ldr r0, =user_vfp_context
+    mov r2, #0
+    mov r3, #32
+1:
+    str r2, [r0], #4
+    subs r3, r3, #1
+    bne 1b
+    mov r2, #0x03000000
+    str r2, [r0]
+    bx lr
 
 @ irq_entry has acknowledged the source and preserved the six volatile
 @ registers on the IRQ stack. Save the interrupted user bank, including
@@ -136,6 +164,15 @@ user_preempt:
     cmp r1, #1
     cmpne r1, #2
     bne panic_reserved
+    vmrs r0, fpexc
+    tst r0, #0x80000000       @ Pending VFP bounce? Fault user instead of trapping in IRQ
+    addne sp, sp, #24
+    movne r2, #4
+    bne return_to_kernel
+    ldr r1, =user_vfp_context
+    vstmia r1!, {d0-d15}
+    vmrs r0, fpscr
+    str r0, [r1]
     ldr r1, =user_context
     mrs r0, spsr
     str r0, [r1, #64]
@@ -182,6 +219,7 @@ return_to_kernel:
     ldr r3, [r0]
     mov r1, #0
     str r1, [r0]
+    vmsr fpexc, r1            @ Disable VFP11 (and clear any EX) in kernel mode
     cmp r3, #2
     bne slice_done
     @ Restore base kernel map and ASID 0 without flushing caches or other ASIDs.

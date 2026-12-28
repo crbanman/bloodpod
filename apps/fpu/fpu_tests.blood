@@ -1,0 +1,19 @@
+test "fpu VFP11 benchmark and identities succeed on host" {
+    let page: Vec<u32> = Vec.with_capacity(16384)
+    for _ in 0..16384 { page.push(0) }
+    assert fpu_main(mut page.items.slice_mut(0, 16384)) == 1
+    assert page[PASSES] == 1
+    assert page[OK] == 1
+    assert page[F32_BITS] != 0
+    assert page[F64_HIGH] != 0
+    assert page[MILLI] > 10000 && page[MILLI] < 5000000
+    let first_bits = page[F32_BITS]
+    // Repeating the same pass seed yields identical IEEE-754 bits.
+    assert vfp_bench_f32(512, 1).to_bits() == first_bits
+    // Tap advances to pass 2 with a distinct result.
+    page[3] = 1
+    assert fpu_main(mut page.items.slice_mut(0, 16384)) == 1
+    assert page[PASSES] == 2
+    assert page[OK] == 1
+    assert page[F32_BITS] != first_bits
+}

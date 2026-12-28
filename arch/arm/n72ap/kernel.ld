@@ -61,6 +61,7 @@ SECTIONS {
         LONG(stack_fill)
         LONG(dma_start - bss_start)
         LONG(user_data - dma_start)
+        LONG(vfp_id)
         memory_words = ABSOLUTE((. - memory_layout) / 4);
         /* Page-aligned boundaries for the identity map. */
         page_layout = .;

@@ -932,12 +932,13 @@ def memory(fd, probe=False):
         sys.exit("Invalid BloodPod memory report")
     pool = None
     try:
-        pool = struct.unpack("<10I", control(fd, 0x57, 0x4250, 1, 40))
+        raw_pool = control(fd, 0x57, 0x4250, 1, 44)
+        pool = struct.unpack("<11I", raw_pool) if len(raw_pool) == 44 else (*struct.unpack("<10I", raw_pool), 0)
     except OSError as exc:
         if exc.errno != errno.EPIPE:
             raise
     if pool:
-        total, used, peak, allocs, low_base, low_bytes, high_base, high_bytes, cached_bss, uncached_dma = pool
+        total, used, peak, allocs, low_base, low_bytes, high_base, high_bytes, cached_bss, uncached_dma, vfp_id = pool
         if (used > total or peak > total or low_bytes + high_bytes != total
                 or window + total + display + low > ram or cached_bss + uncached_dma > bss):
             sys.exit("Invalid BloodPod physical pool report")
@@ -946,6 +947,8 @@ def memory(fd, probe=False):
         print(f"  pool  {used:,} / {total:,} bytes used (peak {peak:,}, allocs {allocs})")
         print(f"  ranges  {low_bytes // (1024 * 1024)} MiB @ {low_base:08X} + {high_bytes // (1024 * 1024)} MiB @ {high_base:08X}")
         print(f"  framebuffer {display:,}   low page {low:,}")
+        if vfp_id:
+            print(f"  VFP11 FPSID {vfp_id:08X}")
         print(f"Kernel {reserved:,} reserved   {window - reserved:,} available")
         print(f"  image {image:,}   touch reserve {touch:,}   BSS {bss:,} "
               f"(cached {cached_bss:,}, DMA {uncached_dma:,})")

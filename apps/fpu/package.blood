@@ -1,0 +1,6 @@
+Package {
+    name: "fpu"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["fpu_main"] }
+}

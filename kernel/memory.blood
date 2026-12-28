@@ -16,7 +16,8 @@ pub fn memory_report(mut tx: [u32], layout: [u32], mut pool: [u32], index: u32) 
         tx[7] = PHYS_HIGH_PAGES * PAGE
         tx[8] = layout[13]
         tx[9] = layout[14]
-        return 40
+        provide { Board } { tx[10] = Board.read(layout[15]) }
+        return 44
     }
     if index == 2 {
         provide { Board } { return phys_probe(mut pool, mut tx) }

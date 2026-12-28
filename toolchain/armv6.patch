@@ -269,28 +269,45 @@ index 7f4146b..6de083c 100644
 +        compiler.TargetArch.Armv6 | compiler.TargetArch.Wasm32 => .None
      }
 diff --git a/compiler/emit/cc/ir.blood b/compiler/emit/cc/ir.blood
-index 7610535..2d3bdef 100644
+index 7610535..7e602f8 100644
 --- a/compiler/emit/cc/ir.blood
 +++ b/compiler/emit/cc/ir.blood
-@@ -9,2 +9,5 @@ pub fn emit_target_cpu_attrs(cc: CcIdentity) -> compiler.TargetCpuAttrs {
+@@ -9,2 +9,10 @@ pub fn emit_target_cpu_attrs(cc: CcIdentity) -> compiler.TargetCpuAttrs {
      let o = emit_llvm_options(cc)
 +    if compiler.target_from_triple(o.triple) is .Some(.Armv6Eabi) {
-+        return compiler.TargetCpuAttrs { cpu: "arm1176jzf-s", features: "+soft-float,+strict-align,-thumb-mode,-neon,-vfp2,-fpregs" }
++        let features = if cc.flags.contains("-mfpu=vfp") {
++            "+strict-align,-thumb-mode,-neon,-d32,+vfp2,+vfp2sp,+fp64,+fpregs"
++        } else {
++            "+soft-float,+strict-align,-thumb-mode,-neon,-vfp2,-fpregs"
++        }
++        return compiler.TargetCpuAttrs { cpu: "arm1176jzf-s", features }
 +    }
      if std.text.trim(o.triple) == "" { return compiler.TargetCpuAttrs {} }
 diff --git a/compiler/emit/cc/probe.blood b/compiler/emit/cc/probe.blood
-index d5f26dc..40f96ac 100644
+index d5f26dc..ff21a64 100644
 --- a/compiler/emit/cc/probe.blood
 +++ b/compiler/emit/cc/probe.blood
 @@ -309,2 +309,3 @@ priv fn cc_cross_arch_cpu_override_ok(target: str, ov: str) -> bool {
          compiler.TargetArch.X86_64 => cc_x86_64_cpu_override_ok(ov),
-+        compiler.TargetArch.Armv6 => false,
++        compiler.TargetArch.Armv6 => ov == "-mfpu=vfp",
          compiler.TargetArch.Wasm32 => emit_cc_cpu_flag_for(target, ov) is .Some(flag) && emit_wasm_feature_attr(flag) is .Some(_),
 @@ -453,3 +454,3 @@ priv fn cc_probe_native_cpu(cc_path: str, host: blood.drive_core.Target) -> Opti
          compiler.TargetArch.X86_64 => "-march=native",
 -        compiler.TargetArch.Wasm32 => return Option<NativeCpuSpec>.None,
 +        compiler.TargetArch.Armv6 | compiler.TargetArch.Wasm32 => return Option<NativeCpuSpec>.None,
      }
+diff --git a/compiler/emit/cc_tests.blood b/compiler/emit/cc_tests.blood
+index 927adb9..d14b2cd 100644
+--- a/compiler/emit/cc_tests.blood
++++ b/compiler/emit/cc_tests.blood
+@@ -7888,2 +7888,7 @@ test "x86-64 -mno-aes, -mno-sha, and -mno-pclmul propagate through emit_target_c
+     assert emit_target_cpu_attrs(CcIdentity { version: "clang", target: lx.clone(), flags: cc_identity_flags(.Release, lx, "-mno-pclmul", .Off) }).features == "-pclmul"
++    let armv6 = "armv6kz-unknown-none-eabi"
++    assert emit_target_cpu_attrs(CcIdentity { version: "clang", target: armv6.clone(), flags: [] }) == compiler.TargetCpuAttrs { cpu: "arm1176jzf-s", features: "+soft-float,+strict-align,-thumb-mode,-neon,-vfp2,-fpregs" }
++    assert emit_target_cpu_attrs(CcIdentity { version: "clang", target: armv6.clone(), flags: cc_identity_flags(.Release, armv6, "-mfpu=vfp", .Off) }) == compiler.TargetCpuAttrs { cpu: "arm1176jzf-s", features: "+strict-align,-thumb-mode,-neon,-d32,+vfp2,+vfp2sp,+fp64,+fpregs" }
++    assert cc_cross_arch_cpu_override_ok(armv6, "-mfpu=vfp")
++    assert !cc_cross_arch_cpu_override_ok(armv6, "-march=x86-64-v3")
+
 diff --git a/compiler/emit/shard/plan/scan.blood b/compiler/emit/shard/plan/scan.blood
 index c15506f..f923e99 100644
 --- a/compiler/emit/shard/plan/scan.blood

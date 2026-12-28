@@ -5,8 +5,12 @@
 The [local patch](../../toolchain/armv6.patch) adds a freestanding ARM1176 target to
 Blood 0.0.22. Blood emits 32-bit little-endian ARM IR. Clang must accept the target
 without overriding it. The build asks Blood for library exports so the board owns
-the entry point. The target sysroot contains unsigned integer casts and conversions
-between `u32` and `i32` from the pinned source. No host runtime or unwinding support is linked.
+the entry point. Kernel builds stay strictly soft-float (`+soft-float,-vfp2,-fpregs`),
+while user apps pass `BLOOD_CPU=-mfpu=vfp` and `-mfloat-abi=softfp -mfpu=vfp` so
+user floating-point code lowers directly to ARM1176 VFP11 (`VFPv2`, `d0..d15`)
+instructions while keeping the integer AAPCS32 ABI. The target sysroot seals
+integer casts, 32-bit integer/float casts, IEEE-754 bitcasts, and hardware `sqrt`/`abs`
+from the pinned source. No host runtime or unwinding support is linked.
 
 Keep the C boundary to integer scalars and slices. The patch refuses by-value C
 aggregates. Blood 0.0.22 shares its last OS selection bit between freestanding code
@@ -177,8 +181,9 @@ PC and address. A large stack adjustment can still skip the entire guard.
 USB request 0x57 index 0 returns 56 bytes. [Blood](../../kernel/memory.blood)
 copies the linker's byte counts and scans each stack from its low end
 while interrupts are masked. Only sizes and peaks leave the device.
-Index 1 returns 40 bytes with managed pool totals, usage, peak, allocation
-count, pool bounds and cached BSS vs uncached DMA byte counts. Index 2
+Index 1 returns 44 bytes with managed pool totals, usage, peak, allocation
+count, pool bounds, cached BSS vs uncached DMA byte counts, and the hardware
+VFP11 `FPSID` register captured at startup. Index 2
 runs a bounded read/write/free probe across both pools and returns 24 bytes.
 
 ## Timer interrupts, deadlines and the event loop
@@ -282,11 +287,20 @@ drawing bounds and requests. A USB replacement inherits its slot's
 grants for the duration of this boot.
 
 The dispatcher keeps the kernel continuation on the supervisor stack.
+At startup, [boot code](../../arch/arm/n72ap/start.S) grants CP10/CP11 access
+in `CPACR`, records `FPSID`, and leaves `FPEXC.EN` cleared so kernel execution
+remains hardware-enforced integer-only. Before entering user mode, the
+[dispatcher](../../arch/arm/n72ap/user.S) enables `FPEXC.EN` and loads `d0..d15`
+and `FPSCR` from `user_vfp_context` (zeroed with RunFast `DN|FZ = 0x03000000` on
+fresh calls so ARM1176JZF-S VFP11 flushes subnormals in hardware without bounce
+traps and never leaks registers across apps). On user preemption, the timer
+handler posts a tick and the dispatcher saves `r0..r14`, `PC`, `CPSR`, `d0..d15`,
+and `FPSCR` in privileged RAM (converting any pending `FPEXC.EX` into a contained
+user fault) before clearing `FPEXC.EN` on return to kernel mode.
 After polling devices, the kernel briefly unmasks IRQs before draining
 the event queue. This services a tick latched during painting or I/O
 without charging it to an app that has yet to resume.
-On a user IRQ, the timer handler posts a tick and the dispatcher saves
-r0–r14, PC and CPSR in privileged RAM. USB, touch and events run before
+USB, touch and events run before
 the next slice. Only the bundled versions of Console and System may
 run in polling mode after the initial timer timeout. Uploaded apps
 require a working IRQ.

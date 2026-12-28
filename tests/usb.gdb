@@ -111,14 +111,14 @@ if $mem[11] != 4096 || $mem[11] != $mem[10] || $mem[9] != 0
 end
 ack
 check_frame
-setup 0x425057c0 0x280001 40
+setup 0x425057c0 0x2c0001 44
 set $pool_used = $mem[1]
 if $mem[0] != 111 * 1024 * 1024 || $mem[1] == 0 || $mem[2] < $mem[1] || $mem[4] != 0x08400000 || $mem[5] != 28 * 1024 * 1024 || $mem[6] != 0x0a800000 || $mem[7] != 83 * 1024 * 1024
     echo Wrong physical pool layout report\n
     quit 1
 end
-if $mem[8] != (unsigned int)&dma_start - (unsigned int)&bss_start || $mem[9] != (unsigned int)&user_data - (unsigned int)&dma_start
-    echo Wrong cached BSS or uncached DMA byte count\n
+if $mem[8] != (unsigned int)&dma_start - (unsigned int)&bss_start || $mem[9] != (unsigned int)&user_data - (unsigned int)&dma_start || $mem[10] != *(unsigned int*)&vfp_id || ($mem[10] & 0xff000000) != 0x41000000
+    echo Wrong cached BSS, uncached DMA or VFP11 FPSID report\n
     quit 1
 end
 ack

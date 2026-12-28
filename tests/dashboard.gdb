@@ -325,6 +325,63 @@ if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_arena
     quit 1
 end
 
+# Standalone VFP11 app: runs f32/f64 + sqrt + RunFast subnormal probe in user mode,
+# then survives a timer IRQ preemption mid-VFP-loop with full d0-d15/FPSCR save/restore.
+set $pool_before_fpu = ((unsigned int*)&phys_pool)[1]
+python publish_app(open("fpu.app", "rb").read())
+start_app 0
+if $deck[76] != 2 || $shell[15] != 1
+    echo FPU app did not publish a Home tile\n
+    quit 1
+end
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+set $fpu_data = ((unsigned int*)&active_space)[2]
+if ((unsigned int*)$fpu_data)[320] != 1 || ((unsigned int*)$fpu_data)[321] != 1 || ((unsigned int*)$fpu_data)[325] != 0
+    echo VFP11 pass 1 failed or did not flush subnormal under RunFast\n
+    quit 1
+end
+set $fpu_p1_f32 = ((unsigned int*)$fpu_data)[322]
+set $fpu_p1_f64_lo = ((unsigned int*)$fpu_data)[323]
+set $fpu_p1_f64_hi = ((unsigned int*)$fpu_data)[324]
+# Tap to re-run pass 1 while preempting mid-VFP-loop (reset PASSES after touch-down).
+set {unsigned int}$rx = 0x00805a40
+set {unsigned int}($rx + 4) = 220
+set {unsigned int}($usbbase + 0x14) = 0x80000
+set {unsigned int}($usbbase + 0xb08) = 8
+expect_view 0x01000060
+ack
+set ((unsigned int*)$fpu_data)[320] = 0
+set {unsigned int}$rx = 0x42505d40
+set {unsigned int}($rx + 4) = 0
+set {unsigned int}($usbbase + 0x14) = 0x80000
+set {unsigned int}($usbbase + 0xb08) = 8
+thbreak *app_main
+continue
+# Step into the live VFP11 loop so d0-d15 hold active intermediate values.
+stepi 200
+fire_tick 0
+expect_view 0x60
+ack
+set $vfp_ctx = (unsigned int*)&user_vfp_context
+if ($vfp_ctx[32] & 0x03000000) != 0x03000000 || ($vfp_ctx[0] == 0 && $vfp_ctx[2] == 0 && $vfp_ctx[4] == 0 && $vfp_ctx[16] == 0)
+    echo VFP11 context save did not capture live registers or RunFast FPSCR\n
+    quit 1
+end
+# Preempted call must resume and match the uninterrupted pass 1 bits exactly.
+expect_view 0x60
+if ((unsigned int*)$fpu_data)[320] != 1 || ((unsigned int*)$fpu_data)[321] != 1 || ((unsigned int*)$fpu_data)[322] != $fpu_p1_f32 || ((unsigned int*)$fpu_data)[323] != $fpu_p1_f64_lo || ((unsigned int*)$fpu_data)[324] != $fpu_p1_f64_hi || ((unsigned int*)$fpu_data)[325] != 0
+    echo VFP11 state corrupted across timer IRQ preemption\n
+    quit 1
+end
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+grid_input 0x50467c40 0x3155 0
+if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_fpu
+    echo Removing FPU app leaked physical pages\n
+    quit 1
+end
+
 # The fullscreen app gets the former Home button, the far corner and
 # every pixel in between. The physical Home key still exits.
 python publish_app(open("touch.app", "rb").read())

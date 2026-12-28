@@ -1,0 +1,140 @@
+// Hardware VFP11 verification app: exercises single- and double-precision
+// arithmetic, sqrt, abs, RunFast subnormal flush-to-zero, and multi-register
+// live state across timer IRQ preemption.
+priv const PASSES: u32 = 320
+priv const OK: u32 = 321
+priv const F32_BITS: u32 = 322
+priv const F64_LOW: u32 = 323
+priv const F64_HIGH: u32 = 324
+priv const SUBNORM: u32 = 325
+priv const MILLI: u32 = 326
+
+priv fn hex(mut page: [u32], col: u32, row: u32, word: u32, style: u32) needs { Display } {
+    let digits = b"0123456789ABCDEF"
+    let value = word
+    for i in 0u32..8 {
+        cell(mut page, col + i, row, digits[value >> 28], style)
+        value = value << 4
+    }
+}
+
+priv fn dec(mut page: [u32], right: u32, row: u32, n: u32, style: u32) needs { Display } {
+    let digits = b"0123456789"
+    let left = n
+    for i in 0u32..8 {
+        cell(mut page, right - i, row, digits[left % 10], style)
+        left /= 10
+        if left == 0 { break }
+    }
+}
+
+// Keep eight single-precision and four double-precision lanes live across
+// 512 iterations so a preemption IRQ exercises full d0-d15 save/restore.
+priv fn vfp_bench_f32(iters: u32, seed: u32) -> f32 {
+    let bias = seed.to_f32() * 0.01f32
+    let a0: f32 = 1.0f32 + bias
+    let a1: f32 = 1.25f32 + bias
+    let a2: f32 = 1.5f32 + bias
+    let a3: f32 = 1.75f32 + bias
+    let a4: f32 = 2.0f32 + bias
+    let a5: f32 = 2.25f32 + bias
+    let a6: f32 = 2.5f32 + bias
+    let a7: f32 = 2.75f32 + bias
+    for i in 0u32..iters {
+        let step = (i + 1).to_f32() * 0.0005f32
+        a0 = (a0 * 0.998f32 + step + a1 * 0.001f32) / 1.0005f32
+        a1 = (a1 * 0.997f32 + step + a2 * 0.002f32) / 1.0004f32
+        a2 = (a2 * 0.996f32 + step + a3 * 0.003f32) / 1.0003f32
+        a3 = (a3 * 0.995f32 + step + a4 * 0.004f32) / 1.0002f32
+        a4 = (a4 * 0.994f32 + step + a5 * 0.005f32) / 1.0001f32
+        a5 = (a5 * 0.993f32 + step + a6 * 0.006f32) / 1.0005f32
+        a6 = (a6 * 0.992f32 + step + a7 * 0.007f32) / 1.0004f32
+        a7 = (a7 * 0.991f32 + step + a0 * 0.008f32) / 1.0003f32
+    }
+    let sum = (a0 + a1 + a2 + a3) + (a4 + a5 + a6 + a7)
+    (sum * sum + 1.0f32).sqrt().abs()
+}
+
+priv fn vfp_bench_f64(iters: u32, seed: u32) -> f64 {
+    let bias = seed.to_f64() * 0.001f64
+    let d0: f64 = 3.0f64 + bias
+    let d1: f64 = 4.0f64 + bias
+    let d2: f64 = 5.0f64 + bias
+    let d3: f64 = 6.0f64 + bias
+    for i in 0u32..iters {
+        let s = (i + 1).to_f64() * 0.00025f64
+        d0 = (d0 * 0.999f64 + s) / 1.0002f64
+        d1 = (d1 * 0.998f64 + d0 * 0.001f64) / 1.0001f64
+        d2 = (d2 * 0.997f64 + d1 * 0.002f64) / 1.0003f64
+        d3 = (d3 * 0.996f64 + d2 * 0.003f64) / 1.0002f64
+    }
+    (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3).sqrt()
+}
+
+// Under ARM1176JZF-S VFP11 RunFast (FZ=1, DN=1), multiplying two tiny normal
+// floats into the subnormal range flushes cleanly to +0.0 without a bounce trap.
+priv fn vfp_subnormal_probe(seed: u32) -> u32 {
+    let scale = (seed | 1).to_f32()
+    let tiny_a = (1.0e-20f32 * scale) / scale
+    let tiny_b = (1.0e-22f32 * scale) / scale
+    (tiny_a * tiny_b).to_bits()
+}
+
+priv fn run_checks(mut page: [u32], pass: u32) {
+    let f32_res = vfp_bench_f32(512, pass)
+    let f64_res = vfp_bench_f64(256, pass)
+    let f32_bits = f32_res.to_bits()
+    let f64_bits = f64_res.to_bits()
+    let subnorm = vfp_subnormal_probe(pass)
+    // Verify expected mathematical identities directly on VFP11.
+    let hyp = (3.0f32 * 3.0f32 + 4.0f32 * 4.0f32).sqrt()
+    let hyp64 = (5.0f64 * 5.0f64 + 12.0f64 * 12.0f64).sqrt()
+    let neg_abs = (-7.5f32).abs()
+    let milli = (f32_res * 1000.0f32).to_u32()
+    let ok = hyp == 5.0f32 && hyp64 == 13.0f64 && neg_abs == 7.5f32
+        && f32_res > 10.0f32 && f32_res < 5000.0f32
+        && f64_res > 2.0f64 && f64_res < 5000.0f64
+        && f32_bits != 0 && f64_bits != 0
+    page[PASSES] = pass
+    page[OK] = if ok { 1 } else { 0 }
+    page[F32_BITS] = f32_bits
+    page[F64_LOW] = (f64_bits & 0xffffffffu64).to_u32()
+    page[F64_HIGH] = (f64_bits >> 32).to_u32()
+    page[SUBNORM] = subnorm
+    page[MILLI] = milli
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Display, Input } {
+    let tapped = Input.action(page) != 0
+    if page[PASSES] == 0 || tapped {
+        run_checks(mut page, page[PASSES] + 1)
+    }
+    page[64] = 0
+    line(mut page, 3, b"vfp11                   ", MUTED)
+    if page[OK] == 1 {
+        line(mut page, 3, b"vfp11                 OK", GREEN)
+    } else {
+        line(mut page, 3, b"vfp11               FAIL", RED)
+    }
+    line(mut page, 5, b"passes                  ", MUTED)
+    dec(mut page, 23, 5, page[PASSES], GOLD)
+    line(mut page, 7, b"f32                     ", MUTED)
+    hex(mut page, 16, 7, page[F32_BITS], TEXT)
+    line(mut page, 9, b"f64 hi                  ", MUTED)
+    hex(mut page, 16, 9, page[F64_HIGH], TEXT)
+    line(mut page, 11, b"f64 lo                  ", MUTED)
+    hex(mut page, 16, 11, page[F64_LOW], TEXT)
+    line(mut page, 13, b"subnorm                 ", MUTED)
+    hex(mut page, 16, 13, page[SUBNORM], if page[SUBNORM] == 0 { GREEN } else { GOLD })
+    line(mut page, 15, b"sum x1000               ", MUTED)
+    dec(mut page, 23, 15, page[MILLI], TEXT)
+    line(mut page, 18, b"tap to run next pass    ", MUTED)
+}
+
+@export("fpu_main")
+pub fn fpu_main(mut page: [u32]) -> u32 {
+    if page.len < 16384 { return 0 }
+    provide { Display.Page, Input.Page } { update(mut page) }
+    1
+}
