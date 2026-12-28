@@ -20,12 +20,12 @@ priv const USE_GPU: u32 = 2048
 priv const USE_AUDIO: u32 = 4096
 priv const USE_SURFACE: u32 = 8192
 priv const ARENA_SHIFT: u32 = 16
-priv const ARENA_MASK: u32 = 63 << 16
+priv const ARENA_MASK: u32 = 127 << 16
 priv const APP_GRANTS: u32 = 16 // event_state word for the current input route
 
 priv fn arena_mib_for(grants: u32) -> u32 {
     if grants & USE_ARENA == 0 { return 0 }
-    let n = (grants >> ARENA_SHIFT) & 63
+    let n = (grants >> ARENA_SHIFT) & 127
     if n == 0 { 1 } else { n }
 }
 

@@ -26,7 +26,7 @@ priv fn install_slot(image: [u32], d: [u32]) -> u32 {
     let arena_bits = grants & ARENA_MASK
     if image.len <= 8+ART_WORDS || tagged_slot(tag) != 0 ||
         base_grants & USE_DISPLAY == 0 || base_grants & allowed != base_grants ||
-        (arena_bits != 0 && base_grants & USE_ARENA == 0) ||
+        (arena_bits != 0 && (base_grants & USE_ARENA == 0 || (arena_bits >> ARENA_SHIFT) > ARENA_MAX_MIB)) ||
         (base_grants & USE_GPU != 0 && base_grants & (USE_FRAMES | USE_FULLSCREEN) != (USE_FRAMES | USE_FULLSCREEN)) ||
         (base_grants & USE_AUDIO != 0 && base_grants & (USE_FRAMES | USE_INPUT) != (USE_FRAMES | USE_INPUT)) ||
         (base_grants & USE_SURFACE != 0 && base_grants & (USE_FRAMES | USE_FULLSCREEN | USE_ARENA) != (USE_FRAMES | USE_FULLSCREEN | USE_ARENA)) ||

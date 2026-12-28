@@ -3,6 +3,7 @@
 priv const LIGHT_PENDING: u32 = PUBLISHED+256
 priv const LIGHT_GRANT: u32 = LIGHT_PENDING+1
 priv const REQUEST: u32 = 63
+priv const REQUEST_CONTINUE: u32 = 3
 priv const DENIED: u32 = 12
 
 priv fn system_snapshot(mut page: [u32], touch: [u32], log: [u32]) {

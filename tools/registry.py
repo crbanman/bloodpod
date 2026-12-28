@@ -79,14 +79,20 @@ def standalone(name, apps):
         sys.exit(f"No standalone manifest at {manifest}")
     app = json.loads(manifest.read_text())
     keys = set(app)
-    if not {"label", "tag", "needs"} <= keys or keys - {"label", "tag", "needs", "arena_mib"} or not isinstance(app["needs"], list):
-        sys.exit(f"Expected label, tag, needs and optional arena_mib in {manifest}")
+    if not {"label", "tag", "needs"} <= keys or keys - {"label", "tag", "needs", "arena_mib", "opt", "arena_slice"} or not isinstance(app["needs"], list):
+        sys.exit(f"Expected label, tag, needs and optional arena_mib/opt/arena_slice in {manifest}")
     arena_mib = app.get("arena_mib", 0)
-    if not isinstance(arena_mib, int) or isinstance(arena_mib, bool) or not 0 <= arena_mib <= 63:
+    if not isinstance(arena_mib, int) or isinstance(arena_mib, bool) or not 0 <= arena_mib <= 82:
         sys.exit(f"Invalid arena_mib in {manifest}")
-    if arena_mib and "Arena" not in app["needs"]:
-        sys.exit(f"arena_mib requires Arena grant in {manifest}")
-    app.update(name=name, route="grid", entry=f"{name}_main", arena_mib=arena_mib)
+    opt = app.get("opt", "Oz")
+    if opt not in ("Oz", "O2"):
+        sys.exit(f"Invalid opt in {manifest}")
+    arena_slice = app.get("arena_slice", False)
+    if not isinstance(arena_slice, bool):
+        sys.exit(f"Invalid arena_slice in {manifest}")
+    if (arena_mib or arena_slice) and "Arena" not in app["needs"]:
+        sys.exit(f"arena_mib/arena_slice requires Arena grant in {manifest}")
+    app.update(name=name, route="grid", entry=f"{name}_main", arena_mib=arena_mib, opt=opt, arena_slice=arena_slice)
     validate([app])
     if (not app["tag"] or app["tag"] in {a["tag"] for a in apps}
             or not re.fullmatch("[A-Z0-9][A-Z0-9 ]{0,9}", app["label"])):
@@ -165,13 +171,19 @@ def main(command, *args):
     validate(apps)
     if command == "names":
         print(*(app["name"] for app in apps))
-    elif command in ("link", "pack"):
+    elif command in ("link", "pack", "opt"):
         name = args[0]
         bundled = next((a for a in apps if a["name"] == name), None)
         app = bundled or standalone(name, apps)
-        if command == "link":
-            print(f'--defsym=app_main={app["entry"]} --defsym=app_kind={tag(app)} '
-                  f'--defsym=app_bytes={APP_BYTES} --defsym=user_words={DATA_WORDS}')
+        if command == "opt":
+            print(app.get("opt", "Oz"))
+        elif command == "link":
+            if app.get("arena_slice"):
+                print(f'--defsym=app_main=app_arena_trampoline --defsym=arena_app_main={app["entry"]} '
+                      f'--defsym=app_kind={tag(app)} --defsym=app_bytes={APP_BYTES} --defsym=user_words={DATA_WORDS}')
+            else:
+                print(f'--defsym=app_main={app["entry"]} --defsym=app_kind={tag(app)} '
+                      f'--defsym=app_bytes={APP_BYTES} --defsym=user_words={DATA_WORDS}')
         else:
             image = Path(f"build/apps/{name}/image").read_bytes()
             if int.from_bytes(image[24:28], "little") != tag(app):

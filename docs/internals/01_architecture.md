@@ -440,13 +440,17 @@ to scanout, devices and kernel state. A fault, invalid list
 or eighth preemption returns to Home for Console and System or the Deck
 grid for the dashboard.
 
-The same SVC submits word 63 (0 for no request, 1 for dimmer, 2 for
-brighter). Blood `needs` declarations describe service use. The
+The same SVC submits word 63 (`0` for no request, `1` for dimmer, `2` for
+brighter, or `3` for cooperative compute continuation). Blood `needs`
+declarations describe service use. The
 [kernel](../../kernel/system.blood) enforces access after validating
 the whole list. Only foreground System with the power menu closed
-can request a step. The direction must match a completed tap saved in
+can request a brightness step. The direction must match a completed tap saved in
 privileged memory for this call, even across preemption. Returning
-consumes the tap. A denied request stops the app with code 12 and
+consumes the tap. Foreground apps with `Frames` (after their initial trial frame)
+may submit `3` (`REQUEST_CONTINUE`) to skip redundant scanout/VSync WFI waits
+and resume their next compute slice as soon as the event loop has serviced
+touch, USB and audio. A denied request stops the app with code 12 and
 discards its frame.
 
 The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
@@ -468,12 +472,15 @@ Only trusted hosts may supply code.
 ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
 Word 7 requests Display (1) and optionally Input (2), Timer (4),
 Frames (64), MultiTouch (128, requires Input), Fullscreen (256), Motion (512),
-Arena (1024, with requested size `1..63` MiB in bits 16–21; `0` defaults
+Arena (1024, with requested size `1..82` MiB in bits 16–22; `0` defaults
 to 1 MiB), Gpu (2048, requires Frames and Fullscreen), Audio (4096,
 requires Frames and Input) and Surface (8192, requires Frames, Fullscreen
 and Arena). Apps with [Arena](../../apps/services/arena.blood) receive a
 private, execute-never, write-back cached 1 MiB-section mapping starting at
-virtual `0x40000000` (with base and byte length in snapshot words 19–20).
+virtual `0x40000000` (with base and byte length in snapshot words 19–20;
+apps opting into `arena_slice` enter through a 4-instruction
+`app_arena_trampoline` in [app.S](../../arch/arm/n72ap/app.S) that reads words
+19–20 and passes the Arena as a bounds-checked `[u32]` slice to `main`).
 The size includes a 56-byte trailer with a space-padded 12-byte label
 (ten visible characters) and eleven 32-bit icon rows (bit 10 on the left).
 The kernel validates the metadata and selects a matching or free slot
@@ -845,7 +852,7 @@ After touch startup, [Blood](../../kernel/usb_init.blood) brings up
 the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-otg-phy.c)
 and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
 control endpoint zero, bulk OUT endpoint two and bulk IN endpoint one. DMA is
-confined to two 64-byte control buffers, a 4 KiB bulk OUT buffer (up to 8
+confined to two 64-byte control buffers, a 32 KiB bulk OUT buffer (up to 64
 high-speed 512-byte packets per DMA transfer, or one 64-byte packet at full
 speed) and a 4 KiB bulk IN buffer backed by dedicated TxFIFO 1 (3 KiB).
 This assumes identity mapping and uncached buffers. Clock and controller
@@ -884,6 +891,17 @@ packets advance the prefix. A USB reset drops the pending DMA transaction
 and preserves completed packets. A kernel restart clears both IDs. CRC32
 uses a 4-bit nibble lookup table to detect transmission errors without
 providing authentication.
+
+[Direct Arena streaming](../../kernel/arena_upload.blood) reuses EP2's 32 KiB
+high-speed DMA buffer to write multi-megabyte assets directly into a resident
+app's Arena at sustained high-speed rates (~4.5 MiB/s) without copying through
+the 256 KiB RAM transfer banks. A 20-byte `BPDA` header packet (`0x41445042`,
+target slot, arena byte offset, byte length and expected CRC32) arms a
+streaming session that accepts raw 32 KiB bursts directly into the validated
+physical Arena range while updating a running CRC32. Vendor IN `0x62` returns
+the 48-byte `BPDA` session status (state, slot, offset, length, received,
+running CRC32, expected CRC32, error code and session ID); vendor OUT `0x62`
+with `wValue = 0x4250, wIndex = 1` aborts an active upload.
 
 [Named file commands](../../kernel/disk_usb.blood) use a 64-byte EP2 packet
 starting with 0x3144fff0, outside the upload packet range. Each command

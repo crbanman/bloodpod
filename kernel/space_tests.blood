@@ -111,6 +111,13 @@ test "per-app address spaces map isolated code, workspace, stack and multi-MiB a
         space_destroy(mut spaces[..], mut pool[..], 0)
         space_destroy(mut spaces[..], mut pool[..], 1)
         assert(pool[1] == 0)
+
+        // Verify large 82 MiB Arena allocation from Pool 1 and 83 MiB rejection.
+        assert(!space_create(mut spaces[..], mut pool[..], layout[..], 0, img[..], 0, 83))
+        assert(space_create(mut spaces[..], mut pool[..], layout[..], 0, img[..], 0, 82))
+        assert(spaces[b0 + SP_ARENA] == PHYS_HIGH_BASE && spaces[b0 + SP_ARENA_MIB] == 82)
+        space_destroy(mut spaces[..], mut pool[..], 0)
+        assert(pool[1] == 0)
     }
     let _ = mem.into_inner()
 }

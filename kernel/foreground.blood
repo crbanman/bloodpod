@@ -286,6 +286,16 @@ priv fn app_result_gpu(
     if result != 1 { return stop_app(mut d, mut state, result, mut spaces, mut pool) }
     let spec = foreground_spec(d[MAPPED], d)
     if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED, mut spaces, mut pool) }
+    // Cooperative compute continuation: a USE_FRAMES grid app may yield back to the
+    // kernel to service touch/USB/audio and resume immediately without a 60 Hz repaint.
+    if page[REQUEST] == REQUEST_CONTINUE {
+        if d[APP_RESULT] == TRIAL || spec.grants & USE_FRAMES == 0 || spec.screen & GRID_SLOT == 0 {
+            return stop_app(mut d, mut state, DENIED, mut spaces, mut pool)
+        }
+        d[PANEL_RUN] = 1
+        d[PANEL_NEW] = 1
+        return 2
+    }
     let has_gpu = false
     if spec.grants & USE_GPU != 0 {
         let sp_slot = if d[APP_RESULT] == TRIAL { TRIAL_SLOT } else { d[MAPPED] - 1 }

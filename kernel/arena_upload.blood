@@ -1,0 +1,143 @@
+// Direct high-speed USB EP2 bulk OUT streaming into a resident app's private Arena.
+// Allows multi-MiB payloads (up to 82 MiB, e.g. quantized LLM weights) to stream
+// directly into an isolated AppSpace Arena in 32 KiB DMA bursts without touching the
+// fixed 256 KiB transfer_banks. Every write is bounds-checked against the resident
+// space's physical Arena and generation so destroyed spaces are never written.
+priv const AU_WORDS: u32 = 12
+priv const AU_STATE: u32 = 0       // 0 idle, 1 active, 2 ok, 3 crc_err, 4 aborted
+priv const AU_SLOT: u32 = 1        // 0-based space_table slot
+priv const AU_GEN: u32 = 2         // space_table SP_GEN at start
+priv const AU_PHYS: u32 = 3        // physical base of target arena
+priv const AU_CAP: u32 = 4         // total byte capacity of target arena
+priv const AU_OFFSET: u32 = 5      // target byte offset inside arena
+priv const AU_LEN: u32 = 6         // target byte length
+priv const AU_EXPECT_CRC: u32 = 7  // expected CRC32
+priv const AU_RECV: u32 = 8        // bytes received so far
+priv const AU_CRC: u32 = 9         // running CRC32
+priv const AU_DONE_GEN: u32 = 10   // monotonic counter incremented on completed uploads
+priv const AU_LAST_LEN: u32 = 11   // length of last completed upload
+
+priv const AU_MAGIC_HDR: u32 = 0x41445042 // "BPDA"
+priv const AU_MAGIC_REP: u32 = 0x31555042 // "BPU1"
+priv const AU_MAX_BURST: u32 = 32768
+
+priv fn arena_upload_space_valid(st: [u32], spaces: [u32]) -> bool {
+    let slot = st[AU_SLOT]
+    if !space_resident(spaces, slot) { return false }
+    let base = space_base(slot)
+    spaces[base + SP_GEN] == st[AU_GEN] &&
+        spaces[base + SP_ARENA] == st[AU_PHYS] &&
+        spaces[base + SP_ARENA_MIB] * 0x100000 == st[AU_CAP]
+}
+
+@export("arena_upload_report")
+pub fn arena_upload_report(st: [u32], mut tx: [u32]) -> u32 {
+    if st.len < AU_WORDS.to_u64() || tx.len < 8 { return 0 }
+    tx[0] = AU_MAGIC_REP
+    tx[1] = st[AU_STATE]
+    tx[2] = st[AU_SLOT]
+    tx[3] = st[AU_CAP]
+    tx[4] = st[AU_LEN]
+    tx[5] = st[AU_RECV]
+    tx[6] = st[AU_CRC]
+    tx[7] = st[AU_DONE_GEN]
+    32
+}
+
+@export("arena_upload_abort")
+pub fn arena_upload_abort(mut st: [u32]) {
+    if st.len < AU_WORDS.to_u64() { return }
+    if st[AU_STATE] == 1 { st[AU_STATE] = 4 }
+}
+
+// Byte count to arm on EP2 OUT for the next bulk transfer (0 means normal 4 KiB/64 B mode).
+@export("arena_upload_arm_bytes")
+pub fn arena_upload_arm_bytes(st: [u32], full_speed: u32) -> u32 {
+    if st.len < AU_WORDS.to_u64() || st[AU_STATE] != 1 { return 0 }
+    let rem = if st[AU_RECV] < st[AU_LEN] { st[AU_LEN] - st[AU_RECV] } else { 0u32 }
+    if rem == 0 { return 0 }
+    let cap = if full_speed != 0 { 64u32 } else { AU_MAX_BURST }
+    if rem < cap { rem } else { cap }
+}
+
+// Handle an incoming EP2 OUT bulk packet when starting or continuing a direct Arena upload.
+// Returns: 0 = not an arena upload (fall through to usb_transfer),
+//          1 = handled and stream ended/aborted (rearm normal mode),
+//          2 = handled and stream active (rearm arena burst size).
+priv fn arena_upload_rx_with(
+    mut st: [u32], spaces: [u32], packet: [u32], src_phys: u32, bytes: u32,
+) -> u32 needs { SpaceHw } {
+    if st.len < AU_WORDS.to_u64() || spaces.len < SPACE_WORDS.to_u64() { return 0 }
+    if st[AU_STATE] != 1 {
+        if bytes != 20 || packet.len < 5 || packet[0] != AU_MAGIC_HDR { return 0 }
+        let req_slot = packet[1]
+        let slot = if req_slot == 0 {
+            spaces[2]
+        } else if req_slot <= SPACE_SLOTS {
+            req_slot - 1
+        } else {
+            0xffffffffu32
+        }
+        let offset = packet[2]
+        let length = packet[3]
+        let expect_crc = packet[4]
+        if slot >= SPACE_SLOTS || !space_resident(spaces, slot) {
+            st[AU_STATE] = 4
+            return 1
+        }
+        let base = space_base(slot)
+        let arena_phys = spaces[base + SP_ARENA]
+        let arena_bytes = spaces[base + SP_ARENA_MIB] * 0x100000
+        if arena_phys == 0 || arena_bytes == 0 || (offset & 3) != 0 || (length & 3) != 0 ||
+            length == 0 || offset > arena_bytes || length > arena_bytes - offset {
+            st[AU_STATE] = 4
+            return 1
+        }
+        st[AU_STATE] = 1
+        st[AU_SLOT] = slot
+        st[AU_GEN] = spaces[base + SP_GEN]
+        st[AU_PHYS] = arena_phys
+        st[AU_CAP] = arena_bytes
+        st[AU_OFFSET] = offset
+        st[AU_LEN] = length
+        st[AU_EXPECT_CRC] = expect_crc
+        st[AU_RECV] = 0
+        st[AU_CRC] = 0
+        return 2
+    }
+
+    // Active stream: validate target space is still alive and chunk fits remaining length.
+    if !arena_upload_space_valid(st, spaces) {
+        st[AU_STATE] = 4
+        return 1
+    }
+    let rem = st[AU_LEN] - st[AU_RECV]
+    if bytes == 0 || (bytes & 3) != 0 || bytes > rem || (bytes / 4).to_u64() > packet.len {
+        st[AU_STATE] = 4
+        return 1
+    }
+    let dst = st[AU_PHYS] + st[AU_OFFSET] + st[AU_RECV]
+    SpaceHw.copy_words(dst, src_phys, bytes / 4)
+    st[AU_CRC] = packet_crc(st[AU_CRC], packet, bytes)
+    st[AU_RECV] += bytes
+    if st[AU_RECV] == st[AU_LEN] {
+        if st[AU_CRC] == st[AU_EXPECT_CRC] {
+            st[AU_STATE] = 2
+            st[AU_DONE_GEN] += 1
+            st[AU_LAST_LEN] = st[AU_LEN]
+        } else {
+            st[AU_STATE] = 3
+        }
+        return 1
+    }
+    2
+}
+
+@export("arena_upload_rx")
+pub fn arena_upload_rx(
+    mut st: [u32], spaces: [u32], packet: [u32], src_phys: u32, bytes: u32,
+) -> u32 {
+    provide { Mmu, SpaceHw.Live } {
+        arena_upload_rx_with(mut st, spaces, packet, src_phys, bytes)
+    }
+}

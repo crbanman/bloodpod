@@ -11,6 +11,7 @@ SECTIONS {
         LONG(user_words)
         LONG(app_kind)   /* registered slot tag */
         LONG(0)
+        *(.text.app_arena_trampoline)
         KEEP(*(.text.*_main))
         *(.text* .rodata*)
         . = ALIGN(4);

@@ -433,6 +433,8 @@ run_app_slice:
     ldr r1, =DECK_WORDS
     bl app_result
     add sp, sp, #72
+    tst r0, #2
+    orrne r5, r5, #8           @ Compute continuation: skip WFI idle, service I/O and resume
     and r1, r0, #1
     orr r5, r5, r1
     cmp r1, #0

@@ -1,0 +1,81 @@
+test "arena upload validates space bounds, streams 32 KiB bursts and verifies CRC32" {
+    let layout = test_page_layout()
+    let base_tables = [0u32; 12288]
+    assert(build_pages(mut base_tables[..], layout[..]) != 0)
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 128]
+    space_init(mut spaces[..])
+    let st = [0u32; 12]
+    let tx = [0u32; 16]
+    let mem = std.sync.Mutex.new(Map.new<u32, u32>())
+
+    provide { SpaceHw.Ram(mem) } {
+        for i in 0u32..12288 {
+            if base_tables[i] != 0 { SpaceHw.write(layout[3] + i * 4, base_tables[i]) }
+        }
+        let img = [0x31415042u32, 2, APP_BASE, 36, APP_BASE + 32, DATA_WORDS, 0x314e4f43, 0, 0xe12fff1e]
+        assert(space_create(mut spaces[..], mut pool[..], layout[..], 1, img[..], 0, 2))
+        spaces[2] = 1
+        let arena_phys = spaces[space_base(1) + SP_ARENA]
+
+        // Non-BPDA packets fall through (return 0) so normal usb_transfer keeps working.
+        let non_arena = [0x4250u32, 16, 0, 0, 0]
+        assert(arena_upload_rx_with(mut st[..], spaces[..], non_arena[..], 0x200000, 12) == 0)
+
+        // Prepare two chunks (16 bytes + 12 bytes = 28 bytes) at offset 64.
+        let c1 = [0x11223344u32, 0x55667788, 0x99aabbcc, 0xddeeff00]
+        let c2 = [0x01020304u32, 0x05060708, 0x090a0b0c]
+        let crc = packet_crc(0, c1[..], 16)
+        crc = packet_crc(crc, c2[..], 12)
+        for i in 0u32..4 { SpaceHw.write(0x300000 + i * 4, c1[i]) }
+        for i in 0u32..3 { SpaceHw.write(0x301000 + i * 4, c2[i]) }
+
+        // Start header with slot=0 selects current active foreground space (slot 1).
+        let hdr = [AU_MAGIC_HDR, 0, 64, 28, crc]
+        assert(arena_upload_rx_with(mut st[..], spaces[..], hdr[..], 0x300000, 20) == 2)
+        assert(arena_upload_arm_bytes(st[..], 0) == 28)
+        assert(arena_upload_arm_bytes(st[..], 1) == 28)
+
+        assert(arena_upload_rx_with(mut st[..], spaces[..], c1[..], 0x300000, 16) == 2)
+        assert(arena_upload_arm_bytes(st[..], 0) == 12)
+        assert(arena_upload_rx_with(mut st[..], spaces[..], c2[..], 0x301000, 12) == 1)
+        assert(arena_upload_arm_bytes(st[..], 0) == 0)
+
+        assert(arena_upload_report(st[..], mut tx[..]) == 32)
+        assert(tx[0] == AU_MAGIC_REP && tx[1] == 2 && tx[2] == 1 && tx[3] == 2 * 0x100000)
+        assert(tx[4] == 28 && tx[5] == 28 && tx[6] == crc && tx[7] == 1)
+        assert(SpaceHw.read(arena_phys + 64) == c1[0])
+        assert(SpaceHw.read(arena_phys + 64 + 24) == c2[2])
+
+        // Reject out-of-bounds offset/length and detect CRC mismatch cleanly.
+        let bad_oob = [AU_MAGIC_HDR, 2, 2 * 0x100000 - 8, 16, 0]
+        assert(arena_upload_rx_with(mut st[..], spaces[..], bad_oob[..], 0x300000, 20) == 1)
+        assert(st[AU_STATE] == 4)
+
+        let bad_crc = [AU_MAGIC_HDR, 2, 0, 16, crc ^ 1]
+        assert(arena_upload_rx_with(mut st[..], spaces[..], bad_crc[..], 0x300000, 20) == 2)
+        assert(arena_upload_rx_with(mut st[..], spaces[..], c1[..], 0x300000, 16) == 1)
+        assert(st[AU_STATE] == 3 && st[AU_DONE_GEN] == 1)
+
+        // Destroying the target space mid-stream aborts without writing freed memory.
+        let live_hdr = [AU_MAGIC_HDR, 2, 0, 16, packet_crc(0, c1[..], 16)]
+        assert(arena_upload_rx_with(mut st[..], spaces[..], live_hdr[..], 0x300000, 20) == 2)
+        space_destroy(mut spaces[..], mut pool[..], 1)
+        assert(arena_upload_rx_with(mut st[..], spaces[..], c1[..], 0x300000, 16) == 1)
+        assert(st[AU_STATE] == 4)
+    }
+    let _ = mem.into_inner()
+}
+
+test "USB setup exposes 0x62 arena upload report and abort only when configured" {
+    let log = empty_log()
+    let shot = [0u32; 2]
+    let tx = [0u32; 16]
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425062c0, 0x200000, 0) == 0xffffffff)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42506240, 0x0001, 0) == 0xffffffff)
+    log[0] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425062c0, 0x200000, 0) == 0xe0000)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x42506240, 0x0001, 0) == 0xe0001)
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425062c0, 0x100000, 0) == 0xffffffff)
+}

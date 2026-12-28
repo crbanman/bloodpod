@@ -91,11 +91,13 @@ pub service Frames {
     fn micros(page: [u32]) -> u32;
     fn flips(page: [u32]) -> u32;
     fn paint_us(page: [u32]) -> u32;
+    fn continue_slice(mut page: [u32]);
 }
 pub layer Frames.Page: Frames {
     fn micros(page: [u32]) -> u32 { page[4] }
     fn flips(page: [u32]) -> u32 { page[5] }
     fn paint_us(page: [u32]) -> u32 { page[6] }
+    fn continue_slice(mut page: [u32]) { page[63] = 3 }
 }
 
 // Start the list with a 256 x 256 vector layer, then add caption cells.

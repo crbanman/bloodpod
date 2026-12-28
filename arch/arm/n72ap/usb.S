@@ -26,7 +26,7 @@ usb_rx:
 usb_tx:
     .space 64
 usb_bulk_rx:
-    .space 4096          @ Up to 8 high-speed bulk OUT packets (4 KiB DMA burst)
+    .space 32768         @ Up to 64 high-speed bulk OUT packets (32 KiB DMA burst)
 .balign 64
 usb_bulk_tx:
     .space 4096          @ Up to 8 high-speed bulk IN packets (4 KiB DMA burst)
@@ -48,6 +48,8 @@ file_result:
     .space 64
 usb_state:
     .space 4             @ 0 cold, 1 listening, 2 restart status IN, -1 unavailable
+usb_bulk_armed:
+    .space 4             @ Byte count armed in DOEPTSIZ2 for current EP2 OUT transfer
 .global diagnostics
 diagnostics:
     .space 16 * 4
@@ -203,6 +205,11 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0xe0000
+    beq report_arena_upload
+    ldr r1, =0xe0001
+    cmp r0, r1
+    beq abort_arena_upload
     cmp r0, #0xd0000
     beq report_audio_stream
     cmp r0, #0xc0000
@@ -310,6 +317,28 @@ report_audio_stream:
     ldr r2, =usb_tx
     mov r3, #16
     bl audio_stream_report
+    b transmit
+report_arena_upload:
+    ldr r0, =arena_upload
+    mov r1, #12
+    ldr r2, =usb_tx
+    mov r3, #16
+    bl arena_upload_report
+    b transmit
+abort_arena_upload:
+    ldr r0, =arena_upload
+    mov r1, #12
+    bl arena_upload_abort
+    ldr r0, [r4, #0xb40]
+    tst r0, #0x80000000
+    movne r0, #0x48000000
+    moveq r0, #0x08000000
+    str r0, [r4, #0xb40]
+    mvn r0, #0
+    str r0, [r4, #0xb48]
+    mov r2, #0
+    bl bulk_arm
+    mov r0, #0
     b transmit
 report_spaces:
     and r0, r7, #1             @ index 2 -> page 0 (slots 0..6), index 3 -> page 1 (slots 7..8)
@@ -424,16 +453,27 @@ bulk_complete:
     str r8, [r1, #60]          @ Timer F of last bulk activity
     tst r0, #4                 @ Discard a DMA error
     bne bulk_again
-    ldr r0, [r1, #56]
-    cmp r0, #0
-    moveq r0, #4096
-    movne r0, #64
+    ldr r0, =usb_bulk_armed
+    ldr r0, [r0]
     ldr r1, [r4, #0xb50]       @ DOEPTSIZ2 residual (19-bit XferSize)
     bic r1, r1, #0xff000000
     bic r1, r1, #0x00f80000
-    sub r3, r0, r1
-    mov r1, #1024              @ Full 4 KiB bulk DMA buffer in words
-    mov r2, #0                 @ Internal bulk dispatch, actual byte count in r3
+    sub r6, r0, r1
+    ldr r0, =usb_bulk_rx
+    mov r1, #8192              @ Full 32 KiB bulk DMA buffer in words
+    push {r0, r6}              @ src_phys, received bytes
+    push {r0, r1}              @ packet slice
+    ldr r0, =arena_upload
+    mov r1, #12
+    ldr r2, =space_table
+    ldr r3, =space_words
+    bl arena_upload_rx
+    add sp, sp, #16
+    cmp r0, #0
+    bne bulk_again
+    mov r3, r6                 @ Actual byte count for normal usb_transfer
+    mov r1, #1024              @ 4 KiB bulk DMA buffer in words
+    mov r2, #0                 @ Internal bulk dispatch
     ldr r0, =usb_bulk_rx
     bl transfer_call
 bulk_again:
@@ -501,21 +541,38 @@ bulk_in_init:
     bx lr
 
 bulk_arm:
+    push {r5, r6, lr}
+    mov r5, r2
     ldr r0, =diagnostics
-    ldr r0, [r0, #56]
+    ldr r6, [r0, #56]
+    ldr r0, =arena_upload
+    mov r1, #12
+    mov r2, r6
+    bl arena_upload_arm_bytes
     cmp r0, #0
-    moveq r0, #512
-    ldreq r1, =0x00401000      @ High-speed: PktCnt=8, XferSize=4096
+    bne 1f
+    cmp r6, #0
+    moveq r0, #4096
     movne r0, #64
-    ldrne r1, =0x00080040      @ Full-speed: PktCnt=1, XferSize=64
+1:
+    ldr r1, =usb_bulk_armed
+    str r0, [r1]
+    sub r2, r0, #1
+    cmp r6, #0
+    moveq r1, #512
+    lsreq r2, r2, #9
+    movne r1, #64
+    lsrne r2, r2, #6
+    add r2, r2, #1
+    orr r2, r0, r2, lsl #19    @ DOEPTSIZ2: PktCnt | XferSize
     ldr r3, =usb_bulk_rx
     str r3, [r4, #0xb54]
-    str r1, [r4, #0xb50]
-    ldr r1, =0x84088000        @ EPENA | CNAK | bulk | USBACTEP
-    orr r0, r0, r1
-    orr r0, r0, r2
-    str r0, [r4, #0xb40]
-    bx lr
+    str r2, [r4, #0xb50]
+    ldr r2, =0x84088000        @ EPENA | CNAK | bulk | USBACTEP
+    orr r1, r1, r2
+    orr r1, r1, r5
+    str r1, [r4, #0xb40]
+    pop {r5, r6, pc}
 
 check_restart:
     cmp r0, #0x20000
@@ -554,6 +611,8 @@ bus_reset:
     str r0, [r1]               @ forget configuration, preserve log
     ldr r1, =deck_state
     str r0, [r1]               @ invalidate the desktop session
+    ldr r1, =arena_upload
+    str r0, [r1]               @ cancel any in-flight direct arena stream
     ldr r1, =remote_input
     mov r2, #0x200             @ ABANDON any pending or held USB input
     str r2, [r1]

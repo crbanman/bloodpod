@@ -381,3 +381,29 @@ test "full panel density needs fullscreen and frames and caps the sample count" 
         }
     }
 }
+
+test "cooperative compute continuation requires USE_FRAMES grid app outside trial" {
+    let state = [0u32; 17]
+    let d = [0u32; 416]
+    let page = [0u32; 320]
+    let light = [0u32; 10]
+    let cache = [0u32; 1]
+    let spaces = [0u32; 128]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let slot = APP_COUNT + 1
+    provide { SpaceHw.Mock } {
+        d[install_record(slot) + 1] = USE_DISPLAY | USE_FRAMES
+        d[MAPPED] = slot
+        d[APP_RESULT] = ACCEPTED
+        state[5] = slot << 4
+        page[REQUEST] = REQUEST_CONTINUE
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 2)
+        assert(d[PANEL_RUN] == 1 && d[PANEL_NEW] == 1)
+        // Trial mode or non-FRAMES app is denied.
+        d[APP_RESULT] = TRIAL
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[APP_RESULT] == DENIED)
+    }
+}
