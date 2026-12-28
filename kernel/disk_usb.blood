@@ -62,7 +62,7 @@ priv fn disk_report(d: [u32], mut p: [u32], slot: u32) -> u32 {
 pub fn usb_files(
     mut state: [u32], mut banks: [u32], mut packet: [u32], request: u32, params: u32, mut d: [u32], mut h: [u32],
 ) -> u32 {
-    if packet.len != 16 || d.len != DISK_DATA+DISK_BLOCKS*(PAGE/4) { return REJECT }
+    if packet.len < 16 || d.len != DISK_DATA+DISK_BLOCKS*(PAGE/4) { return REJECT }
     if request == 0 && params == 64 && packet[0] == DISK_COMMAND {
         let result = disk_command(mut d, packet, state, banks, mut h)
         d[DISK_TAG] = packet[1]

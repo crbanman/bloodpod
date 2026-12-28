@@ -101,20 +101,39 @@ def matches_upload(info, data, crc):
             and info.prefix == zlib.crc32(data[:info.received]))
 
 
+def transfer_chunk(fd):
+    try:
+        (chunk,) = struct.unpack("<I", control(fd, 0x60, 0x4250, 1, 4))
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            return 60
+        raise
+    return chunk if chunk in (60, 4080) else 60
+
+
 def put(fd, info, data):
     if len(data) > info.capacity:
         sys.exit(f"Input exceeds the {info.capacity:,}-byte RAM buffer")
     # Claim interface zero for bulk I/O. Closing the device releases it.
     fcntl.ioctl(fd, 0x8004550f, bytearray(4))
+    chunk = transfer_chunk(fd)
     crc = zlib.crc32(data)
     if not matches_upload(info, data, crc):
         bulk_out(fd, struct.pack("<III", 0x4250, len(data), crc))
         info = transfer_info(fd)
         if info.received or not matches_upload(info, data, crc):
             sys.exit("RAM upload did not start")
-    for offset in range(info.received, len(data), 60):
-        header = struct.pack("<HH", offset // 60, info.pending)
-        bulk_out(fd, header + data[offset:offset + 60])
+    offset = info.received
+    while offset < len(data):
+        size = min(chunk, len(data) - offset)
+        # Keep every high-speed burst off exact 512-byte multiples so DWC2
+        # terminates the 4 KiB DMA immediately without needing a ZLP.
+        if chunk > 60 and (size + 4) % 512 == 0:
+            size = ((size - 1) // 60) * 60 or 60
+        seq = (offset // 60) | (0x8000 if chunk > 60 else 0)
+        header = struct.pack("<HH", seq, info.pending)
+        bulk_out(fd, header + data[offset:offset + size])
+        offset += size
     control(fd, 0x63, info.pending, 0, 0)
     result = transfer_info(fd)
     if (result.published, result.length, result.crc) != (info.pending, len(data), crc):

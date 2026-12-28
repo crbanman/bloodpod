@@ -26,7 +26,7 @@ usb_rx:
 usb_tx:
     .space 64
 usb_bulk_rx:
-    .space 512           @ One high-speed bulk packet, isolated from EP0
+    .space 4096          @ Up to 8 high-speed bulk packets (4 KiB DMA burst)
 .balign 64
 nand_buffers:
     .space 2 * (64 + 4096)     @ Independent descriptors, metadata and data
@@ -339,6 +339,7 @@ launch_app:
     b transmit
 transfer_control:
     ldr r0, =usb_tx
+    mov r1, #16
     mov r2, r6
     mov r3, r7
     bl transfer_call
@@ -361,12 +362,13 @@ bulk_complete:
     bne bulk_again
     ldr r0, [r1, #56]
     cmp r0, #0
-    moveq r0, #512
+    moveq r0, #4096
     movne r0, #64
-    ldr r1, [r4, #0xb50]       @ DOEPTSIZ2 residual
+    ldr r1, [r4, #0xb50]       @ DOEPTSIZ2 residual (19-bit XferSize)
     bic r1, r1, #0xff000000
     bic r1, r1, #0x00f80000
     sub r3, r0, r1
+    mov r1, #1024              @ Full 4 KiB bulk DMA buffer in words
     mov r2, #0                 @ Internal bulk dispatch, actual byte count in r3
     ldr r0, =usb_bulk_rx
     bl transfer_call
@@ -377,7 +379,6 @@ bulk_done:
     pop {r6, pc}
 
 transfer_call:
-    mov r1, #16                @ Only the first 64 bytes are protocol data
     push {r4, lr}
     sub sp, sp, #24            @ Private six-word file handle
     mov r4, sp
@@ -419,10 +420,11 @@ bulk_arm:
     ldr r0, [r0, #56]
     cmp r0, #0
     moveq r0, #512
+    ldreq r1, =0x00401000      @ High-speed: PktCnt=8, XferSize=4096
     movne r0, #64
-    ldr r1, =usb_bulk_rx
-    str r1, [r4, #0xb54]
-    orr r1, r0, #0x80000       @ One packet before NAK
+    ldrne r1, =0x00080040      @ Full-speed: PktCnt=1, XferSize=64
+    ldr r3, =usb_bulk_rx
+    str r3, [r4, #0xb54]
     str r1, [r4, #0xb50]
     ldr r1, =0x84088000        @ EPENA | CNAK | bulk | USBACTEP
     orr r0, r0, r1

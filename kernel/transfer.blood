@@ -4,17 +4,20 @@
 priv const TRANSFER: u32 = 0x40000
 priv const REJECT: u32 = 0xffffffff
 
-// Running CRC32 in the same convention as zlib.crc32. USB files use one
-// packet per call. NAND diagnostics check one fixed-size buffer at a time.
+// Running CRC32 in the same convention as zlib.crc32 (4-bit nibble table
+// keeps high-speed 4 KiB bulk DMA bursts fast on ARM1176 with 64 B of table).
 priv fn packet_crc(previous: u32, packet: [u32], size: u32) -> u32 {
+    let table: [u32; 16] = [
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
+        0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+        0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+    ]
     let crc = previous ^ 0xffffffff
     for i in 0u32..size {
-        crc ^= (packet[i / 4] >> (8 * (i % 4))) & 255
-        for _ in 0..8 {
-            let bit = crc & 1
-            crc = crc >> 1
-            if bit != 0 { crc ^= 0xedb88320 }
-        }
+        let byte = (packet[i / 4] >> (8 * (i % 4))) & 255
+        crc = table[(crc ^ byte) & 15] ^ (crc >> 4)
+        crc = table[(crc ^ (byte >> 4)) & 15] ^ (crc >> 4)
     }
     crc ^ 0xffffffff
 }
@@ -25,12 +28,15 @@ priv fn packet_size(offset: u32, length: u32, limit: u32) -> u32 {
     if left < limit { left } else { limit }
 }
 
+priv const BULK_BURST: u32 = 4080
+
 // Only the bulk completion path passes request zero and the actual byte count.
-// Keep the four-byte header and payload in one packet at either USB speed.
+// Bit 15 of packet[0] selects High-Speed multi-packet bursts (up to 4080 bytes
+// payload on 60-byte offsets) while keeping legacy 60-byte packets compatible.
 priv fn usb_transfer(
     mut state: [u32], mut banks: [u32], mut packet: [u32], request: u32, params: u32,
 ) -> u32 {
-    if state.len != 9 || banks.len == 0 || banks.len % 32 != 0 || packet.len != 16 { return REJECT }
+    if state.len != 9 || banks.len == 0 || banks.len % 32 != 0 || packet.len < 16 { return REJECT }
     let words = banks.len.to_u32() / 2
     let staging = words - state[0]
     let op = request & 0xffff
@@ -57,10 +63,16 @@ priv fn usb_transfer(
         return 0
     }
     if request == 0 {
-        if params <= 4 || params > 64 || state[4] == 0 || packet[0] >> 16 != state[4] { return REJECT }
-        let start = (packet[0] & 0xffff) * 60
+        if params <= 4 || state[4] == 0 || packet[0] >> 16 != state[4] { return REJECT }
+        let burst = packet[0] & 0x8000 != 0
+        let limit = if burst { BULK_BURST } else { 60u32 }
+        if params > limit + 4 || ((params + 3) / 4).to_u64() > packet.len { return REJECT }
+        let seq = if burst { packet[0] & 0x7fff } else { packet[0] & 0xffff }
+        let start = seq * 60
         let n = params - 4
-        if start != state[7] || n != packet_size(start, state[5], 60) { return REJECT }
+        let expected = packet_size(start, state[5], limit)
+        let split_ok = burst && n % 60 == 0 && n < expected
+        if start != state[7] || (n != expected && !split_ok) { return REJECT }
         for i in 0u32..((n + 3) / 4) { banks[staging + start / 4 + i] = packet[i + 1] }
         state[8] = packet_crc(state[8], packet[1..], n)
         state[7] += n

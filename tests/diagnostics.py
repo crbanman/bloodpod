@@ -168,6 +168,8 @@ def ram_packet(fd, ioctl, setup):
         packets.append((request, value, index, ctypes.string_at(address, size)))
     else:
         assert direction == 0xc0
+        if request == 0x60 and index == 1:
+            raise OSError(errno.EPIPE, "legacy 60-byte kernel")
         if request == 0x60:
             result = struct.pack("<4s9I", b"BPR1", *next(reports))
         else:
@@ -198,6 +200,45 @@ with patch("fcntl.ioctl", side_effect=ram_packet), contextlib.redirect_stdout(io
     assert packets == [struct.pack("<III", 0x4250, len(data), crc),
                        struct.pack("<HH", 0, 8) + data[:60],
                        struct.pack("<HH", 1, 8) + data[60:], (0x63, 8, 0, b"")]
+
+# Verify High-Speed 4080-byte bulk bursts and automatic 512-byte boundary splits.
+hs_data = bytes((i * 37 + 5) & 255 for i in range(4080 + 508))
+hs_crc = zlib.crc32(hs_data)
+hs_base = info._replace(capacity=65536, pending=0, target=0, expected=0, received=0, prefix=0)
+hs_start = hs_base._replace(pending=9, target=len(hs_data), expected=hs_crc)
+hs_done = hs_base._replace(published=9, length=len(hs_data), crc=hs_crc)
+hs_packets = []
+
+
+def hs_ram_packet(fd, ioctl, setup):
+    if ioctl == 0x8004550f:
+        return 0
+    if ioctl & 0xffff == 0x5502:
+        endpoint, size, _, address = struct.unpack("@IIIP", setup)
+        assert endpoint == 2 and size <= 4096 and size % 512 != 0
+        hs_packets.append(ctypes.string_at(address, size))
+        return size
+    direction, request, value, index, size, _, address = struct.unpack("@BBHHHIP", setup)
+    if direction == 0x40:
+        hs_packets.append((request, value, index, ctypes.string_at(address, size)))
+    else:
+        if request == 0x60 and index == 1:
+            result = struct.pack("<I", 4080)
+        else:
+            result = struct.pack("<4s9I", b"BPR1", *next(hs_reports))
+        assert len(result) == size
+        ctypes.memmove(address, result, size)
+    return size
+
+
+with patch("fcntl.ioctl", side_effect=hs_ram_packet), contextlib.redirect_stdout(io.StringIO()):
+    hs_reports = iter([hs_start, hs_done])
+    reader["put"](None, hs_base, hs_data)
+assert len(hs_packets) == 5
+assert hs_packets[1] == struct.pack("<HH", 0x8000, 9) + hs_data[:4080]
+assert hs_packets[2] == struct.pack("<HH", 0x8000 | 68, 9) + hs_data[4080:4080 + 480]
+assert hs_packets[3] == struct.pack("<HH", 0x8000 | 76, 9) + hs_data[4080 + 480:]
+assert hs_packets[4] == (0x63, 9, 0, b"")
 
 
 def battery_packet(fd, request, value, index, size):

@@ -819,8 +819,9 @@ After touch startup, [Blood](../../kernel/usb_init.blood) brings up
 the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38b3ee3d6ac0c6084/arch/arm/mach-s5l87xx/s5l87xx-otg-phy.c)
 and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
 control endpoint zero and bulk OUT endpoint two. DMA is confined to two
-64-byte control buffers and a separate 512-byte bulk buffer. This assumes
-identity mapping and uncached buffers. Clock and controller
+64-byte control buffers and a separate 4 KiB bulk buffer (up to 8 high-speed
+512-byte packets per DMA transfer, or one 64-byte packet at full speed).
+This assumes identity mapping and uncached buffers. Clock and controller
 setup waits are bounded so the button loop can still run without a host.
 
 [Blood](../../kernel/usb.blood) handles one-packet control requests. The
@@ -831,21 +832,27 @@ the IN status completion before writing the watchdog. A bus reset cancels
 the request and clears configuration while preserving recent events.
 
 [RAM transfers](../../kernel/transfer.blood) use two kernel-only, non-executable
-banks. Request 0x60 reports `BPR1`, capacity, published and pending
+banks. Request 0x60 index 0 reports `BPR1`, capacity, published and pending
 (ID, length, CRC32) triples, received bytes and prefix CRC32 as little-endian
-words. Zero IDs mean empty slots. Request 0x64 reads the published ID in
-wValue at a 64-byte packet index in wIndex. Request 0x63 swaps banks only
-when wValue names the pending upload and its length and running CRC32 match.
+words. Zero IDs mean empty slots. Request 0x60 index 1 reports the active
+bulk burst payload limit (4,080 bytes at high speed, 60 bytes at full speed).
+Request 0x64 reads the published ID in wValue at a 64-byte packet index in
+wIndex. Request 0x63 swaps banks only when wValue names the pending upload
+and its length and running CRC32 match.
 
-EP2 accepts one packet at a time so display updates can delay processing
+EP2 accepts one DMA transfer at a time so display updates can delay processing
 without tying up control requests. Three words (0x4250, length and CRC32)
-begin an upload and assign a fresh nonzero 16-bit ID. Each subsequent packet
-contains a 16-bit index, the ID and 60 data bytes, fitting both full and
-high speed. Only the final packet may be shorter. The driver processes bulk
+begin an upload and assign a fresh nonzero 16-bit ID. Legacy packets carry a
+16-bit index, the ID and 60 data bytes; high-speed bursts set bit 15 of the
+header word to carry up to 4,080 data bytes (4,084 bytes on the wire, keeping
+every full burst off exact 512-byte boundaries so DWC2 terminates DMA without
+a zero-length packet) on 60-byte offsets. Only the final packet or a 60-byte
+boundary split may be shorter. The driver processes bulk
 completion before a simultaneous control request. Only valid sequential
 packets advance the prefix. A USB reset drops the pending DMA transaction
 and preserves completed packets. A kernel restart clears both IDs. CRC32
-detects transmission errors and provides no authentication.
+uses a 4-bit nibble lookup table to detect transmission errors without
+providing authentication.
 
 [Named file commands](../../kernel/disk_usb.blood) use a 64-byte EP2 packet
 starting with 0x3144fff0, outside the upload packet range. Each command

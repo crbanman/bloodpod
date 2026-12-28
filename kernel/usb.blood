@@ -147,6 +147,10 @@ pub fn usb_setup(
         if pinned { return stall }
         if log[AUDIO + 3] != 0 { log[AUDIO + 2] = 0 }
     }
+    if request == 0x425060c0 && params == 0x040001 {
+        tx[0] = if log[14] == 0 { 4080 } else { 60 }
+        return 4
+    }
     if op == 0x70c0 || op == 0x71c0 || op == 0x60c0 || op == 0x6340 || op == 0x64c0 {
         log[15] = now
         return TRANSFER

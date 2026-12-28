@@ -1,12 +1,12 @@
-# EP2 receives one packet into its private DMA window. Simulate its
-# completion alongside the next EP0 request to check service ordering.
+# EP2 receives up to 8 high-speed packets (4 KiB DMA burst) into its private
+# uncached window. Simulate completion alongside the next EP0 request.
 set $bulk = (unsigned int)&usb_bulk_rx
 define bulk_ready
-    if *(unsigned int*)($usbbase + 0xb54) != $bulk || *(unsigned int*)($usbbase + 0xb50) != 0x80200 || (*(unsigned int*)($usbbase + 0xb40) & 0xefffffff) != 0x84088200
+    if *(unsigned int*)($usbbase + 0xb54) != $bulk || *(unsigned int*)($usbbase + 0xb50) != 0x401000 || (*(unsigned int*)($usbbase + 0xb40) & 0xefffffff) != 0x84088200
         echo Wrong bulk OUT window\n
         quit 1
     end
-    set {unsigned int}($usbbase + 0xb50) = 512 - $arg0
+    set {unsigned int}($usbbase + 0xb50) = 4096 - $arg0
     set {unsigned int}($usbbase + 0xb48) = 1
     set {unsigned int}($usbbase + 0x818) = 0x40000
 end
@@ -84,6 +84,46 @@ check_frame
 setup 0x71c0 0x10001 1
 if *(unsigned char*)$tx != 0
     echo Wrong RAM file tail byte\n
+    quit 1
+end
+ack
+check_frame
+
+# Verify High-Speed 4080-byte burst capability advertisement and DMA burst upload.
+setup 0x425060c0 0x040001 4
+if *(unsigned int*)$tx != 4080
+    echo Expected 4080-byte high-speed bulk burst size\n
+    quit 1
+end
+ack
+check_frame
+python
+import zlib, struct
+ram = gdb.selected_inferior()
+bulk = int(gdb.parse_and_eval("(unsigned int)&usb_bulk_rx"))
+payload = bytes((i * 73 + 19) & 255 for i in range(4100))
+crc = zlib.crc32(payload)
+ram.write_memory(bulk, struct.pack("<3I", 0x4250, len(payload), crc))
+gdb.execute(f"set $burst_crc = {crc}")
+end
+bulk_ready 12
+bulk_only
+python
+ram.write_memory(bulk, struct.pack("<HH", 0x8000, 2) + payload[:4080])
+end
+bulk_ready 4084
+bulk_only
+python
+ram.write_memory(bulk, struct.pack("<HH", 0x8000 | 68, 2) + payload[4080:])
+end
+bulk_ready 24
+setup 0x26340 0 0
+set {unsigned int}($usbbase + 0x818) = 0
+ack
+check_frame
+setup 0x425060c0 0x280000 40
+if $report[2] != 2 || $report[3] != 4100 || $report[4] != $burst_crc
+    echo High-speed burst upload did not commit\n
     quit 1
 end
 ack

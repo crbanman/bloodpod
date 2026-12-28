@@ -59,3 +59,41 @@ test "only consecutive packets advance the resumable prefix" {
     assert(usb_transfer(mut s[..], mut b[..], mut p[..], 0, 9) == 0)
     assert(usb_transfer(mut s[..], mut b[..], mut p[..], 0x16340, 0) == 0)
 }
+
+test "high-speed multi-packet bursts advance by up to 4080 bytes and allow 60-byte splits" {
+    let s = [0u32; 9]
+    let b: Vec<u32> = Vec.with_capacity(4096)
+    for _ in 0..4096 { b.push(0) }
+    let p: Vec<u32> = Vec.with_capacity(1024)
+    for _ in 0..1024 { p.push(0) }
+    // Upload 5080 bytes = 4080 burst + 900 split (avoids 512B exact multiple) + 100 tail.
+    let expected_crc = packet_crc(0, p.view_of(), 0)
+    let block: Vec<u32> = Vec.with_capacity(1024)
+    for i in 0u32..1024 { block.push(0x11223344 ^ i) }
+    expected_crc = packet_crc(expected_crc, block.view_of(), 4080)
+    expected_crc = packet_crc(expected_crc, block.view_of(), 900)
+    expected_crc = packet_crc(expected_crc, block.view_of(), 100)
+
+    p[0] = 0x4250
+    p[1] = 5080
+    p[2] = expected_crc
+    assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0, 12) == 0)
+    // First 4080-byte burst (seq=0, bit 15 set).
+    p[0] = 0x18000
+    for i in 0u32..1020 { p[1 + i] = block[i] }
+    assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0, 4084) == 0)
+    assert(s[7] == 4080)
+    // Split chunk of 900 bytes (multiple of 60, seq = 4080/60 = 68).
+    p[0] = 0x18000 | 68
+    for i in 0u32..225 { p[1 + i] = block[i] }
+    assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0, 904) == 0)
+    assert(s[7] == 4980)
+    // Non-60-aligned partial split (64 bytes) is rejected.
+    p[0] = 0x18000 | 83
+    assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0, 68) == REJECT)
+    // Final 100-byte tail completes and commits cleanly.
+    for i in 0u32..25 { p[1 + i] = block[i] }
+    assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0, 104) == 0)
+    assert(usb_transfer(mut s[..], mut b.items.slice_mut(0, 4096), mut p.items.slice_mut(0, 1024), 0x16340, 0) == 0)
+    assert(s[1] == 1 && s[2] == 5080 && s[3] == expected_crc)
+}
