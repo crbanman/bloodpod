@@ -1,9 +1,12 @@
-// Hardware PowerVR MBX Lite 3D triangle submission service.
-// Apps with the Gpu grant write up to 256 screen-space Gouraud-shaded
-// triangles into page[12288..15364]; the kernel validates every float,
-// bins across 40x30 tiles, and renders directly into the off-screen buffer.
+// Hardware PowerVR MBX Lite 3D triangle & textured quad submission service.
+// Supports v1 (up to 256 Gouraud tris in page[12288..15364]) and v2 (up to
+// 1,024 Gouraud tris + 384 hardware-textured lit quads in Arena + 128x128
+// 320-stride ARGB8888 texture mapped directly into MBX_MMU).
 pub const GPU_MAGIC: u32 = 0x33445042
+pub const GPU_MAGIC_V2: u32 = 0x34445042
 pub const GPU_MAX_TRIS: u32 = 256
+pub const GPU_MAX_TRIS_V2: u32 = 1024
+pub const GPU_MAX_QUADS_V2: u32 = 384
 pub const GPU_OFFSET: u32 = 12288
 
 pub service Gpu {
@@ -55,7 +58,79 @@ pub layer Gpu.Page: Gpu {
         page[GPU_OFFSET + 2] = idx + 1
     }
     fn count(page: [u32]) -> u32 {
-        if page.len < (GPU_OFFSET + 4).to_u64() || page[GPU_OFFSET] != GPU_MAGIC { return 0 }
-        page[GPU_OFFSET + 2]
+        if page.len < (GPU_OFFSET + 4).to_u64() { return 0 }
+        let m = page[GPU_OFFSET]
+        if m == GPU_MAGIC { return page[GPU_OFFSET + 2] }
+        if m == GPU_MAGIC_V2 { return page[GPU_OFFSET + 2] + page[GPU_OFFSET + 3] * 2 }
+        0
     }
+}
+
+// Extended v2 Arena + hardware texture helpers (require Arena + Gpu).
+pub fn gpu_begin_arena(
+    mut page: [u32], clear_rgb: u32, tri_byte_off: u32, quad_byte_off: u32,
+    tex_byte_off: u32, has_tex: bool,
+) {
+    if page.len < (GPU_OFFSET + 8).to_u64() { return }
+    page[GPU_OFFSET] = GPU_MAGIC_V2
+    page[GPU_OFFSET + 1] = clear_rgb & 0xffffff
+    page[GPU_OFFSET + 2] = 0
+    page[GPU_OFFSET + 3] = 0
+    page[GPU_OFFSET + 4] = tri_byte_off
+    page[GPU_OFFSET + 5] = quad_byte_off
+    page[GPU_OFFSET + 6] = tex_byte_off
+    page[GPU_OFFSET + 7] = if has_tex { 1 } else { 0 }
+}
+
+pub fn gpu_arena_tri(
+    mut page: [u32],
+    x0: f32, y0: f32, z0: f32, c0: u32,
+    x1: f32, y1: f32, z1: f32, c1: u32,
+    x2: f32, y2: f32, z2: f32, c2: u32,
+) needs { Arena } {
+    if page.len < (GPU_OFFSET + 8).to_u64() || page[GPU_OFFSET] != GPU_MAGIC_V2 { return }
+    let idx = page[GPU_OFFSET + 2]
+    if idx >= GPU_MAX_TRIS_V2 { return }
+    let w = (page[GPU_OFFSET + 4] >> 2) + idx * 12
+    Arena.write(page, w, x0.to_bits())
+    Arena.write(page, w + 1, y0.to_bits())
+    Arena.write(page, w + 2, z0.to_bits())
+    Arena.write(page, w + 3, c0 & 0xffffff)
+    Arena.write(page, w + 4, x1.to_bits())
+    Arena.write(page, w + 5, y1.to_bits())
+    Arena.write(page, w + 6, z1.to_bits())
+    Arena.write(page, w + 7, c1 & 0xffffff)
+    Arena.write(page, w + 8, x2.to_bits())
+    Arena.write(page, w + 9, y2.to_bits())
+    Arena.write(page, w + 10, z2.to_bits())
+    Arena.write(page, w + 11, c2 & 0xffffff)
+    page[GPU_OFFSET + 2] = idx + 1
+}
+
+// Submit one hardware-textured lit quad in triangle-strip vertex order (v0, v1, v2, v3).
+// UVs must lie in [0.0, 0.125] (128/1024); alpha in argb blends vertex RGB over texel.
+pub fn gpu_arena_quad(
+    mut page: [u32],
+    x0: f32, y0: f32, z0: f32, w0: f32, c0: u32, u0: f32, v0: f32,
+    x1: f32, y1: f32, z1: f32, w1: f32, c1: u32, u1: f32, v1: f32,
+    x2: f32, y2: f32, z2: f32, w2: f32, c2: u32, u2: f32, v2: f32,
+    x3: f32, y3: f32, z3: f32, w3: f32, c3: u32, u3: f32, v3: f32,
+) needs { Arena } {
+    if page.len < (GPU_OFFSET + 8).to_u64() || page[GPU_OFFSET] != GPU_MAGIC_V2 { return }
+    let idx = page[GPU_OFFSET + 3]
+    if idx >= GPU_MAX_QUADS_V2 { return }
+    let w = (page[GPU_OFFSET + 5] >> 2) + idx * 28
+    Arena.write(page, w, x0.to_bits());      Arena.write(page, w + 1, y0.to_bits())
+    Arena.write(page, w + 2, z0.to_bits());  Arena.write(page, w + 3, w0.to_bits())
+    Arena.write(page, w + 4, c0);            Arena.write(page, w + 5, u0.to_bits()); Arena.write(page, w + 6, v0.to_bits())
+    Arena.write(page, w + 7, x1.to_bits());  Arena.write(page, w + 8, y1.to_bits())
+    Arena.write(page, w + 9, z1.to_bits());  Arena.write(page, w + 10, w1.to_bits())
+    Arena.write(page, w + 11, c1);           Arena.write(page, w + 12, u1.to_bits()); Arena.write(page, w + 13, v1.to_bits())
+    Arena.write(page, w + 14, x2.to_bits()); Arena.write(page, w + 15, y2.to_bits())
+    Arena.write(page, w + 16, z2.to_bits()); Arena.write(page, w + 17, w2.to_bits())
+    Arena.write(page, w + 18, c2);           Arena.write(page, w + 19, u2.to_bits()); Arena.write(page, w + 20, v2.to_bits())
+    Arena.write(page, w + 21, x3.to_bits()); Arena.write(page, w + 22, y3.to_bits())
+    Arena.write(page, w + 23, z3.to_bits()); Arena.write(page, w + 24, w3.to_bits())
+    Arena.write(page, w + 25, c3);           Arena.write(page, w + 26, u3.to_bits()); Arena.write(page, w + 27, v3.to_bits())
+    page[GPU_OFFSET + 3] = idx + 1
 }

@@ -288,7 +288,8 @@ priv fn app_result_gpu(
     if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED, mut spaces, mut pool) }
     let has_gpu = false
     if spec.grants & USE_GPU != 0 {
-        let (gpu_ok, staged) = gpu_stage_scene(page, d[MAPPED], mut gpu)
+        let sp_slot = if d[APP_RESULT] == TRIAL { TRIAL_SLOT } else { d[MAPPED] - 1 }
+        let (gpu_ok, staged) = gpu_stage_scene(page, d[MAPPED], sp_slot, spaces, mut gpu)
         if !gpu_ok { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
         has_gpu = staged
     }

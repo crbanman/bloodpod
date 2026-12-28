@@ -103,7 +103,7 @@ SECTIONS {
         active_space = .;
         . += 8 * 4;
         gpu_scene = .;
-        . += 3080 * 4;
+        . += 3088 * 4;
         gpu_words = ABSOLUTE((. - gpu_scene) / 4);
         surface_state = .;
         . += 4 * 4;
@@ -144,10 +144,10 @@ SECTIONS {
         mbx_scratch = .;
         ASSERT((mbx_scratch & 0xfff) == 0, "MBX tables require page alignment")
         . += 16K;
-        /* Uncached MBX Lite per-app 3D workspace (20K params, 12K regions, 32K lists). */
+        /* Uncached MBX Lite per-app 3D workspace (80K params, 12K regions, 36K lists). */
         mbx_work = .;
         ASSERT((mbx_work & 0xfff) == 0, "MBX work buffer requires page alignment")
-        . += 64K;
+        . += 128K;
         /* Uncached 2 x 256-frame stereo 16-bit PCM circular DMA ring. */
         . = ALIGN(16);
         audio_ring = .;

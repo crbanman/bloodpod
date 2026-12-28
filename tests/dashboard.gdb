@@ -396,15 +396,23 @@ grid_input 0x00565a40 374 0x07000000
 grid_input 0x42505d40 0 0x60
 set $poly_data = ((unsigned int*)&active_space)[2]
 set $gpu_buf = (unsigned int*)&gpu_scene
-if $gpu_buf[0] != 0x33445042 || $gpu_buf[2] < 20 || $gpu_buf[2] > 256 || $gpu_buf[4] != 1
-    echo Poly 3D scene did not stage cleanly or faked MBX hardware in QEMU\n
+if $gpu_buf[0] != 0x34445042 || $gpu_buf[2] < 200 || $gpu_buf[2] > 1024 || $gpu_buf[4] != 1
+    echo Poly 3D v2 scene did not stage cleanly or faked MBX hardware in QEMU\n
     quit 1
 end
-# Tap switches from TORUS (0) to CRYSTAL (1) and updates staged triangle list.
+# Tap switches TORUS (0) -> CRYSTAL (1) -> WAVE (2) -> TEX CUBE (3) with hardware texture.
 grid_input 0x00a05a40 240 0x01000060
 grid_input 0x42505d40 0 0x60
-if ((unsigned int*)$poly_data)[321] != 1 || $gpu_buf[0] != 0x33445042 || $gpu_buf[2] < 20
+if ((unsigned int*)$poly_data)[321] != 1 || $gpu_buf[0] != 0x34445042 || $gpu_buf[2] < 20
     echo Poly 3D tap did not switch scene cleanly\n
+    quit 1
+end
+grid_input 0x00a05a40 240 0x01000060
+grid_input 0x42505d40 0 0x60
+grid_input 0x00a05a40 240 0x01000060
+grid_input 0x42505d40 0 0x60
+if ((unsigned int*)$poly_data)[321] != 3 || $gpu_buf[9] < 4 || $gpu_buf[11] == 0
+    echo Poly 3D textured cube scene did not stage quads and Arena texture\n
     quit 1
 end
 grid_input 0x00085c40 0 0x68

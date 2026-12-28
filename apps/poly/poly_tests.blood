@@ -1,29 +1,43 @@
-test "poly renders all three 3D scenes with finite MBX triangles and valid HUD" {
+priv layer Arena.Mock(mem: view std.sync.Mutex<Map<u32, u32>>): Arena {
+    fn base(_page: [u32]) -> u32 { 0x40000000 }
+    fn bytes(_page: [u32]) -> u32 { 0x100000 }
+    fn words(_page: [u32]) -> u32 { 0x40000 }
+    fn read(_page: [u32], word_index: u32) -> u32 {
+        mem.with { m => m.lookup(word_index) ?? 0u32 }
+    }
+    fn write(_page: [u32], word_index: u32, value: u32) {
+        mem.with { m => m.insert(word_index, value) }
+    }
+}
+
+test "poly renders all four v2 Arena 3D scenes including hardware-textured cube" {
+    let mem = std.sync.Mutex.new(Map.new<u32, u32>())
     let page: Vec<u32> = Vec.with_capacity(16384)
     for _ in 0..16384 { page.push(0) }
     page[4] = 1_000_000 // Timer F
+    page[19] = 0x40000000
+    page[20] = 0x100000
 
-    for expected_mode in 0u32..3 {
-        assert poly_main(mut page.items.slice_mut(0, 16384)) == 1
-        assert page[MODE] == expected_mode
-        assert page[GPU_OFFSET] == GPU_MAGIC
-        let count = page[GPU_OFFSET + 2]
-        assert count > 20 && count <= GPU_MAX_TRIS
-        assert page[64] > 0 && page[64] <= 255
-        // Every submitted vertex must have finite screen coords and depth in (0.01, 0.99).
-        for t in 0u32..count {
-            let b = GPU_OFFSET + 4 + t * 12
-            for v in 0u32..3 {
-                let x = std.f32.from_bits(page[b + v * 4])
-                let y = std.f32.from_bits(page[b + v * 4 + 1])
-                let z = std.f32.from_bits(page[b + v * 4 + 2])
-                assert x > -500.0f32 && x < 900.0f32
-                assert y > -500.0f32 && y < 1000.0f32
-                assert z >= 0.01f32 && z <= 0.99f32
+    provide { Display.Page, Input.Page, Frames.Page, Fullscreen.Page, Motion.Page, Arena.Mock(mem), Gpu.Page } {
+        for expected_mode in 0u32..4 {
+            update(mut page.items.slice_mut(0, 16384))
+            assert page[MODE] == expected_mode
+            assert page[GPU_OFFSET] == GPU_MAGIC_V2
+            assert page[64] > 0 && page[64] <= 255
+            if expected_mode < 3 {
+                let tris = page[GPU_OFFSET + 2]
+                assert tris > 20 && tris <= GPU_MAX_TRIS_V2
+            } else {
+                // Scene 3: hardware-textured cube + 3 orbiting textured cubes.
+                let quads = page[GPU_OFFSET + 3]
+                assert quads >= 8 && quads <= GPU_MAX_QUADS_V2
+                assert page[GPU_OFFSET + 7] == 1
+                // Procedural border pixel (0,0) in Arena texture must be crimson.
+                assert mem.with { m => m.lookup(0) ?? 0u32 } == 0xffff4258
             }
+            page[3] = 1
+            page[4] += 16_667
         }
-        // Tap advances to the next 3D scene.
-        page[3] = 1
-        page[4] += 16_667
     }
+    let _ = mem.into_inner()
 }

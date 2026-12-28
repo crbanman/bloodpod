@@ -1,14 +1,22 @@
 // Per-app PowerVR MBX Lite 3D rendering backend.
-// Apps with USE_GPU submit up to 256 screen-space Gouraud-shaded triangles
-// into user_data[12288..15364]. The kernel validates every IEEE-754 float word
-// using pure integer bit checks, bins triangles across 40x30 (8x16 px) tiles
-// into uncached mbx_work, maps ONLY mbx_work (16 pages) and the currently
-// off-screen framebuffer (150 pages) into MBX_MMU, and restores clocks cleanly.
-priv const GPU_MAGIC: u32 = 0x33445042
+// Supports:
+//   - v1 (GPU_MAGIC): up to 256 Gouraud triangles in page[12288..15364]
+//   - v2 (GPU_MAGIC_V2): up to 1,024 Gouraud triangles + 384 hardware-textured
+//     lit quads read from the app's private Arena, plus an optional 128x128
+//     linear ARGB8888 texture (320-px stride, 40 pages) mapped into MBX_MMU.
+// All floats are validated with pure integer bit checks; MBX_MMU maps ONLY
+// mbx_work (32 pages), the off-screen framebuffer (150 pages), and the optional
+// texture (40 pages).
+priv const GPU_MAGIC: u32 = 0x33445042    // "BPD3" (page buffer v1)
+priv const GPU_MAGIC_V2: u32 = 0x34445042 // "BPD4" (Arena + textures v2)
 priv const GPU_MAX_TRIS: u32 = 256
+priv const GPU_MAX_TRIS_V2: u32 = 1024
+priv const GPU_MAX_QUADS_V2: u32 = 384
+priv const GPU_MAX_PARAM_WORDS: u32 = 20000
 priv const GPU_PAGE_OFFSET: u32 = 12288
 priv const GPU_TRI_WORDS: u32 = 12
-priv const GPU_HEADER: u32 = 8
+priv const GPU_QUAD_WORDS: u32 = 28 // 4 verts x (x, y, z, w, argb, u, v)
+priv const GPU_HEADER: u32 = 16
 priv const GPU_SCENE_WORDS: u32 = GPU_HEADER + GPU_MAX_TRIS * GPU_TRI_WORDS
 
 // Header indices inside kernel gpu_scene:
@@ -19,21 +27,28 @@ priv const GPU_STATUS: u32 = 4
 priv const GPU_US: u32 = 5
 priv const GPU_FRAMES: u32 = 6
 priv const GPU_OWNER: u32 = 7
+priv const GPU_TRI_PHYS: u32 = 8
+priv const GPU_QUADS: u32 = 9
+priv const GPU_QUAD_PHYS: u32 = 10
+priv const GPU_TEX_PHYS: u32 = 11
 
-// Uncached mbx_work layout (64 KiB = 16 pages, mapped at GPU VA 0x1000..0x10fff):
-//   0x0000..0x4fff (20 KiB): PARAMETERS (background, mask, up to 256 x 17-word tris)
-//   0x5000..0x7fff (12 KiB): REGIONS (40 x 30 = 1200 tiles x 8 bytes = 9600 bytes)
-//   0x8000..0xffff (32 KiB): LISTS (8192 words: empty list, per-tile lists, global fallback)
-priv const GPU_WORK_PAGES: u32 = 16
+// Uncached mbx_work layout (128 KiB = 32 pages, mapped at GPU VA 0x1000..0x20fff):
+//   0x00000..0x13fff (80 KiB): PARAMETERS (bg, mask, up to 20,000 words of tris/quads)
+//   0x14000..0x16fff (12 KiB): REGIONS (40 x 30 = 1200 tiles x 8 bytes = 9600 bytes)
+//   0x17000..0x1ffff (36 KiB): LISTS (9216 words: empty list, per-tile lists, global fallback)
+priv const GPU_WORK_PAGES: u32 = 32
 priv const GPU_FRAME_PAGES: u32 = 150
+priv const GPU_TEX_PAGES: u32 = 40 // 128 rows x 320 px x 4 B = 163,840 B
+priv const GPU_TEX_BYTES: u32 = GPU_TEX_PAGES * PAGE
 priv const GPU_PARAMS_VA: u32 = 0x1000
-priv const GPU_REGIONS_OFF: u32 = 0x5000
-priv const GPU_REGIONS_VA: u32 = 0x6000
-priv const GPU_LISTS_OFF: u32 = 0x8000
-priv const GPU_LISTS_VA: u32 = 0x9000
-priv const GPU_TARGET_VA: u32 = 0x11000
-priv const GPU_LIST_CAP: u32 = 7600
-priv const GPU_GLOBAL_OFF: u32 = 7932
+priv const GPU_REGIONS_OFF: u32 = 0x14000
+priv const GPU_REGIONS_VA: u32 = 0x15000
+priv const GPU_LISTS_OFF: u32 = 0x17000
+priv const GPU_LISTS_VA: u32 = 0x18000
+priv const GPU_TARGET_VA: u32 = 0x21000 // (1 + 32) * 4096
+priv const GPU_TEX_VA: u32 = 0xb7000    // (1 + 32 + 150) * 4096
+priv const GPU_LIST_CAP: u32 = 7500
+priv const GPU_GLOBAL_OFF: u32 = 7680
 
 priv const GPU_TILES_X: u32 = 40
 priv const GPU_TILES_Y: u32 = 30
@@ -53,6 +68,22 @@ priv fn gpu_depth_valid(bits: u32) -> bool {
     let sign = bits >> 31
     let exp = (bits >> 23) & 255
     sign == 0 && exp >= 117 && exp <= 126
+}
+
+// Positive normal reciprocal W in [2^-10, 1.0] for perspective interpolation.
+priv fn gpu_w_valid(bits: u32) -> bool {
+    let sign = bits >> 31
+    let exp = (bits >> 23) & 255
+    sign == 0 && ((exp >= 117 && exp <= 126) || bits == 0x3f800000)
+}
+
+// Normalized UV in [0.0, 0.125] (128/1024) so texture fetches stay strictly inside
+// the 128-row, 40-page mapped Arena texture.
+priv fn gpu_uv_valid(bits: u32) -> bool {
+    if bits == 0 { return true }
+    let sign = bits >> 31
+    let exp = (bits >> 23) & 255
+    sign == 0 && exp >= 100 && bits <= 0x3e000000
 }
 
 // Integer floor of a finite IEEE-754 f32 coordinate, clamped to [0, limit].
@@ -76,11 +107,23 @@ priv fn gpu_max3(a: u32, b: u32, c: u32) -> u32 {
     if c > m { c } else { m }
 }
 
-// Validate and copy a USE_GPU app's 3D scene from user_data into kernel storage.
+priv fn gpu_min4(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let m = gpu_min3(a, b, c)
+    if d < m { d } else { m }
+}
+
+priv fn gpu_max4(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let m = gpu_max3(a, b, c)
+    if d > m { d } else { m }
+}
+
+// Validate and stage either a v1 (page) or v2 (Arena + textures) 3D scene.
 // Returns (ok, has_scene). A zero magic word cleanly selects 2D-only for this frame.
-priv fn gpu_stage_scene(page: [u32], owner: u32, mut scene: [u32]) -> (bool, bool) {
+priv fn gpu_stage_scene(
+    page: [u32], owner: u32, space_slot: u32, spaces: [u32], mut scene: [u32],
+) -> (bool, bool) needs { SpaceHw } {
     if scene.len < GPU_SCENE_WORDS.to_u64() { return (false, false) }
-    if page.len < (GPU_PAGE_OFFSET + 4).to_u64() {
+    if page.len < (GPU_PAGE_OFFSET + 8).to_u64() {
         scene[0] = 0
         return (true, false)
     }
@@ -89,33 +132,117 @@ priv fn gpu_stage_scene(page: [u32], owner: u32, mut scene: [u32]) -> (bool, boo
         scene[0] = 0
         return (true, false)
     }
-    if magic != GPU_MAGIC { return (false, false) }
+    if magic == GPU_MAGIC {
+        let clear_rgb = page[GPU_PAGE_OFFSET + 1] & 0xffffff
+        let count = page[GPU_PAGE_OFFSET + 2]
+        let flags = page[GPU_PAGE_OFFSET + 3]
+        if count > GPU_MAX_TRIS || flags != 0 { return (false, false) }
+        let words = count * GPU_TRI_WORDS
+        if page.len < (GPU_PAGE_OFFSET + 4 + words).to_u64() { return (false, false) }
+        for t in 0u32..count {
+            let src = GPU_PAGE_OFFSET + 4 + t * GPU_TRI_WORDS
+            for v in 0u32..3 {
+                let vb = src + v * 4
+                if !gpu_coord_valid(page[vb]) || !gpu_coord_valid(page[vb + 1]) ||
+                    !gpu_depth_valid(page[vb + 2]) { return (false, false) }
+            }
+        }
+        scene[0] = GPU_MAGIC
+        scene[GPU_CLEAR] = clear_rgb
+        scene[GPU_TRIS] = count
+        scene[GPU_FLAGS] = 0
+        scene[GPU_TRI_PHYS] = 0
+        scene[GPU_QUADS] = 0
+        scene[GPU_QUAD_PHYS] = 0
+        scene[GPU_TEX_PHYS] = 0
+        if scene[GPU_OWNER] != owner {
+            scene[GPU_STATUS] = 0
+            scene[GPU_US] = 0
+            scene[GPU_FRAMES] = 0
+            scene[GPU_OWNER] = owner
+        }
+        for i in 0u32..words {
+            scene[GPU_HEADER + i] = page[GPU_PAGE_OFFSET + 4 + i]
+        }
+        return (true, true)
+    }
+    if magic != GPU_MAGIC_V2 { return (false, false) }
+    if !space_resident(spaces, space_slot) { return (false, false) }
+    let sbase = space_base(space_slot)
+    let arena_phys = spaces[sbase + SP_ARENA]
+    let arena_mib = spaces[sbase + SP_ARENA_MIB]
+    let arena_bytes = arena_mib * 0x100000
+    if arena_mib == 0 || arena_phys == 0 { return (false, false) }
+
     let clear_rgb = page[GPU_PAGE_OFFSET + 1] & 0xffffff
-    let count = page[GPU_PAGE_OFFSET + 2]
-    let flags = page[GPU_PAGE_OFFSET + 3]
-    if count > GPU_MAX_TRIS || flags != 0 { return (false, false) }
-    let words = count * GPU_TRI_WORDS
-    if page.len < (GPU_PAGE_OFFSET + 4 + words).to_u64() { return (false, false) }
-    for t in 0u32..count {
-        let src = GPU_PAGE_OFFSET + 4 + t * GPU_TRI_WORDS
-        for v in 0u32..3 {
-            let vb = src + v * 4
-            if !gpu_coord_valid(page[vb]) || !gpu_coord_valid(page[vb + 1]) ||
-                !gpu_depth_valid(page[vb + 2]) { return (false, false) }
+    let tri_count = page[GPU_PAGE_OFFSET + 2]
+    let quad_count = page[GPU_PAGE_OFFSET + 3]
+    let tri_off = page[GPU_PAGE_OFFSET + 4]
+    let quad_off = page[GPU_PAGE_OFFSET + 5]
+    let tex_off = page[GPU_PAGE_OFFSET + 6]
+    let flags = page[GPU_PAGE_OFFSET + 7]
+    if flags > 1 || tri_count > GPU_MAX_TRIS_V2 || quad_count > GPU_MAX_QUADS_V2 ||
+        tri_count * 17 + quad_count * 33 > GPU_MAX_PARAM_WORDS ||
+        (quad_count != 0 && flags & 1 == 0) { return (false, false) }
+
+    let tri_phys = 0u32
+    if tri_count != 0 {
+        let tri_bytes = tri_count * GPU_TRI_WORDS * 4
+        if (tri_off & 3) != 0 || tri_off > arena_bytes || tri_bytes > arena_bytes - tri_off {
+            return (false, false)
+        }
+        tri_phys = arena_phys + tri_off
+        for t in 0u32..tri_count {
+            let base = tri_phys + t * GPU_TRI_WORDS * 4
+            for v in 0u32..3 {
+                let vb = base + v * 16
+                if !gpu_coord_valid(SpaceHw.read(vb)) || !gpu_coord_valid(SpaceHw.read(vb + 4)) ||
+                    !gpu_depth_valid(SpaceHw.read(vb + 8)) { return (false, false) }
+            }
         }
     }
-    scene[0] = GPU_MAGIC
+
+    let quad_phys = 0u32
+    if quad_count != 0 {
+        let quad_bytes = quad_count * GPU_QUAD_WORDS * 4
+        if (quad_off & 3) != 0 || quad_off > arena_bytes || quad_bytes > arena_bytes - quad_off {
+            return (false, false)
+        }
+        quad_phys = arena_phys + quad_off
+        for q in 0u32..quad_count {
+            let base = quad_phys + q * GPU_QUAD_WORDS * 4
+            for v in 0u32..4 {
+                let vb = base + v * 28
+                if !gpu_coord_valid(SpaceHw.read(vb)) || !gpu_coord_valid(SpaceHw.read(vb + 4)) ||
+                    !gpu_depth_valid(SpaceHw.read(vb + 8)) || !gpu_w_valid(SpaceHw.read(vb + 12)) ||
+                    !gpu_uv_valid(SpaceHw.read(vb + 20)) || !gpu_uv_valid(SpaceHw.read(vb + 24)) {
+                    return (false, false)
+                }
+            }
+        }
+    }
+
+    let tex_phys = 0u32
+    if flags & 1 != 0 {
+        if (tex_off & 4095) != 0 || tex_off > arena_bytes || GPU_TEX_BYTES > arena_bytes - tex_off {
+            return (false, false)
+        }
+        tex_phys = arena_phys + tex_off
+    }
+
+    scene[0] = GPU_MAGIC_V2
     scene[GPU_CLEAR] = clear_rgb
-    scene[GPU_TRIS] = count
-    scene[GPU_FLAGS] = 0
+    scene[GPU_TRIS] = tri_count
+    scene[GPU_FLAGS] = flags
+    scene[GPU_TRI_PHYS] = tri_phys
+    scene[GPU_QUADS] = quad_count
+    scene[GPU_QUAD_PHYS] = quad_phys
+    scene[GPU_TEX_PHYS] = tex_phys
     if scene[GPU_OWNER] != owner {
         scene[GPU_STATUS] = 0
         scene[GPU_US] = 0
         scene[GPU_FRAMES] = 0
         scene[GPU_OWNER] = owner
-    }
-    for i in 0u32..words {
-        scene[GPU_HEADER + i] = page[GPU_PAGE_OFFSET + 4 + i]
     }
     (true, true)
 }
@@ -143,9 +270,10 @@ priv fn gpu_mmu_wait(mask: u32, wanted: u32) -> bool needs { GpuHw } {
 }
 
 // Build verified MBX PARAMETERS, per-tile binned REGIONS, and object LISTS in
-// uncached work_phys. Falls back cleanly to a shared global list if binning fills.
+// uncached work_phys for both v1 and v2 (Gouraud tris + textured lit quads).
+// Uses scene[16..] as scratch bounds storage in v2 mode so stack stays tiny.
 @overflow(wrap)
-priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
+priv fn gpu_build_work(work_phys: u32, mut scene: [u32]) needs { GpuHw, SpaceHw } {
     let one = 0x3f800000u32
     let span = 0x44800000u32 // 1024.0f covers the entire 320x480 viewport
     let bg = 0xff000000 | (scene[GPU_CLEAR] & 0xffffff)
@@ -156,31 +284,42 @@ priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
         0xbf800000, 0xbf800000, 0xbf800000, one, one, one]
     for i in 0u32..10 { GpuHw.write(work_phys + 4 * (0x2b + i), mask[i]) }
 
-    let count = scene[GPU_TRIS]
-    if count > GPU_MAX_TRIS { count = GPU_MAX_TRIS }
-    let bounds = [0u32; 256]
+    let v2 = scene[0] == GPU_MAGIC_V2
+    let tri_count = scene[GPU_TRIS]
+    let max_tris = if v2 { GPU_MAX_TRIS_V2 } else { GPU_MAX_TRIS }
+    if tri_count > max_tris { tri_count = max_tris }
+    let quad_count = if v2 { scene[GPU_QUADS] } else { 0u32 }
+    if quad_count > GPU_MAX_QUADS_V2 { quad_count = GPU_MAX_QUADS_V2 }
+
+    let bounds_v1 = [0u32; 256]
     let min_tx = GPU_TILES_X
     let max_tx = 0u32
     let min_ty = GPU_TILES_Y
     let max_ty = 0u32
-    for t in 0u32..count {
-        let s = GPU_HEADER + t * GPU_TRI_WORDS
-        let x0 = scene[s]
-        let y0 = scene[s + 1]
-        let z0 = scene[s + 2]
-        let c0 = 0xff000000 | (scene[s + 3] & 0xffffff)
-        let x1 = scene[s + 4]
-        let y1 = scene[s + 5]
-        let z1 = scene[s + 6]
-        let c1 = 0xff000000 | (scene[s + 7] & 0xffffff)
-        let x2 = scene[s + 8]
-        let y2 = scene[s + 9]
-        let z2 = scene[s + 10]
-        let c2 = 0xff000000 | (scene[s + 11] & 0xffffff)
-        let dst = work_phys + 4 * (0x40 + t * 17)
+    let param_word = 0x40u32
+
+    // Emit untextured Gouraud triangles (17 words each).
+    let tri_phys = scene[GPU_TRI_PHYS]
+    for t in 0u32..tri_count {
+        let x0: u32 = 0; let y0: u32 = 0; let z0: u32 = 0; let c0: u32 = 0
+        let x1: u32 = 0; let y1: u32 = 0; let z1: u32 = 0; let c1: u32 = 0
+        let x2: u32 = 0; let y2: u32 = 0; let z2: u32 = 0; let c2: u32 = 0
+        if v2 {
+            let b = tri_phys + t * GPU_TRI_WORDS * 4
+            x0 = SpaceHw.read(b);      y0 = SpaceHw.read(b + 4);  z0 = SpaceHw.read(b + 8);  c0 = 0xff000000 | (SpaceHw.read(b + 12) & 0xffffff)
+            x1 = SpaceHw.read(b + 16); y1 = SpaceHw.read(b + 20); z1 = SpaceHw.read(b + 24); c1 = 0xff000000 | (SpaceHw.read(b + 28) & 0xffffff)
+            x2 = SpaceHw.read(b + 32); y2 = SpaceHw.read(b + 36); z2 = SpaceHw.read(b + 40); c2 = 0xff000000 | (SpaceHw.read(b + 44) & 0xffffff)
+        } else {
+            let s = GPU_HEADER + t * GPU_TRI_WORDS
+            x0 = scene[s];     y0 = scene[s + 1]; z0 = scene[s + 2];  c0 = 0xff000000 | (scene[s + 3] & 0xffffff)
+            x1 = scene[s + 4]; y1 = scene[s + 5]; z1 = scene[s + 6];  c1 = 0xff000000 | (scene[s + 7] & 0xffffff)
+            x2 = scene[s + 8]; y2 = scene[s + 9]; z2 = scene[s + 10]; c2 = 0xff000000 | (scene[s + 11] & 0xffffff)
+        }
+        let dst = work_phys + 4 * param_word
         let obj = [0xe0000000u32, 0x22200e80, x0, y0, x1, y1, x2, y2,
             z0, z1, z2, one, one, one, c0, c1, c2]
         for i in 0u32..17 { GpuHw.write(dst + 4 * i, obj[i]) }
+        param_word += 17
         let px0 = gpu_float_clamp(x0, 319)
         let px1 = gpu_float_clamp(x1, 319)
         let px2 = gpu_float_clamp(x2, 319)
@@ -195,7 +334,56 @@ priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
         if tx1 > max_tx { max_tx = tx1 }
         if ty0 < min_ty { min_ty = ty0 }
         if ty1 > max_ty { max_ty = ty1 }
-        bounds[t] = tx0 | (tx1 << 8) | (ty0 << 16) | (ty1 << 24)
+        let packed = tx0 | (tx1 << 8) | (ty0 << 16) | (ty1 << 24)
+        if v2 { scene[GPU_HEADER + t] = packed } else { bounds_v1[t] = packed }
+    }
+
+    // Emit hardware-textured lit quads (33 words each, strip order v0,v1,v2,v3).
+    let quad_base_word = param_word
+    let quad_phys = scene[GPU_QUAD_PHYS]
+    let tex_word0 = 0x0e500000u32 | (GPU_TEX_VA >> 7)
+    for q in 0u32..quad_count {
+        let b = quad_phys + q * GPU_QUAD_WORDS * 4
+        let x0 = SpaceHw.read(b);      let y0 = SpaceHw.read(b + 4);  let z0 = SpaceHw.read(b + 8);  let w0 = SpaceHw.read(b + 12)
+        let c0 = SpaceHw.read(b + 16); let u0 = SpaceHw.read(b + 20); let v0 = SpaceHw.read(b + 24)
+        let x1 = SpaceHw.read(b + 28); let y1 = SpaceHw.read(b + 32); let z1 = SpaceHw.read(b + 36); let w1 = SpaceHw.read(b + 40)
+        let c1 = SpaceHw.read(b + 44); let u1 = SpaceHw.read(b + 48); let v1 = SpaceHw.read(b + 52)
+        let x2 = SpaceHw.read(b + 56); let y2 = SpaceHw.read(b + 60); let z2 = SpaceHw.read(b + 64); let w2 = SpaceHw.read(b + 68)
+        let c2 = SpaceHw.read(b + 72); let u2 = SpaceHw.read(b + 76); let v2c = SpaceHw.read(b + 80)
+        let x3 = SpaceHw.read(b + 84); let y3 = SpaceHw.read(b + 88); let z3 = SpaceHw.read(b + 92); let w3 = SpaceHw.read(b + 96)
+        let c3 = SpaceHw.read(b + 100); let u3 = SpaceHw.read(b + 104); let v3 = SpaceHw.read(b + 108)
+        let dst = work_phys + 4 * param_word
+        GpuHw.write(dst,      0xe0000000)
+        GpuHw.write(dst + 4,  0xa7718000)
+        GpuHw.write(dst + 8,  tex_word0)
+        GpuHw.write(dst + 12, 0xa1104620)
+        GpuHw.write(dst + 16, 0x22220e80)
+        GpuHw.write(dst + 20, x0);  GpuHw.write(dst + 24, y0)
+        GpuHw.write(dst + 28, x1);  GpuHw.write(dst + 32, y1)
+        GpuHw.write(dst + 36, x2);  GpuHw.write(dst + 40, y2)
+        GpuHw.write(dst + 44, x3);  GpuHw.write(dst + 48, y3)
+        GpuHw.write(dst + 52, z0);  GpuHw.write(dst + 56, z1)
+        GpuHw.write(dst + 60, z2);  GpuHw.write(dst + 64, z3)
+        GpuHw.write(dst + 68, w0);  GpuHw.write(dst + 72, w1)
+        GpuHw.write(dst + 76, w2);  GpuHw.write(dst + 80, w3)
+        GpuHw.write(dst + 84, c0);  GpuHw.write(dst + 88, u0);  GpuHw.write(dst + 92, v0)
+        GpuHw.write(dst + 96, c1);  GpuHw.write(dst + 100, u1); GpuHw.write(dst + 104, v1)
+        GpuHw.write(dst + 108, c2); GpuHw.write(dst + 112, u2); GpuHw.write(dst + 116, v2c)
+        GpuHw.write(dst + 120, c3); GpuHw.write(dst + 124, u3); GpuHw.write(dst + 128, v3)
+        param_word += 33
+        let px0 = gpu_float_clamp(x0, 319); let px1 = gpu_float_clamp(x1, 319)
+        let px2 = gpu_float_clamp(x2, 319); let px3 = gpu_float_clamp(x3, 319)
+        let py0 = gpu_float_clamp(y0, 479); let py1 = gpu_float_clamp(y1, 479)
+        let py2 = gpu_float_clamp(y2, 479); let py3 = gpu_float_clamp(y3, 479)
+        let tx0 = gpu_min4(px0, px1, px2, px3) >> 3
+        let tx1 = gpu_max4(px0, px1, px2, px3) >> 3
+        let ty0 = gpu_min4(py0, py1, py2, py3) >> 4
+        let ty1 = gpu_max4(py0, py1, py2, py3) >> 4
+        if tx0 < min_tx { min_tx = tx0 }
+        if tx1 > max_tx { max_tx = tx1 }
+        if ty0 < min_ty { min_ty = ty0 }
+        if ty1 > max_ty { max_ty = ty1 }
+        scene[GPU_HEADER + tri_count + q] = tx0 | (tx1 << 8) | (ty0 << 16) | (ty1 << 24)
     }
 
     // Word 0..1 of LISTS hold the shared empty tile list (mask + terminator).
@@ -205,17 +393,18 @@ priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
     let cursor = 2u32
     let global_built = false
     let reg_phys = work_phys + GPU_REGIONS_OFF
+    let total_objs = tri_count + quad_count
     let idx = 0u32
     for ty in 0u32..GPU_TILES_Y {
-        let row_active = count != 0 && ty >= min_ty && ty <= max_ty
+        let row_active = total_objs != 0 && ty >= min_ty && ty <= max_ty
         for tx in 0u32..GPU_TILES_X {
             let list_va = GPU_LISTS_VA
             if row_active && tx >= min_tx && tx <= max_tx {
                 if cursor <= GPU_LIST_CAP {
                     let start = cursor
                     let hits = 0u32
-                    for t in 0u32..count {
-                        let b = bounds[t]
+                    for t in 0u32..tri_count {
+                        let b = if v2 { scene[GPU_HEADER + t] } else { bounds_v1[t] }
                         if tx >= (b & 255) && tx <= ((b >> 8) & 255) &&
                             ty >= ((b >> 16) & 255) && ty <= (b >> 24) {
                             if hits == 0 {
@@ -223,6 +412,19 @@ priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
                                 cursor += 1
                             }
                             GpuHw.write(lists_phys + cursor * 4, 0x40800000 | (0x40 + t * 17))
+                            cursor += 1
+                            hits += 1
+                        }
+                    }
+                    for q in 0u32..quad_count {
+                        let b = scene[GPU_HEADER + tri_count + q]
+                        if tx >= (b & 255) && tx <= ((b >> 8) & 255) &&
+                            ty >= ((b >> 16) & 255) && ty <= (b >> 24) {
+                            if hits == 0 {
+                                GpuHw.write(lists_phys + cursor * 4, 0x4000002b)
+                                cursor += 1
+                            }
+                            GpuHw.write(lists_phys + cursor * 4, 0x61200000 | (quad_base_word + q * 33))
                             cursor += 1
                             hits += 1
                         }
@@ -235,10 +437,16 @@ priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
                 } else {
                     if !global_built {
                         GpuHw.write(lists_phys + GPU_GLOBAL_OFF * 4, 0x4000002b)
-                        for t in 0u32..count {
-                            GpuHw.write(lists_phys + (GPU_GLOBAL_OFF + 1 + t) * 4, 0x40800000 | (0x40 + t * 17))
+                        let gpos = GPU_GLOBAL_OFF + 1
+                        for t in 0u32..tri_count {
+                            GpuHw.write(lists_phys + gpos * 4, 0x40800000 | (0x40 + t * 17))
+                            gpos += 1
                         }
-                        GpuHw.write(lists_phys + (GPU_GLOBAL_OFF + 1 + count) * 4, 0xf0000000)
+                        for q in 0u32..quad_count {
+                            GpuHw.write(lists_phys + gpos * 4, 0x61200000 | (quad_base_word + q * 33))
+                            gpos += 1
+                        }
+                        GpuHw.write(lists_phys + gpos * 4, 0xf0000000)
                         global_built = true
                     }
                     list_va = GPU_LISTS_VA + GPU_GLOBAL_OFF * 4
@@ -253,15 +461,22 @@ priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
     GpuHw.drain()
 }
 
-// Program MBX_MMU directory 0 for ONLY work_phys (16 pages) and off-screen
-// frame_phys (150 pages). Page 0, trailing entries, and dirs 1..7 stay invalid.
-priv fn mbx_scene_map(scratch_phys: u32, work_phys: u32, frame_phys: u32) -> bool needs { GpuHw } {
+// Program MBX_MMU directory 0 for ONLY work_phys (32 pages), off-screen
+// frame_phys (150 pages), and optional Arena texture (40 pages).
+priv fn mbx_scene_map(
+    scratch_phys: u32, work_phys: u32, frame_phys: u32, tex_phys: u32,
+) -> bool needs { GpuHw } {
     for i in 0u32..2048 { GpuHw.write(scratch_phys + 4 * i, 0xbad43210) }
     for i in 0u32..GPU_WORK_PAGES {
         GpuHw.write(scratch_phys + 4 * (1 + i), work_phys + i * PAGE)
     }
     for i in 0u32..GPU_FRAME_PAGES {
         GpuHw.write(scratch_phys + 4 * (1 + GPU_WORK_PAGES + i), frame_phys + i * PAGE)
+    }
+    if tex_phys != 0 {
+        for i in 0u32..GPU_TEX_PAGES {
+            GpuHw.write(scratch_phys + 4 * (1 + GPU_WORK_PAGES + GPU_FRAME_PAGES + i), tex_phys + i * PAGE)
+        }
     }
     GpuHw.drain()
     GpuHw.write(MBX_MMU, scratch_phys)
@@ -279,6 +494,14 @@ priv fn mbx_scene_map(scratch_phys: u32, work_phys: u32, frame_phys: u32) -> boo
         GpuHw.write(MBX_MMU + 0x28, (frame_phys >> 12) + i)
         GpuHw.write(MBX_MMU + 0x20, GpuHw.read(MBX_MMU + 0x20) | 0x100)
         if !gpu_mmu_wait(0x1010000, 0x10000) { return false }
+    }
+    if tex_phys != 0 {
+        for i in 0u32..GPU_TEX_PAGES {
+            GpuHw.write(MBX_MMU + 0x24, 1 + GPU_WORK_PAGES + GPU_FRAME_PAGES + i)
+            GpuHw.write(MBX_MMU + 0x28, (tex_phys >> 12) + i)
+            GpuHw.write(MBX_MMU + 0x20, GpuHw.read(MBX_MMU + 0x20) | 0x100)
+            if !gpu_mmu_wait(0x1010000, 0x10000) { return false }
+        }
     }
     true
 }
@@ -313,15 +536,19 @@ priv fn mbx_render_screen() needs { Board } {
 }
 
 @overflow(wrap)
-priv fn mbx_scene_run(scratch_phys: u32, work_phys: u32, frame_phys: u32, scene: [u32]) -> u32 needs { Board } {
+priv fn mbx_scene_run(
+    scratch_phys: u32, work_phys: u32, frame_phys: u32, mut scene: [u32],
+) -> u32 needs { Board, Mmu } {
     if Board.read(MBX + 0x104) != 0xff || Board.read(MBX + 0x100) != 0xffff { return 1 }
     if !mbx_reset() { return 4 }
     if Board.read(MBX + 0x104) != 0xff || Board.read(MBX + 0x100) != 0xffff { return 5 }
-    provide { GpuHw.Live } {
-        gpu_build_work(work_phys, scene)
+    let tex_phys = if scene[0] == GPU_MAGIC_V2 { scene[GPU_TEX_PHYS] } else { 0u32 }
+    if tex_phys != 0 { Mmu.clean_range(tex_phys, GPU_TEX_BYTES) }
+    provide { GpuHw.Live, SpaceHw.Live } {
+        gpu_build_work(work_phys, mut scene)
     }
     let result = 9u32
-    let mapped = provide { GpuHw.Live } { mbx_scene_map(scratch_phys, work_phys, frame_phys) }
+    let mapped = provide { GpuHw.Live } { mbx_scene_map(scratch_phys, work_phys, frame_phys, tex_phys) }
     if mapped {
         let initial = Board.read(MBX + 0x12c)
         if initial & (0xff0000 | RENDER_DONE | RENDER_ERROR) != 0 {
@@ -354,24 +581,25 @@ priv fn mbx_scene_run(scratch_phys: u32, work_phys: u32, frame_phys: u32, scene:
 @overflow(wrap)
 pub fn gpu_frame(
     frame_phys: u32, controls: u32, d: [u32], mut gpu: [u32],
-    page: [u32], scratch_phys: u32, work_phys: u32,
+    page: [u32], scratch_phys: u32, work_phys: u32, spaces: [u32],
 ) -> u32 {
-    if gpu.len < GPU_SCENE_WORDS.to_u64() || gpu[0] != GPU_MAGIC { return 0 }
+    if gpu.len < GPU_SCENE_WORDS.to_u64() || (gpu[0] != GPU_MAGIC && gpu[0] != GPU_MAGIC_V2) { return 0 }
     if controls & GRID_SLOT == 0 || controls & PROMPT != 0 { return 0 }
     let app = screen_slot(controls & SCREEN, 0)
     if app == 0 || app != gpu[GPU_OWNER] || app != d[MAPPED] { return 0 }
     let spec = foreground_spec(app, d)
     if spec.grants & (USE_GPU | USE_FULLSCREEN) != (USE_GPU | USE_FULLSCREEN) { return 0 }
+    if gpu[0] == GPU_MAGIC_V2 && !space_resident(spaces, app - 1) { return 0 }
     let changed = if page[0] != 0 { controls ^ (page[0] - 1) } else { 0xffffffffu32 }
     if changed & VIEW_PAGE == 0 && page[1] == d[VERSION] && page[4] != 0 { return 0 }
-    provide { Board } {
+    provide { Board, Mmu } {
         let saved = Board.read(MBX_GATE)
         let start = Board.read(TIMER_F)
         let result = 1u32
         if saved & MBX_MASK == MBX_MASK && Board.read(CLOCK) & 15 == 0 {
             Board.write(MBX_GATE, saved ^ MBX_MASK)
             if Board.read(MBX_GATE) == saved ^ MBX_MASK {
-                result = mbx_scene_run(scratch_phys, work_phys, frame_phys, gpu)
+                result = mbx_scene_run(scratch_phys, work_phys, frame_phys, mut gpu)
             } else {
                 result = 2
             }

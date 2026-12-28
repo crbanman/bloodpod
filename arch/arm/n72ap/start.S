@@ -149,6 +149,9 @@ draw:
     ldr r2, [r1]
     cmp r2, #0
     beq try_surface
+    ldr r0, =space_table
+    ldr r2, =space_words
+    push {r0, r2}              @ space_table slice
     ldr r0, =mbx_scratch
     ldr r2, =mbx_work
     push {r0, r2}              @ scratch_phys, work_phys
@@ -162,7 +165,7 @@ draw:
     ldr r2, =deck_state
     ldr r3, =DECK_WORDS
     bl gpu_frame
-    add sp, sp, #24
+    add sp, sp, #32
     str r0, [r11, #20]         @ page[5] = 1 if MBX rendered this frame
     cmp r0, #0
     bne do_paint

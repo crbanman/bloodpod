@@ -1,1 +1,1 @@
-{"tag":"PLY1", "label":"3D MBX", "needs":["Display", "Input", "Frames", "Fullscreen", "Motion", "Gpu"]}
+{"tag":"PLY1", "label":"3D MBX", "needs":["Display", "Input", "Frames", "Fullscreen", "Motion", "Arena", "Gpu"], "arena_mib":1}

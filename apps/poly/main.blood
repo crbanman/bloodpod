@@ -1,7 +1,7 @@
-// Interactive VFP11 + PowerVR MBX Lite 3D renderer.
-// Transforms, lights, and projects 3D geometry in hardware VFP11 f32,
-// then hands screen-space Gouraud triangles to PowerVR MBX Lite for
-// hardware tile-based Z-buffered rasterization at 320x480.
+// Interactive VFP11 + PowerVR MBX Lite 3D renderer (v2 Arena + hardware textures).
+// Transforms, lights, and projects 3D geometry in hardware VFP11 f32 into the
+// app's private 1 MiB Arena, then hands Gouraud triangles and hardware-textured
+// lit quads to PowerVR MBX Lite for tile-based Z-buffered rasterization at 320x480.
 
 priv const INIT: u32 = 320
 priv const MODE: u32 = 321
@@ -18,9 +18,19 @@ priv const FPS_FRAMES: u32 = 331
 priv const FPS_VALUE: u32 = 332
 priv const LAST_TRIS: u32 = 333
 
+// Arena layout (byte offsets inside 1 MiB Arena):
+//   0x00000..0x27fff (160 KiB, 40 pages): 128x128 ARGB8888 texture (320-px stride)
+//   0x28000..0x3ffff (96 KiB): up to 1,024 Gouraud tris (48 KiB)
+//   0x40000..0x5ffff (128 KiB): up to 384 hardware-textured lit quads (43 KiB)
+priv const TEX_OFF: u32 = 0x00000
+priv const TRI_OFF: u32 = 0x28000
+priv const QUAD_OFF: u32 = 0x40000
+
 priv const PI: f32 = 3.14159265f32
 priv const TWO_PI: f32 = 6.2831853f32
 priv const HALF_PI: f32 = 1.5707963f32
+priv const UV_MAX: f32 = 124.0f32 / 1024.0f32
+priv const UV_MIN: f32 = 2.0f32 / 1024.0f32
 
 priv fn wrap_pi(a: f32) -> f32 {
     let k = (a / TWO_PI + 0.5f32).to_i32()
@@ -54,6 +64,38 @@ priv fn pack_rgb(r: f32, g: f32, b: f32) -> u32 {
     (ri << 16) | (gi << 8) | bi
 }
 
+// Build a crisp 128x128 procedural neon-grid + BloodPod emblem ARGB8888 texture
+// (320-pixel row stride) in the Arena for hardware MBX Lite texture mapping.
+priv fn build_texture(page: [u32]) needs { Arena } {
+    for y in 0u32..128 {
+        let row_w = y * 320
+        for x in 0u32..128 {
+            let border = x < 4 || x >= 124 || y < 4 || y >= 124
+            let grid = (x & 15) == 0 || (y & 15) == 0
+            let dx = x.to_i32() - 64
+            let dy = y.to_i32() - 64
+            let d2 = (dx * dx + dy * dy).to_u32()
+            let check = (((x >> 4) ^ (y >> 4)) & 1) != 0
+            let color = if border {
+                0xffff4258u32
+            } else if d2 < 26 * 26 && d2 > 18 * 18 {
+                0xff67dab5u32
+            } else if d2 <= 18 * 18 {
+                // Inner glowing ruby medallion.
+                let r = 240u32 - (d2 >> 3)
+                0xff000000 | (r << 16) | (52 << 8) | 88
+            } else if grid {
+                0xff325a7cu32
+            } else if check {
+                0xff162438u32
+            } else {
+                0xff1e334du32
+            }
+            Arena.write(page, row_w + x, color)
+        }
+    }
+}
+
 @derive(Copy)
 priv struct Basis {
     cy: f32
@@ -67,6 +109,7 @@ priv struct Proj {
     sx: f32
     sy: f32
     sz: f32
+    inv_w: f32
     nz: f32
     nx: f32
     ny: f32
@@ -93,10 +136,11 @@ priv fn project_point(b: Basis, px: f32, py: f32, pz: f32, nx: f32, ny: f32, nz:
     let sz = (z_cam - 0.5f32) * 0.085f32
     if sz < 0.02f32 { sz = 0.02f32 }
     if sz > 0.96f32 { sz = 0.96f32 }
-    Proj { sx, sy, sz, nz: rnz, nx: rnx, ny: rny }
+    let iw = if inv_z > 1.0f32 { 1.0f32 } else if inv_z < 0.05f32 { 0.05f32 } else { inv_z }
+    Proj { sx, sy, sz, inv_w: iw, nz: rnz, nx: rnx, ny: rny }
 }
 
-// Compute directional + rim + ambient color in VFP11 f32.
+// Compute directional + rim + specular color in VFP11 f32.
 priv fn shade_vertex(p: Proj, br: f32, bg: f32, bb: f32, lx: f32, ly: f32, lz: f32) -> u32 {
     let diff = p.nx * lx + p.ny * ly + p.nz * lz
     let d = if diff < 0.0f32 { 0.0f32 } else { diff }
@@ -112,28 +156,44 @@ priv fn shade_vertex(p: Proj, br: f32, bg: f32, bb: f32, lx: f32, ly: f32, lz: f
     pack_rgb(br * lit + rim2 * 0.25f32 + sp, bg * lit + rim2 * 0.65f32 + sp, bb * lit + rim2 * 0.95f32 + sp)
 }
 
-priv fn emit_front_tri(mut page: [u32], a: Proj, ca: u32, b: Proj, cb: u32, c: Proj, cc: u32) needs { Gpu } {
+// Compute ARGB lighting blend word for MBX textured quad TSP (0xa7718000):
+// alpha blends vertex_rgb over texel_rgb (0x00 = pure vivid texture, high alpha
+// adds either deep shadow tint or bright specular sheen).
+priv fn shade_tex_vertex(p: Proj, lx: f32, ly: f32, lz: f32) -> u32 {
+    let diff = p.nx * lx + p.ny * ly + p.nz * lz
+    let d = if diff < 0.0f32 { 0.0f32 } else { diff }
+    if d >= 0.80f32 {
+        let a = ((d - 0.80f32) * 320.0f32).to_u32()
+        let ac = if a > 96 { 96u32 } else { a }
+        (ac << 24) | 0xffffff
+    } else {
+        let a = ((0.80f32 - d) * 200.0f32).to_u32()
+        let ac = if a > 176 { 176u32 } else { a }
+        (ac << 24) | 0x09101c
+    }
+}
+
+priv fn emit_front_tri(mut page: [u32], a: Proj, ca: u32, b: Proj, cb: u32, c: Proj, cc: u32) needs { Arena } {
     // Screen-space signed area (Y-down): cull back-facing triangles cleanly.
     let cross = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx)
     if cross <= 0.5f32 { return }
-    Gpu.triangle(mut page, a.sx, a.sy, a.sz, ca, b.sx, b.sy, b.sz, cb, c.sx, c.sy, c.sz, cc)
+    gpu_arena_tri(mut page, a.sx, a.sy, a.sz, ca, b.sx, b.sy, b.sz, cb, c.sx, c.sy, c.sz, cc)
 }
 
-// Scene 0: Smooth Gouraud-shaded 3D Torus (16 x 8 = 256 tris, ~128 front-facing).
-priv fn render_torus(mut page: [u32], b: Basis, lx: f32, ly: f32, lz: f32) needs { Gpu } {
-    Gpu.begin(mut page, 0x090d16)
+// Scene 0: High-Poly Smooth Gouraud 3D Torus (24 x 14 = 672 tris, ~340 front-facing).
+priv fn render_torus(mut page: [u32], b: Basis, lx: f32, ly: f32, lz: f32) needs { Arena } {
+    gpu_begin_arena(mut page, 0x090d16, TRI_OFF, QUAD_OFF, TEX_OFF, false)
     let major = 1.08f32
     let minor = 0.44f32
-    let u_steps = 16u32
-    let v_steps = 8u32
-    let du = TWO_PI / 16.0f32
-    let dv = TWO_PI / 8.0f32
+    let u_steps = 24u32
+    let v_steps = 14u32
+    let du = TWO_PI / 24.0f32
+    let dv = TWO_PI / 14.0f32
     for iu in 0u32..u_steps {
         let u0 = iu.to_f32() * du
         let u1 = (iu + 1).to_f32() * du
         let cu0 = cos_f32(u0); let su0 = sin_f32(u0)
         let cu1 = cos_f32(u1); let su1 = sin_f32(u1)
-        // Iridescent hue sweep around the torus ring.
         let r0 = 0.55f32 + 0.40f32 * cu0
         let g0 = 0.52f32 + 0.38f32 * su0
         let b0 = 0.65f32 - 0.30f32 * cu0
@@ -165,7 +225,6 @@ priv fn render_torus(mut page: [u32], b: Basis, lx: f32, ly: f32, lz: f32) needs
     }
 }
 
-// Helper for faceted gem / octahedron with crisp face normals.
 priv fn emit_faceted(
     mut page: [u32], b: Basis,
     ax: f32, ay: f32, az: f32,
@@ -173,7 +232,7 @@ priv fn emit_faceted(
     cx: f32, cy: f32, cz: f32,
     br: f32, bg: f32, bb: f32,
     lx: f32, ly: f32, lz: f32, dist: f32,
-) needs { Gpu } {
+) needs { Arena } {
     let ux = bx - ax; let uy = by - ay; let uz = bz - az
     let vx = cx - ax; let vy = cy - ay; let vz = cz - az
     let nx = uz * vy - uy * vz
@@ -191,10 +250,9 @@ priv fn emit_faceted(
     emit_front_tri(mut page, pa, ca, pb, cb, pc, cc)
 }
 
-// Scene 1: Faceted Crystal Geodesic + Orbiting Satellite (stresses hardware Z-buffer!).
-priv fn render_gem(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Gpu } {
-    Gpu.begin(mut page, 0x0d0914)
-    // 12-band latitude/longitude faceted crystal (48 tris).
+// Scene 1: Faceted Crystal Geodesic + Orbiting Satellites.
+priv fn render_gem(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Arena } {
+    gpu_begin_arena(mut page, 0x0d0914, TRI_OFF, QUAD_OFF, TEX_OFF, false)
     let segs = 12u32
     let step = TWO_PI / 12.0f32
     let r_eq = 1.15f32
@@ -209,18 +267,13 @@ priv fn render_gem(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: 
         let cr = 0.92f32
         let cg = 0.24f32 + 0.18f32 * s0
         let cb = 0.42f32 + 0.28f32 * c0
-        // Upper cap
         emit_faceted(mut page, b, 0.0f32, y_pole, 0.0f32, r_mid * c1, y_mid, r_mid * s1, r_mid * c0, y_mid, r_mid * s0, cr, cg, cb, lx, ly, lz, 4.0f32)
-        // Upper belt
         emit_faceted(mut page, b, r_mid * c0, y_mid, r_mid * s0, r_mid * c1, y_mid, r_mid * s1, r_eq * c1, 0.0f32, r_eq * s1, cr, cg, cb, lx, ly, lz, 4.0f32)
         emit_faceted(mut page, b, r_mid * c0, y_mid, r_mid * s0, r_eq * c1, 0.0f32, r_eq * s1, r_eq * c0, 0.0f32, r_eq * s0, cr, cg, cb, lx, ly, lz, 4.0f32)
-        // Lower belt
         emit_faceted(mut page, b, r_eq * c0, 0.0f32, r_eq * s0, r_eq * c1, 0.0f32, r_eq * s1, r_mid * c1, -y_mid, r_mid * s1, cr * 0.7f32, cg + 0.25f32, cb + 0.25f32, lx, ly, lz, 4.0f32)
         emit_faceted(mut page, b, r_eq * c0, 0.0f32, r_eq * s0, r_mid * c1, -y_mid, r_mid * s1, r_mid * c0, -y_mid, r_mid * s0, cr * 0.7f32, cg + 0.25f32, cb + 0.25f32, lx, ly, lz, 4.0f32)
-        // Lower cap
         emit_faceted(mut page, b, 0.0f32, -y_pole, 0.0f32, r_mid * c0, -y_mid, r_mid * s0, r_mid * c1, -y_mid, r_mid * s1, 0.35f32, 0.78f32, 0.92f32, lx, ly, lz, 4.0f32)
     }
-    // Two orbiting octahedron moons passing in front of and behind the crystal!
     for m in 0u32..2 {
         let ang = phase * (if m == 0 { 1.4f32 } else { -1.9f32 }) + m.to_f32() * PI
         let ox = cos_f32(ang) * 1.65f32
@@ -230,7 +283,6 @@ priv fn render_gem(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: 
         let mr = if m == 0 { 0.35f32 } else { 0.96f32 }
         let mg = if m == 0 { 0.92f32 } else { 0.78f32 }
         let mb = if m == 0 { 0.72f32 } else { 0.26f32 }
-        // 8 faces of octahedron
         emit_faceted(mut page, b, ox, oy + r, oz, ox + r, oy, oz, ox, oy, oz - r, mr, mg, mb, lx, ly, lz, 4.0f32)
         emit_faceted(mut page, b, ox, oy + r, oz, ox, oy, oz + r, ox + r, oy, oz, mr, mg, mb, lx, ly, lz, 4.0f32)
         emit_faceted(mut page, b, ox, oy + r, oz, ox - r, oy, oz, ox, oy, oz + r, mr, mg, mb, lx, ly, lz, 4.0f32)
@@ -245,7 +297,6 @@ priv fn render_gem(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: 
 priv fn wave_height(x: f32, z: f32, phase: f32) -> (f32, f32, f32) {
     let r = (x * x + z * z).sqrt()
     let y = 0.42f32 * sin_f32(r * 2.8f32 - phase * 2.4f32) + 0.16f32 * cos_f32(x * 2.1f32 + phase * 1.3f32)
-    // Analytic surface normal approximation.
     let c = 0.42f32 * 2.8f32 * cos_f32(r * 2.8f32 - phase * 2.4f32) / (r + 0.15f32)
     let dx = c * x - 0.16f32 * 2.1f32 * sin_f32(x * 2.1f32 + phase * 1.3f32)
     let dz = c * z
@@ -253,11 +304,11 @@ priv fn wave_height(x: f32, z: f32, phase: f32) -> (f32, f32, f32) {
     (y, -dx * inv, -dz * inv)
 }
 
-// Scene 2: Real-time 3D Rippling Wave Heightfield (8 x 8 = 128 triangles).
-priv fn render_wave(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Gpu } {
-    Gpu.begin(mut page, 0x071019)
-    let n = 8u32
-    let step = 2.6f32 / 8.0f32
+// Scene 2: High-Res 3D Rippling Wave Heightfield (14 x 14 = 392 Gouraud tris).
+priv fn render_wave(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Arena } {
+    gpu_begin_arena(mut page, 0x071019, TRI_OFF, QUAD_OFF, TEX_OFF, false)
+    let n = 14u32
+    let step = 2.6f32 / 14.0f32
     for iz in 0u32..n {
         let z0 = -1.3f32 + iz.to_f32() * step
         let z1 = z0 + step
@@ -289,9 +340,65 @@ priv fn render_wave(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz:
             let c01 = shade_vertex(p01, 0.15f32 + 0.85f32 * t01, 0.42f32 + 0.48f32 * t01, 0.95f32 - 0.35f32 * t01, lx, ly, lz)
             let c11 = shade_vertex(p11, 0.15f32 + 0.85f32 * t11, 0.42f32 + 0.48f32 * t11, 0.95f32 - 0.35f32 * t11, lx, ly, lz)
 
-            Gpu.triangle(mut page, p00.sx, p00.sy, p00.sz, c00, p10.sx, p10.sy, p10.sz, c10, p11.sx, p11.sy, p11.sz, c11)
-            Gpu.triangle(mut page, p00.sx, p00.sy, p00.sz, c00, p11.sx, p11.sy, p11.sz, c11, p01.sx, p01.sy, p01.sz, c01)
+            gpu_arena_tri(mut page, p00.sx, p00.sy, p00.sz, c00, p10.sx, p10.sy, p10.sz, c10, p11.sx, p11.sy, p11.sz, c11)
+            gpu_arena_tri(mut page, p00.sx, p00.sy, p00.sz, c00, p11.sx, p11.sy, p11.sz, c11, p01.sx, p01.sy, p01.sz, c01)
         }
+    }
+}
+
+// Emit one front-facing hardware-textured lit quad (strip order: bl, tl, br, tr).
+priv fn emit_tex_face(
+    mut page: [u32], b: Basis,
+    blx: f32, bly: f32, blz: f32,
+    tlx: f32, tly: f32, tlz: f32,
+    brx: f32, bry: f32, brz: f32,
+    trx: f32, try_: f32, trz: f32,
+    nx: f32, ny: f32, nz: f32,
+    lx: f32, ly: f32, lz: f32, dist: f32,
+) needs { Arena } {
+    let p0 = project_point(b, blx, bly, blz, nx, ny, nz, dist)
+    let p1 = project_point(b, tlx, tly, tlz, nx, ny, nz, dist)
+    let p2 = project_point(b, brx, bry, brz, nx, ny, nz, dist)
+    let p3 = project_point(b, trx, try_, trz, nx, ny, nz, dist)
+    // Exact perspective screen-space back-face cull (Y-down strip order bl, tl, br).
+    let cross = (p1.sx - p0.sx) * (p2.sy - p0.sy) - (p1.sy - p0.sy) * (p2.sx - p0.sx)
+    if cross <= 0.5f32 { return }
+    let c = shade_tex_vertex(p0, lx, ly, lz)
+    gpu_arena_quad(
+        mut page,
+        p0.sx, p0.sy, p0.sz, p0.inv_w, c, UV_MIN, UV_MAX,
+        p1.sx, p1.sy, p1.sz, p1.inv_w, c, UV_MIN, UV_MIN,
+        p2.sx, p2.sy, p2.sz, p2.inv_w, c, UV_MAX, UV_MAX,
+        p3.sx, p3.sy, p3.sz, p3.inv_w, c, UV_MAX, UV_MIN,
+    )
+}
+
+priv fn emit_tex_cube(
+    mut page: [u32], b: Basis, ox: f32, oy: f32, oz: f32, s: f32,
+    lx: f32, ly: f32, lz: f32, dist: f32,
+) needs { Arena } {
+    let x0 = ox - s; let x1 = ox + s
+    let y0 = oy - s; let y1 = oy + s
+    let z0 = oz - s; let z1 = oz + s
+    // +Z front, -Z back, +X right, -X left, +Y top, -Y bottom.
+    emit_tex_face(mut page, b, x0, y0, z1, x0, y1, z1, x1, y0, z1, x1, y1, z1, 0.0f32, 0.0f32, 1.0f32, lx, ly, lz, dist)
+    emit_tex_face(mut page, b, x1, y0, z0, x1, y1, z0, x0, y0, z0, x0, y1, z0, 0.0f32, 0.0f32, -1.0f32, lx, ly, lz, dist)
+    emit_tex_face(mut page, b, x1, y0, z1, x1, y1, z1, x1, y0, z0, x1, y1, z0, 1.0f32, 0.0f32, 0.0f32, lx, ly, lz, dist)
+    emit_tex_face(mut page, b, x0, y0, z0, x0, y1, z0, x0, y0, z1, x0, y1, z1, -1.0f32, 0.0f32, 0.0f32, lx, ly, lz, dist)
+    emit_tex_face(mut page, b, x0, y1, z1, x0, y1, z0, x1, y1, z1, x1, y1, z0, 0.0f32, 1.0f32, 0.0f32, lx, ly, lz, dist)
+    emit_tex_face(mut page, b, x0, y0, z0, x0, y0, z1, x1, y0, z0, x1, y0, z1, 0.0f32, -1.0f32, 0.0f32, lx, ly, lz, dist)
+}
+
+// Scene 3: Hardware-Textured Lit 3D Cube + Orbiting Textured Satellites!
+priv fn render_tex_cube(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Arena } {
+    gpu_begin_arena(mut page, 0x0a0e18, TRI_OFF, QUAD_OFF, TEX_OFF, true)
+    emit_tex_cube(mut page, b, 0.0f32, 0.0f32, 0.0f32, 0.88f32, lx, ly, lz, 4.1f32)
+    for m in 0u32..3 {
+        let ang = phase * 1.3f32 + m.to_f32() * (TWO_PI / 3.0f32)
+        let ox = cos_f32(ang) * 1.68f32
+        let oy = sin_f32(ang * 2.0f32) * 0.55f32
+        let oz = sin_f32(ang) * 1.68f32
+        emit_tex_cube(mut page, b, ox, oy, oz, 0.28f32, lx, ly, lz, 4.1f32)
     }
 }
 
@@ -312,7 +419,7 @@ priv fn put_dec(mut page: [u32], right_x: u32, y: u32, n: u32, style: u32) needs
 }
 
 @overflow(wrap)
-priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Motion, Gpu } {
+priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Motion, Arena, Gpu } {
     let now = Frames.micros(page)
     if page[INIT] == 0 {
         page[INIT] = 1
@@ -326,6 +433,7 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
         page[FPS_START] = now
         page[FPS_FRAMES] = 0
         page[FPS_VALUE] = 0
+        build_texture(page)
     }
 
     let dt_us = now - page[LAST_US]
@@ -361,13 +469,12 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
         page[PREV_TOUCH] = touch
     } else {
         if Input.action(page) != 0 && page[DRAG_MOVED] == 0 {
-            page[MODE] = (page[MODE] + 1) % 3
+            page[MODE] = (page[MODE] + 1) % 4
         }
         page[PREV_TOUCH] = 0
         page[DRAG_MOVED] = 0
         yaw += vel_x * dt
         pitch += vel_y * dt
-        // Gentle minimum auto-spin so the 3D shading stays alive.
         let damp = 1.0f32 - dt * 1.4f32
         if damp < 0.7f32 { damp = 0.7f32 }
         vel_x = vel_x * damp + 0.65f32 * (1.0f32 - damp)
@@ -377,7 +484,6 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
     if pitch > 1.35f32 { pitch = 1.35f32 }
     if pitch < -1.35f32 { pitch = -1.35f32 }
 
-    // Subtle accelerometer camera tilt when LIS331DL readings are live.
     let tilt_x = 0.0f32
     let tilt_y = 0.0f32
     if Motion.ready(page) {
@@ -398,7 +504,6 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
         sp: sin_f32(pitch + tilt_y),
     }
 
-    // Normalized directional light slightly above-right-front.
     let lx = 0.48f32
     let ly = 0.62f32
     let lz = 0.62f32
@@ -408,14 +513,15 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
         render_torus(mut page, b, lx, ly, lz)
     } else if mode == 1 {
         render_gem(mut page, b, phase, lx, ly, lz)
-    } else {
+    } else if mode == 2 {
         render_wave(mut page, b, phase, lx, ly, lz)
+    } else {
+        render_tex_cube(mut page, b, phase, lx, ly, lz)
     }
 
     let tris = Gpu.count(page)
     page[LAST_TRIS] = tris
 
-    // Update FPS once per second.
     page[FPS_FRAMES] += 1
     let span = now - page[FPS_START]
     if span >= 1_000_000 {
@@ -424,13 +530,13 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
         page[FPS_START] = now
     }
 
-    // Crisp 2D HUD overlay drawn on top of the hardware MBX Lite framebuffer.
     page[64] = 0
     Fullscreen.fill(mut page, 0, 0, 320, 38, 5)
     Fullscreen.fill(mut page, 0, 442, 320, 38, 5)
     if mode == 0 { put_text(mut page, 12, 12, b"TORUS    ", GREEN) }
     else if mode == 1 { put_text(mut page, 12, 12, b"CRYSTAL  ", RED) }
-    else { put_text(mut page, 12, 12, b"WAVE     ", GOLD) }
+    else if mode == 2 { put_text(mut page, 12, 12, b"WAVE     ", GOLD) }
+    else { put_text(mut page, 12, 12, b"TEX CUBE ", GREEN) }
 
     put_dec(mut page, 152, 12, tris, TEXT)
     put_text(mut page, 168, 12, b"TRI      ", MUTED)
@@ -453,7 +559,7 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Moti
 @export("poly_main")
 pub fn poly_main(mut page: [u32]) -> u32 {
     if page.len < 16384 { return 0 }
-    provide { Display.Page, Input.Page, Frames.Page, Fullscreen.Page, Motion.Page, Gpu.Page } {
+    provide { Display.Page, Input.Page, Frames.Page, Fullscreen.Page, Motion.Page, Arena.Page, Gpu.Page } {
         update(mut page)
     }
     1

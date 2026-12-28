@@ -95,18 +95,21 @@ together at full clock speed, verify the hardware IDs, reset the core before
 and after work, and restore the saved clock gate word before idle can slow the bus.
 Partial switching can hang the chip.
 
-For a `USE_GPU` app, user code writes up to 256 screen-space Gouraud-shaded
-triangles (`x, y, z, rgb` per vertex in IEEE-754 `f32`) at word offset `12288`
-of its private workspace via the [Gpu service](../../apps/services/gpu.blood).
-While user mode is stopped, `app_result` validates every float bit pattern in
-integer math (rejecting NaN, Inf, out-of-range coordinates, or depths outside
-`(0, 1)`) and copies the scene into kernel-owned `gpu_scene`. Before `paint`,
-`gpu_frame` bins triangles across the 40 × 30 (`8 × 16` px) tile grid into
-uncached 64 KiB `mbx_work` (falling back to a global object list if per-tile
-lists fill), maps ONLY `mbx_work` (16 pages) and the currently off-screen
-320 × 480 scanout target (150 pages) in `MBX_MMU` directory 0 (keeping page 0,
-trailing entries, and directories 1–7 invalid), and renders directly into the
-off-screen buffer before `paint` overlays the app's 2D HUD commands on top.
+For a `USE_GPU` app, user code writes either a v1 scene (`0x33445042`, up to
+256 Gouraud triangles in `page[12288..]`) or a v2 Arena scene (`0x34445042`,
+requiring `Arena`, up to 1,024 Gouraud triangles and 384 hardware-textured lit
+quads plus an optional 128 × 128 linear ARGB8888 texture with 320-pixel row
+stride in the app's Arena) via the [Gpu service](../../apps/services/gpu.blood).
+While user mode is stopped, `app_result` validates every float bit pattern and
+Arena offset in integer math (rejecting NaN, Inf, out-of-range coordinates/UVs,
+or depths outside `(0, 1)`). Before `paint`, `gpu_frame` cleans any Arena
+texture lines, bins triangles and textured quads across the 40 × 30 (`8 × 16`
+px) tile grid into uncached 128 KiB `mbx_work` (falling back to a global object
+list if per-tile lists fill), maps ONLY `mbx_work` (32 pages), the currently
+off-screen 320 × 480 scanout target (150 pages), and the optional texture (40
+pages at GPU VA `0xb7000`) in `MBX_MMU` directory 0 (keeping page 0, trailing
+entries, and directories 1–7 invalid), and renders directly into the off-screen
+buffer before `paint` overlays the app's 2D HUD commands on top.
 Snapshot words 21–22 report explicit hardware status (`0` ok, `1` absent, `2+`
 error) and render microseconds so emulated runs never fake GPU success.
 
