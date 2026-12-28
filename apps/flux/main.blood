@@ -71,7 +71,8 @@ priv fn fps(flips: u32, elapsed: u32) -> u32 {
 priv fn control(mut page: [u32]) needs { Input } {
     let keys = Input.buttons(page)
     if page[KEYS] == 0 {
-        if keys == 1 && page[DENSITY] < 4 { page[DENSITY] += 1 }
+        let limit = if page[SHAPE] == 0 { 7u32 } else { 4u32 }
+        if keys == 1 && page[DENSITY] < limit { page[DENSITY] += 1 }
         if keys == 2 && page[DENSITY] > 1 { page[DENSITY] -= 1 }
     }
     page[KEYS] = keys
@@ -82,6 +83,7 @@ priv fn control(mut page: [u32]) needs { Input } {
     } else if sample == 0 {
         if switch_key(held) && page[DRAG] == 0 && Input.action(page) != 0 {
             page[SHAPE] ^= 1
+            if page[DENSITY] > 4 { page[DENSITY] = 4 }
             page[LIVE] = 0
         }
         page[HELD] = 0
@@ -130,13 +132,20 @@ priv fn advance(mut page: [u32]) needs { Frames } {
     }
 }
 
+// Keep one copy of the caption loop in the two-page app slot.
+@inline(never)
+priv fn caption(mut page: [u32], row: u32, text: [u8; 24], style: u32) needs { Display } {
+    line(mut page, row, text, style)
+}
+
 priv fn update(mut page: [u32]) needs { Display, Input, Frames } {
     advance(mut page)
     control(mut page)
     let lines = page[DENSITY]*48
     let blood = page[SHAPE] == 0
     if blood {
-        lines /= 4
+        let drops = [0u32, 12, 24, 36, 48, 64, 96, MAX_DROPS]
+        lines = drops[page[DENSITY]]
         liquid(mut page, lines)
     } else {
         let spin = page[TURN] >> 11
@@ -151,11 +160,18 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames } {
             page[66+i] = filament(view, t)
         }
     }
-    line(mut page, 3, if blood { b"      BLOOD             " } else { b"      TWIST             " }, TEXT)
-    line(mut page, 19, if blood { b"drag to stir            " } else { b"drag to turn            " }, MUTED)
-    line(mut page, 19, if blood { b"                   TWIST" } else { b"                   BLOOD" }, REVERSE)
-    line(mut page, 21, if blood { b"VOL +/-     drops     ms" } else { b"VOL +/-     lines     ms" }, MUTED)
-    line(mut page, 3, b"FLUX                    ", REVERSE)
+    caption(mut page, 3, if blood { b"      BLOOD             " } else { b"      TWIST             " }, TEXT)
+    // At maximum density leave room for all 128 velocity pairs.
+    let hint = if !blood { b"drag to turn            " } else if lines == MAX_DROPS {
+        b"stir                    "
+    } else { b"drag to stir            " }
+    let units = if !blood { b"VOL +/-     lines     ms" } else if lines == MAX_DROPS {
+        b"+/-         drops     ms"
+    } else { b"VOL +/-     drops     ms" }
+    caption(mut page, 19, hint, MUTED)
+    caption(mut page, 19, if blood { b"                   TWIST" } else { b"                   BLOOD" }, REVERSE)
+    caption(mut page, 21, units, MUTED)
+    caption(mut page, 3, b"FLUX                    ", REVERSE)
     let digits = b"0123456789"
     let rate = page[RATE]
     let ms = page[PAINT_MS]
@@ -166,7 +182,7 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames } {
         rate /= 10
         ms /= 10
     }
-    line(mut page, 3, b"                     FPS", MUTED)
+    caption(mut page, 3, b"                     FPS", MUTED)
     for i in 0u32..3 {
         cell(mut page, 10-i, 21, if lines == 0 { ' ' } else { digits[lines%10] }, RED)
         lines /= 10

@@ -7,22 +7,23 @@ priv fn splat(mut grid: [u16; 4225], point: u32) {
     let y = point >> 22
     let size = point & 15
     let falloff = 32 + size*size/3
-    let x0 = if x < 88 { 0u32 } else { (x-88)/16 }
-    let y0 = if y < 88 { 0u32 } else { (y-88)/16 }
-    let x1 = if x > 936 { 64u32 } else { (x+88)/16 }
-    let y1 = if y > 936 { 64u32 } else { (y+88)/16 }
+    // A weight below 12 contributes zero. Bound each size group by
+    // its largest radius in quarter pixels (r² * falloff < 231 * 1024).
+    let radius = if size < 5 { 86u32 } else if size < 10 { 77u32 } else { 61u32 }
+    let x0 = if x < radius { 0u32 } else { (x-radius+15)/16 }
+    let y0 = if y < radius { 0u32 } else { (y-radius+15)/16 }
+    let x1 = if x+radius > 1024 { 64u32 } else { (x+radius)/16 }
+    let y1 = if y+radius > 1024 { 64u32 } else { (y+radius)/16 }
     for row in y0..(y1+1) {
         let dy = row*16-y
+        let vertical = dy*dy*falloff
         for col in x0..(x1+1) {
             let dx = col*16-x
-            let r = dx*dx + dy*dy
-            if r < 88*88 {
-                let distance = (r*falloff) >> 10
-                if distance > 242 { continue }
-                let w = 242-distance
-                let i = row*65+col
-                grid[i] += (w*w >> 7).to_u16()
-            }
+            let distance = (dx*dx*falloff + vertical) >> 10
+            if distance > 230 { continue }
+            let w = 242-distance
+            let i = row*65+col
+            grid[i] += (w*w >> 7).to_u16()
         }
     }
 }
@@ -54,39 +55,49 @@ priv fn shade(density: u32, slope: u32, layered: bool) -> u32 {
 }
 
 @overflow(wrap)
-priv fn quad(mut frame: [u32], pos: u32, density: u32, slope: u32, layered: bool) {
-    let color = shade(density, slope, layered)
-    frame[pos+321] = color
-    frame[pos+320] = color
-    frame[pos+1] = color
-    frame[pos] = color
-}
-
-@overflow(wrap)
 priv fn draw_field(mut frame: [u32], d: [u32], count: u32) {
-    // At most 96 contributions of 457 per cell. The scratch pad uses
+    // At most 128 contributions of 457 per cell. The scratch pad uses
     // 8,450 bytes of the 16 KiB supervisor stack only during this draw.
     let layered = d[PUBLISHED+1] & 0xffff00 == MIXED_LAYER
     let grid = [0u16; 4225]
     for i in 0u32..count { splat(mut grid, d[PUBLISHED+2+i]) }
     for row in 0u32..64 {
+        let a = grid[row*65].to_u32()
+        let c = grid[row*65+65].to_u32()
         for col in 0u32..64 {
             let k = row*65+col
-            let a = grid[k].to_u32()
             let b = grid[k+1].to_u32()
-            let c = grid[k+65].to_u32()
             let e = grid[k+66].to_u32()
-            if (a | b | c | e) < 72 { continue }
             let pos = (122+4*row)*320 + 32+4*col
-            // Four two-pixel samples. The directional derivative on
-            // both edge midpoints is the mean of the two diagonals.
-            let near = SLOPE_BIAS+b+c-a*2
-            let far = SLOPE_BIAS+e-a
-            let edge = (near+far)/2
-            quad(mut frame, pos, a, near, layered)
-            quad(mut frame, pos+2, (a+b)/2, edge, layered)
-            quad(mut frame, pos+640, (a+c)/2, edge, layered)
-            quad(mut frame, pos+642, (a+b+c+e)/4, far, layered)
+            // Cover every pixel once, including empty cells. A moved
+            // drop leaves no trail and the viewport needs no clear pass.
+            if (a | b | c | e) < 72 {
+                for y in 0u32..4 {
+                    let offset = pos+y*320
+                    frame[offset+3] = BACKGROUND
+                    frame[offset+2] = BACKGROUND
+                    frame[offset+1] = BACKGROUND
+                    frame[offset] = BACKGROUND
+                }
+            } else {
+                // Bilinear density. Its directional derivative toward
+                // the light changes by the same amount along x and y.
+                // Keep the slope biased and in quarters until sampling.
+                let near = SLOPE_BIAS+b+c-a*2
+                let delta = a+e-b-c
+                for y in 0u32..4 {
+                    let left = a*(4-y)+c*y
+                    let right = b*(4-y)+e*y
+                    let slope = near*4+delta*y
+                    let offset = pos+y*320
+                    frame[offset+3] = shade((left+3*right)/16, (slope+3*delta)/4, layered)
+                    frame[offset+2] = shade((left+right)/8, (slope+2*delta)/4, layered)
+                    frame[offset+1] = shade((3*left+right)/16, (slope+delta)/4, layered)
+                    frame[offset] = shade(left/4, slope/4, layered)
+                }
+            }
+            a = b
+            c = e
         }
     }
 }

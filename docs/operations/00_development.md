@@ -234,7 +234,7 @@ Labels take up to ten uppercase letters, digits or spaces. Icons are
 for ink and `.` for empty space. Review the changed Home frames before
 updating their checksums.
 
-Open Flux and use Volume to vary the load from 12 to 48 drops. Tap to
+Open Flux and use Volume to vary the load from 12 to 128 drops. Tap to
 push them away or drag to pull them along. Select **Twist** for 48 to
 192 lines and drag to rotate. The angle holds on release. Select
 **Blood** to reset the fluid. FPS counts observed flips per second. The number in ms is the

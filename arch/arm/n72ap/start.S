@@ -83,7 +83,7 @@ check_sctlr:
     build_map alt_tables, 1
 
     @ TTBR0 covers the whole address space. Domain 0 is a client so
-    @ AP and XN apply even to privileged accesses. Keep data uncached.
+    @ AP and XN apply even to privileged accesses.
     mov r1, #0
     mcr p15, 0, r1, c7, c10, 4     @ drain table writes
     mcr p15, 0, r1, c13, c0, 0     @ no FCSE relocation
@@ -92,6 +92,7 @@ check_sctlr:
     mcr p15, 0, r0, c2, c0, 0
     mov r0, #1
     mcr p15, 0, r0, c3, c0, 0
+    mcr p15, 0, r1, c7, c6, 0      @ discard loader data before enabling D-cache
     mcr p15, 0, r1, c7, c5, 0      @ discard loader instructions before enabling I-cache
     mcr p15, 0, r1, c8, c7, 0      @ invalidate unified TLB
     mcr p15, 0, r1, c7, c10, 4
@@ -99,13 +100,14 @@ check_sctlr:
     bic r0, r0, #(3 << 28)         @ no access flags or TEX remapping
     bic r0, r0, #(1 << 25)         @ little-endian exception entry
     orr r0, r0, #(1 << 23)         @ extended small pages
-    orr r0, r0, #0x1000            @ cache only immutable instruction pages
-    orr r0, r0, #1
+    orr r0, r0, #0x1000            @ instruction cache
+    orr r0, r0, #5                 @ data cache and MMU
 write_control:
     mcr p15, 0, r0, c1, c0, 0
     mcr p15, 0, r1, c7, c5, 4      @ flush prefetch buffer
     mrc p15, 0, r0, c1, c0, 0
     tst r0, #1
+    tstne r0, #4
     tstne r0, #0x1000
     tstne r0, #(1 << 23)
     beq bad_mapping

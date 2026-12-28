@@ -101,7 +101,6 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
         }
     }
     if samples != 0 {
-        if !full { rect(mut frame, 32, 122, 256, 256, BACKGROUND) }
         let header = d[PUBLISHED+1]
         if header & 0xffff00 == MIXED_LAYER {
             let points = header & 255
@@ -109,7 +108,10 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
             let ink = [FOREGROUND; 16]
             for i in points..samples { trace_line(mut frame, ink, d[PUBLISHED+2+i]) }
         } else if header & 0xffffff == FIELD_LAYER { draw_field(mut frame, d, samples) }
-        else { trace_layer(mut frame, d, samples) }
+        else {
+            if !full { rect(mut frame, 32, 122, 256, 256, BACKGROUND) }
+            trace_layer(mut frame, d, samples)
+        }
     }
     let palette = [FOREGROUND, QUIET, MINT, AMBER, ACCENT, SURFACE, RULE]
     for i in 1u32..(count+1) {

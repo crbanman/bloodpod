@@ -210,7 +210,7 @@ test "a vector prefix requires the grant, a complete payload and captions outsid
     }
 }
 
-test "the field layer accepts exactly 48 samples but rejects a 49th" {
+test "the field layer accepts up to 128 samples" {
     let state = [0u32; 17]
     let d = [0u32; 384]
     let page = [0u32; 320]
@@ -218,11 +218,11 @@ test "the field layer accepts exactly 48 samples but rejects a 49th" {
     let cache = [0u32; 1]
     state[5] = app_spec(FLUX_APP).screen
     d[MAPPED] = FLUX_APP
-    for n in [48u32, 49] {
+    for n in [48u32, 49, 128, 129] {
         page[64] = n+1
         page[65] = FIELD_LAYER | (n << 24)
         assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-        assert(d[PUBLISHED] == (if n == 48 { 49u32 } else { 0u32 }))
+        assert(d[PUBLISHED] == (if n <= 128 { n+1 } else { 0u32 }))
     }
 }
 

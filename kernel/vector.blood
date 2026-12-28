@@ -13,7 +13,7 @@ priv fn layer_count(first: u32) -> u32 {
 
 // Mixed lists split one bounded payload into density samples and strokes.
 priv fn valid_layer(first: u32, samples: u32) -> bool {
-    if first & 0xffffff == FIELD_LAYER { return samples <= 48 }
+    if first & 0xffffff == FIELD_LAYER { return samples <= 128 }
     if first & 0xffff00 != MIXED_LAYER { return true }
     let points = first & 255
     points != 0 && points <= 96 && points <= samples && samples-points <= 64

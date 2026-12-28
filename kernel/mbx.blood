@@ -44,8 +44,7 @@ priv fn mbx_wait(mask: u32, wanted: u32) -> bool needs { Board } {
 }
 
 priv fn mbx_map(base: u32, scene: u32, index: u32) -> bool needs { Board } {
-    // Clear both tables sequentially. Interleaved writes to two pages
-    // and spilled loop state are expensive with the data cache off.
+    // Clear both uncached tables sequentially to avoid interleaved writes.
     for i in 0u32..2048 { Board.write(base + 4*i, 0xbad43210) }
     if index == 0 {
         for i in 0u32..1024 {

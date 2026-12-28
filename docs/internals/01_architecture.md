@@ -147,8 +147,10 @@ One holds the probe and return stubs, two hold the active app, and one
 holds private data and a descending stack in writable, non-executable RAM.
 All other mappings require privilege. Only text is executable. Text, constants, touch data and
 the tables are read-only.
-Invalidate the instruction cache before enabling it for immutable text.
-Data caching stays off, including for scanout and USB DMA. Only the
+Startup invalidates both caches before enabling them. Code and its literal
+pools, the three privileged stacks and the app data/stack page are cacheable.
+Keep the CPU's write-back data private. Both maps leave staging, page
+tables, framebuffers and all USB, audio and GPU buffers uncached. Only the
 register pages used after startup are mapped, with strongly ordered
 accesses. DMA still uses physical addresses and is outside CPU protection.
 
@@ -349,14 +351,15 @@ can overlay it anywhere. The header stores n in its high byte. The low
 
 - [Vectors](../../kernel/vector.blood) use `0xe00000`. Each word packs
   x0, y0, x1 and y1 from low byte to high.
-- [Density fields](../../kernel/field.blood) use `0xc00000`. Up to 48
+- [Density fields](../../kernel/field.blood) use `0xc00000`. Up to 128
   samples encode quarter-pixel x and y in bits 6–15 and 22–31, with
-  falloff in bits 0–3. The renderer accumulates at most 48 × 457 in
+  falloff in bits 0–3. The renderer accumulates at most 128 × 457 in
   each 16-bit cell of a 65 × 65 lattice on the supervisor stack.
-  It shades two-pixel squares from density and slope. The
+  It interpolates density and slope at each pixel. The
   [particle simulation](../../apps/flux/liquid.blood) runs in user mode.
-  Its 48 positions and 96 velocity components occupy words 176–319,
-  above the fluid list. Switching to vectors reuses that space.
+  The display list doubles as position storage. Words 22–62 and 233–319
+  hold two signed 14-bit velocities and the four low x bits displaced
+  by each falloff index. Switching to vectors reuses that space.
 - A mixed layer uses `0xa00000 | points`. The first 1–96 samples form a
   density field with extra shading for deep pools. The remaining 0–64
   samples draw foreground segments over it. The same lattice fits
@@ -405,7 +408,10 @@ overwritten on reuse.
 The boot map is an identity map. The alternate map exchanges the physical
 frames behind the active and staging windows, keeping permissions fixed.
 With user mode stopped and IRQs masked, the dispatcher discards any saved
-call, switches TTBR0 and invalidates the TLB and instruction cache. Neither
+call and cleans and invalidates the data cache before changing TTBR0.
+This preserves dirty stacks and discards literals from the old app
+before its pages become staging RAM. The dispatcher then invalidates
+the TLB and instruction cache. Neither
 map is ever writable after startup. The previous image stays available
 until the first valid display list. A failed trial switches back to the
 prior map and drops the failed call's state. Only a successful first call
@@ -738,7 +744,7 @@ the [N72 PHY](https://github.com/n72-linux/u-boot/blob/1af1ab2e64d7fbe9c68362b38
 and resets the DWC2 core. [Assembly](../../arch/arm/n72ap/usb.S) polls
 control endpoint zero and bulk OUT endpoint two. DMA is confined to two
 64-byte control buffers and a separate 512-byte bulk buffer. This assumes
-identity mapping and uncached data. Clock and controller
+identity mapping and uncached buffers. Clock and controller
 setup waits are bounded so the button loop can still run without a host.
 
 [Blood](../../kernel/usb.blood) handles one-packet control requests. The

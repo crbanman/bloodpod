@@ -203,6 +203,10 @@ app_flip:
     ldreq r1, =alt_tables
     mov r0, #0
     mcr p15, 0, r0, c7, c10, 4
+    @ Drop cached app literals before their frames become uncached
+    @ staging RAM. Preserve dirty stack and app data across the switch.
+    mcr p15, 0, r0, c7, c14, 0
+    mcr p15, 0, r0, c7, c10, 4
     mcr p15, 0, r1, c2, c0, 0
     mcr p15, 0, r0, c8, c7, 0
     mcr p15, 0, r0, c7, c5, 0

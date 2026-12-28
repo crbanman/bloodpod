@@ -28,6 +28,14 @@ test "app maps exchange physical frames and keep staging privileged and execute-
             assert(tables[4096+18+i] == APP_BASE + swap*APP_BYTES + i*PAGE + 0x26e)
             assert(tables[4096+20+i] == APP_BASE + (1-swap)*APP_BYTES + i*PAGE + 0x53)
         }
+        assert(tables[4096+30] == 0x0801e053 && tables[4096+31] == 0x0801f07f)
+        for i in 4..7 {
+            let guard = (layout[i] - 0x08000000) >> 12
+            assert(tables[4096+guard] == 0)
+            assert(tables[4096+guard+1] == layout[i]+PAGE+0x5f)
+        }
+        let display = (tables[layout[8] >> 20] - base - 1) >> 2
+        assert(tables[display] == layout[8]+0x53)
         assert(tables[4096+32] == layout[3]+0x253 && tables[4096+44] == layout[12]+0x253)
     }
 }

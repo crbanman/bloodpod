@@ -34,8 +34,11 @@ pub fn build_pages(mut tables: [u32], layout: [u32], swapped: u32) -> u32 {
     if tables.len < 4096 || layout.len != 13 || swapped > 1 { return 0 }
     let base = if swapped == 0 { layout[3] } else { layout[12] }
     let ro = RAM_PAGE | READ_ONLY
-    let text = ro | 12 // TEX=001, C=B=1 for the instruction cache only.
+    // TEX=001, C=B=1 is write-back, write-allocate. Keep DMA, display,
+    // staging RAM and page tables uncached in both maps.
+    let text = ro | 12
     let data = RAM_PAGE | XN
+    let stack = data | 12
     // APX:AP=110 is read-only at both levels. Only the user stack
     // and private data page has AP=11 (user RW), always execute-never.
     let code = layout[10]
@@ -57,10 +60,10 @@ pub fn build_pages(mut tables: [u32], layout: [u32], swapped: u32) -> u32 {
     next = map_pages(mut tables, base, next, APP_BASE + 2*APP_BYTES, layout[1], text)
     next = map_pages(mut tables, base, next, layout[1], layout[2], ro | XN)
     next = map_pages(mut tables, base, next, layout[2], scratch, data)
-    next = map_pages(mut tables, base, next, scratch, layout[3], 0x73)
+    next = map_pages(mut tables, base, next, scratch, layout[3], stack | 32)
     next = map_pages(mut tables, base, next, layout[3], layout[4], ro | XN)
     for i in 4..7 {
-        next = map_pages(mut tables, base, next, layout[i] + PAGE, layout[i + 1], data)
+        next = map_pages(mut tables, base, next, layout[i] + PAGE, layout[i + 1], stack)
     }
     next = map_pages(mut tables, base, next, layout[8], layout[9], data)
 
