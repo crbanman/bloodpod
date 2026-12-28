@@ -61,6 +61,8 @@ SECTIONS {
         LONG(irq_stack_top)
         LONG(stack_top)
         LONG(stack_fill)
+        LONG(dma_start - bss_start)
+        LONG(user_data - dma_start)
         memory_words = ABSOLUTE((. - memory_layout) / 4);
         /* Page-aligned boundaries for the identity map. */
         page_layout = .;
@@ -80,6 +82,7 @@ SECTIONS {
         LONG(image_end)
         LONG(user_guard)
         LONG(user_stack)
+        LONG(dma_start)
         layout_words = ABSOLUTE((. - page_layout) / 4);
     } > kernel
     .ARM.exidx : { *(.ARM.exidx*) } > kernel
@@ -93,12 +96,20 @@ SECTIONS {
         bss_start = .;
         *(.bss .bss.* COMMON)
         . = ALIGN(4);
+        phys_pool = .;
+        . += 892 * 4;
+        phys_words = ABSOLUTE((. - phys_pool) / 4);
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
         . += override_words * 4;
         transfer_state = .;
         . += 9 * 4;
+        /* Separate uncached DMA/GPU/scanout buffers from cacheable kernel BSS. */
+        . = ALIGN(4K);
+        dma_start = .;
+        *(.dma .dma.*)
+        . = ALIGN(4);
         snapshot = .;
         . += 8;
         bss_end = .;

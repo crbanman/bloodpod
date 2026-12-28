@@ -1,0 +1,203 @@
+// Physical page-frame allocator over the two 1 MiB-aligned DRAM pools outside
+// the fixed kernel/work windows and framebuffer guards:
+//   Pool 0: 0x08400000..0x0a000000 (28 MiB, 7,168 pages)
+//   Pool 1: 0x0a800000..0x0fb00000 (83 MiB, 21,248 pages)
+// Total managed pool: 111 MiB (28,416 × 4 KiB pages).
+// Contiguous allocations never cross the gap between Pool 0 and Pool 1.
+priv const PHYS_LOW_BASE: u32 = 0x08400000
+priv const PHYS_LOW_PAGES: u32 = 28 * 256
+priv const PHYS_LOW_END: u32 = PHYS_LOW_BASE + PHYS_LOW_PAGES * PAGE
+priv const PHYS_HIGH_BASE: u32 = 0x0a800000
+priv const PHYS_HIGH_PAGES: u32 = 83 * 256
+priv const PHYS_HIGH_END: u32 = PHYS_HIGH_BASE + PHYS_HIGH_PAGES * PAGE
+priv const PHYS_TOTAL_PAGES: u32 = PHYS_LOW_PAGES + PHYS_HIGH_PAGES
+priv const PHYS_HEADER: u32 = 4
+priv const PHYS_BITMAP_WORDS: u32 = PHYS_TOTAL_PAGES / 32
+priv const PHYS_WORDS: u32 = PHYS_HEADER + PHYS_BITMAP_WORDS
+
+@export("phys_init")
+pub fn phys_init(mut pool: [u32]) {
+    if pool.len < PHYS_WORDS.to_u64() { return }
+    let i = PHYS_WORDS
+    while i != 0 {
+        i -= 1
+        pool[i] = 0
+    }
+    pool[0] = PHYS_TOTAL_PAGES
+}
+
+priv fn phys_index_to_addr(idx: u32) -> u32 {
+    if idx < PHYS_LOW_PAGES { PHYS_LOW_BASE + idx * PAGE }
+    else { PHYS_HIGH_BASE + (idx - PHYS_LOW_PAGES) * PAGE }
+}
+
+priv fn phys_bit_set(pool: [u32], idx: u32) -> bool {
+    (pool[PHYS_HEADER + (idx >> 5)] >> (idx & 31)) & 1 != 0
+}
+
+priv fn phys_mark(mut pool: [u32], start: u32, count: u32, used: bool) {
+    let i = start
+    let end = start + count
+    while i < end {
+        let word = PHYS_HEADER + (i >> 5)
+        let bit = i & 31
+        if bit == 0 && i + 32 <= end {
+            pool[word] = if used { 0xffffffffu32 } else { 0u32 }
+            i += 32
+        } else {
+            let mask = 1u32 << bit
+            if used { pool[word] |= mask } else { pool[word] &= 0xffffffff ^ mask }
+            i += 1
+        }
+    }
+}
+
+priv fn phys_run_free(pool: [u32], start: u32, count: u32) -> bool {
+    let i = start
+    let end = start + count
+    while i < end {
+        let word = PHYS_HEADER + (i >> 5)
+        let bit = i & 31
+        if bit == 0 && i + 32 <= end {
+            if pool[word] != 0 { return false }
+            i += 32
+        } else {
+            if (pool[word] >> bit) & 1 != 0 { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+priv fn phys_alloc_range(
+    mut pool: [u32], start: u32, end: u32, count: u32, align_pages: u32,
+) -> u32 {
+    if count == 0 || count > end - start { return 0 }
+    let limit = end - count
+    let p = start
+    // Both pools start on 1 MiB (256-page) boundaries; align up if align_pages > 256.
+    let base_pages = phys_index_to_addr(start) >> 12
+    let rem = base_pages & (align_pages - 1)
+    if rem != 0 {
+        let bump = align_pages - rem
+        if bump > limit - start { return 0 }
+        p += bump
+    }
+    while p <= limit {
+        if align_pages <= 32 && (p & 31) == 0 && pool[PHYS_HEADER + (p >> 5)] == 0xffffffff {
+            p += 32
+            continue
+        }
+        if phys_run_free(pool, p, count) {
+            phys_mark(mut pool, p, count, true)
+            pool[1] += count
+            if pool[1] > pool[2] { pool[2] = pool[1] }
+            pool[3] += 1
+            return phys_index_to_addr(p)
+        }
+        p += align_pages
+    }
+    0
+}
+
+// Allocate `count` contiguous 4 KiB pages aligned to `align_pages` (power of two).
+// Returns the physical address, or 0 if unavailable or invalid.
+pub fn phys_alloc_aligned(mut pool: [u32], count: u32, align_pages: u32) -> u32 {
+    if pool.len < PHYS_WORDS.to_u64() || pool[0] != PHYS_TOTAL_PAGES ||
+        count == 0 || align_pages == 0 || (align_pages & (align_pages - 1)) != 0 {
+        return 0
+    }
+    let low = phys_alloc_range(mut pool, 0, PHYS_LOW_PAGES, count, align_pages)
+    if low != 0 { return low }
+    phys_alloc_range(mut pool, PHYS_LOW_PAGES, PHYS_TOTAL_PAGES, count, align_pages)
+}
+
+pub fn phys_alloc(mut pool: [u32], count: u32) -> u32 {
+    phys_alloc_aligned(mut pool, count, 1)
+}
+
+// Free `count` contiguous 4 KiB pages starting at `addr`.
+// Rejects misaligned, out-of-range, cross-pool, or partially-free ranges atomically.
+pub fn phys_free(mut pool: [u32], addr: u32, count: u32) -> bool {
+    if pool.len < PHYS_WORDS.to_u64() || pool[0] != PHYS_TOTAL_PAGES ||
+        count == 0 || (addr & (PAGE - 1)) != 0 {
+        return false
+    }
+    let start = 0u32
+    let limit = 0u32
+    if addr >= PHYS_LOW_BASE && addr < PHYS_LOW_END {
+        start = (addr - PHYS_LOW_BASE) >> 12
+        limit = PHYS_LOW_PAGES
+    } else if addr >= PHYS_HIGH_BASE && addr < PHYS_HIGH_END {
+        start = PHYS_LOW_PAGES + ((addr - PHYS_HIGH_BASE) >> 12)
+        limit = PHYS_TOTAL_PAGES
+    } else {
+        return false
+    }
+    if count > limit - start { return false }
+    for i in 0u32..count {
+        if !phys_bit_set(pool, start + i) { return false }
+    }
+    phys_mark(mut pool, start, count, false)
+    pool[1] -= count
+    true
+}
+
+// Live MMU + DRAM probe across both pools: exercises single-page, 16 KiB-aligned
+// (ARM1176 TTBR0) and 1 MiB-aligned allocations, verifies read/write persistence
+// across boundary words, clears touched words and frees everything cleanly.
+@overflow(wrap)
+priv fn phys_probe(mut pool: [u32], mut tx: [u32]) -> u32 needs { Board } {
+    for i in 0u32..6 { tx[i] = 0 }
+    if pool.len < PHYS_WORDS.to_u64() || pool[0] != PHYS_TOTAL_PAGES { return 24 }
+    let before = pool[1]
+    let low = phys_alloc_range(mut pool, 0, PHYS_LOW_PAGES, 1, 1)
+    let high = phys_alloc_range(mut pool, PHYS_LOW_PAGES, PHYS_TOTAL_PAGES, 1, 1)
+    let ttbr = phys_alloc_aligned(mut pool, 4, 4)
+    let mib = phys_alloc_aligned(mut pool, 256, 256)
+    let ok = low != 0 && high != 0 && ttbr != 0 && mib != 0 &&
+        (ttbr & 0x3fff) == 0 && (mib & 0xfffff) == 0
+    if ok {
+        let p0 = 0x51a70001u32
+        let p1 = 0x51a70002u32
+        let p2 = 0x51a70003u32
+        let p3 = 0x51a70004u32
+        let p4 = 0x51a70005u32
+        Board.write(low, p0)
+        Board.write(low + PAGE - 4, p0 ^ 0xffffffff)
+        Board.write(high, p1)
+        Board.write(high + PAGE - 4, p1 ^ 0xffffffff)
+        Board.write(ttbr, p2)
+        Board.write(ttbr + 4 * PAGE - 4, p2 ^ 0xffffffff)
+        Board.write(mib, p3)
+        Board.write(mib + 256 * PAGE - 4, p4)
+        ok = Board.read(low) == p0 &&
+            Board.read(low + PAGE - 4) == (p0 ^ 0xffffffff) &&
+            Board.read(high) == p1 &&
+            Board.read(high + PAGE - 4) == (p1 ^ 0xffffffff) &&
+            Board.read(ttbr) == p2 &&
+            Board.read(ttbr + 4 * PAGE - 4) == (p2 ^ 0xffffffff) &&
+            Board.read(mib) == p3 &&
+            Board.read(mib + 256 * PAGE - 4) == p4
+        Board.write(low, 0)
+        Board.write(low + PAGE - 4, 0)
+        Board.write(high, 0)
+        Board.write(high + PAGE - 4, 0)
+        Board.write(ttbr, 0)
+        Board.write(ttbr + 4 * PAGE - 4, 0)
+        Board.write(mib, 0)
+        Board.write(mib + 256 * PAGE - 4, 0)
+    }
+    if mib != 0 && !phys_free(mut pool, mib, 256) { ok = false }
+    if ttbr != 0 && !phys_free(mut pool, ttbr, 4) { ok = false }
+    if high != 0 && !phys_free(mut pool, high, 1) { ok = false }
+    if low != 0 && !phys_free(mut pool, low, 1) { ok = false }
+    if pool[1] != before { ok = false }
+    tx[0] = if ok { 1 } else { 0 }
+    tx[1] = low
+    tx[2] = high
+    tx[3] = ttbr
+    tx[4] = mib
+    tx[5] = pool[1] * PAGE
+    24
+}

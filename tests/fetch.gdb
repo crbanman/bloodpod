@@ -27,4 +27,6 @@ deny_fetch &app_overrides 0x13
 deny_fetch &app_bundle 0x13
 deny_fetch $fb 0x13
 deny_fetch &backbuffer 0x13
+deny_fetch 0x08400000 0x13
+deny_fetch 0x0a800000 0x13
 deny_fetch &n72_read32 0x10

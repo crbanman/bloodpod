@@ -1,0 +1,62 @@
+test "physical allocator manages both pools with alignment and rejects invalid frees" {
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    assert(pool[0] == PHYS_TOTAL_PAGES && pool[1] == 0 && pool[2] == 0 && pool[3] == 0)
+
+    // Single-page and aligned allocations (16 KiB TTBR0 and 1 MiB section).
+    let a = phys_alloc(mut pool[..], 1)
+    assert(a == PHYS_LOW_BASE)
+    let ttbr = phys_alloc_aligned(mut pool[..], 4, 4)
+    assert(ttbr == PHYS_LOW_BASE + 4 * PAGE && (ttbr & 0x3fff) == 0)
+    let mib = phys_alloc_aligned(mut pool[..], 256, 256)
+    assert(mib == PHYS_LOW_BASE + 256 * PAGE && (mib & 0xfffff) == 0)
+    assert(pool[1] == 261 && pool[2] == 261 && pool[3] == 3)
+
+    // Double-free, misaligned, out-of-range, and partially-free ranges are rejected atomically.
+    assert(!phys_free(mut pool[..], a + 4, 1))
+    assert(!phys_free(mut pool[..], 0x0a000000, 1))
+    assert(!phys_free(mut pool[..], 0x0fb00000, 1))
+    assert(!phys_free(mut pool[..], a, 2))
+    assert(pool[1] == 261)
+
+    assert(phys_free(mut pool[..], a, 1))
+    assert(!phys_free(mut pool[..], a, 1))
+    assert(phys_free(mut pool[..], ttbr, 4))
+    assert(phys_free(mut pool[..], mib, 256))
+    assert(pool[1] == 0 && pool[2] == 261)
+}
+
+test "contiguous allocation never crosses the work-window gap between pools" {
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    // Fill all of Pool 0 except the final 2 pages.
+    let bulk = phys_alloc(mut pool[..], PHYS_LOW_PAGES - 2)
+    assert(bulk == PHYS_LOW_BASE)
+    // A 4-page request must land at the start of Pool 1, never spanning 0x0a000000.
+    let high = phys_alloc(mut pool[..], 4)
+    assert(high == PHYS_HIGH_BASE)
+    // Cross-pool free is rejected even when adjacent bitmap bits are all set.
+    let tail = phys_alloc(mut pool[..], 2)
+    assert(tail == PHYS_LOW_END - 2 * PAGE)
+    assert(!phys_free(mut pool[..], tail, 4))
+    assert(phys_free(mut pool[..], tail, 2))
+    assert(phys_free(mut pool[..], high, 4))
+    assert(phys_free(mut pool[..], bulk, PHYS_LOW_PAGES - 2))
+    assert(pool[1] == 0)
+}
+
+test "allocator handles exhaustion, large Pool 1 blocks, and invalid alignments" {
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    assert(phys_alloc_aligned(mut pool[..], 1, 0) == 0)
+    assert(phys_alloc_aligned(mut pool[..], 1, 3) == 0)
+    assert(phys_alloc_aligned(mut pool[..], 0, 1) == 0)
+
+    // 32 MiB contiguous block cannot fit in 28 MiB Pool 0, so it lands in 83 MiB Pool 1.
+    let big = phys_alloc_aligned(mut pool[..], 32 * 256, 256)
+    assert(big == PHYS_HIGH_BASE)
+    // 60 MiB cannot fit in remaining 51 MiB of Pool 1 or 28 MiB of Pool 0.
+    assert(phys_alloc(mut pool[..], 60 * 256) == 0)
+    assert(phys_free(mut pool[..], big, 32 * 256))
+    assert(pool[1] == 0 && pool[2] == 32 * 256)
+}

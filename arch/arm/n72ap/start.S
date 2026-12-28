@@ -111,6 +111,9 @@ write_control:
     tstne r0, #0x1000
     tstne r0, #(1 << 23)
     beq bad_mapping
+    ldr r0, =phys_pool
+    ldr r1, =phys_words
+    bl phys_init
     bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r8, [r4]
@@ -393,11 +396,12 @@ silence_audio:
     ldr r1, =AUDIO_WORDS
     b audio_abort
 
-.section .bss, "aw", %nobits
+.section .dma, "aw", %nobits
 .balign 16
 .equ LINK_WORDS, 33 * 4
 audio_links:
     .space LINK_WORDS * 4
+.section .bss, "aw", %nobits
 .equ PANEL_WORDS, 48 + 3 * 256  @ Controller registers and RGB lookup tables
 panel_saved:
     .space PANEL_WORDS * 4

@@ -111,6 +111,24 @@ if $mem[11] != 4096 || $mem[11] != $mem[10] || $mem[9] != 0
 end
 ack
 check_frame
+setup 0x425057c0 0x280001 40
+if $mem[0] != 111 * 1024 * 1024 || $mem[1] != 0 || $mem[2] != 0 || $mem[4] != 0x08400000 || $mem[5] != 28 * 1024 * 1024 || $mem[6] != 0x0a800000 || $mem[7] != 83 * 1024 * 1024
+    echo Wrong physical pool layout report\n
+    quit 1
+end
+if $mem[8] != (unsigned int)&dma_start - (unsigned int)&bss_start || $mem[9] != (unsigned int)&user_data - (unsigned int)&dma_start
+    echo Wrong cached BSS or uncached DMA byte count\n
+    quit 1
+end
+ack
+check_frame
+setup 0x425057c0 0x180002 24
+if $mem[0] != 1 || $mem[1] != 0x08400000 || $mem[2] != 0x0a800000 || ($mem[3] & 0x3fff) != 0 || ($mem[4] & 0xfffff) != 0 || $mem[5] != 0
+    echo Physical pool live probe failed\n
+    quit 1
+end
+ack
+check_frame
 # A malformed length reply schedules a 2.5 ms retry. Leave data-ready
 # asserted and complete a control transfer while SPI is deferred.
 set {unsigned int}$s = 19

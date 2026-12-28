@@ -223,7 +223,10 @@ pub fn usb_setup(
         tx[2] = log[REMOTE + 4] & VIEW_PAGE
         return 12
     }
-    if request == 0x425057c0 && params == 0x380000 { return 0x30000 }
+    if request == 0x425057c0 && (params == 0x380000 || params == 0x280001 || params == 0x180002) {
+        if index == 2 && log[USER_REPORT] == RUNNING { return stall }
+        return 0x30000
+    }
     if op == 0x52c0 && size == 48 {
         let id = value | (index << 16)
         if log[1] - id >= log[2] { return stall }

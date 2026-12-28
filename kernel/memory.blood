@@ -1,7 +1,26 @@
 // Only the linker supplies addresses. Read live stack words through Board
 // so the compiler cannot assume a slice disjoint from the current frame.
+// Index 0 returns kernel window/stack accounting (56 bytes).
+// Index 1 returns managed physical pool and cached/DMA BSS metrics (40 bytes).
+// Index 2 runs a bounded live probe across both physical pools (24 bytes).
 @export("memory_report")
-pub fn memory_report(mut tx: [u32], layout: [u32]) -> u32 {
+pub fn memory_report(mut tx: [u32], layout: [u32], mut pool: [u32], index: u32) -> u32 {
+    if index == 1 {
+        tx[0] = pool[0] * PAGE
+        tx[1] = pool[1] * PAGE
+        tx[2] = pool[2] * PAGE
+        tx[3] = pool[3]
+        tx[4] = PHYS_LOW_BASE
+        tx[5] = PHYS_LOW_PAGES * PAGE
+        tx[6] = PHYS_HIGH_BASE
+        tx[7] = PHYS_HIGH_PAGES * PAGE
+        tx[8] = layout[13]
+        tx[9] = layout[14]
+        return 40
+    }
+    if index == 2 {
+        provide { Board } { return phys_probe(mut pool, mut tx) }
+    }
     // RAM, kernel window, scanout, low page, image, touch, BSS, guard.
     for i in 0..8 { tx[i] = layout[i] }
     let guard = layout[7]

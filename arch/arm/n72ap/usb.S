@@ -19,7 +19,7 @@
 .equ FILE_WORDS, 2688          @ Browser, six data forks and one 4 KiB file block
 .equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS + DECK_WORDS
 
-.section .bss, "aw", %nobits
+.section .dma, "aw", %nobits
 .balign 64
 usb_rx:
     .space 64
@@ -31,6 +31,9 @@ usb_bulk_rx:
 nand_buffers:
     .space 2 * (64 + 4096)     @ Independent descriptors, metadata and data
 .equ NAND_WORDS, (. - nand_buffers) / 4
+
+.section .bss, "aw", %nobits
+.balign 4
 map_state:
     .space (64 + 2 * 384) * 4  @ Cursor, GPT summary and two VSVFL pools
 .equ MAP_WORDS, (. - map_state) / 4
@@ -215,11 +218,16 @@ setup_received:
     beq bulk_config
     cmp r0, #0x30000
     bne check_restart
+    ldr r0, =phys_pool
+    ldr r1, =phys_words
+    uxth r2, r7
+    push {r0-r2, r12}
     ldr r0, =usb_tx
     mov r1, #16
     ldr r2, =memory_layout
     ldr r3, =memory_words
     bl memory_report
+    add sp, sp, #16
     b transmit
 probe_mbx:
     ldr r0, =mbx_cpu

@@ -11,10 +11,19 @@ test "identity map crosses a coarse table boundary and rejects overlaps or exhau
     assert(tables[4352] == 0x08100053 && tables[130] == 0)
 }
 
-test "app maps exchange physical frames and keep staging privileged and execute-never" {
+test "section mappings reject misaligned or overlapping ranges" {
+    let tables = [0u32; 4096]
+    assert(map_sections(mut tables[..], 0x08400000, 0x08600000, SECTION_CACHED))
+    assert(tables[0x84] == 0x0840141e && tables[0x85] == 0x0850141e && tables[0x86] == 0)
+    assert(!map_sections(mut tables[..], 0x08500000, 0x08700000, SECTION_CACHED))
+    assert(!map_sections(mut tables[..], 0x08601000, 0x08700000, SECTION_CACHED))
+    assert(!map_sections(mut tables[..], 0x08700000, 0x08700000, SECTION_CACHED))
+}
+
+test "app maps exchange physical frames and separate cached BSS, uncached DMA and 1 MiB pools" {
     let layout = [0x08010000u32, 0x08098000, 0x0a000000, 0x0a420000, 0x0a438000,
         0x0a43a000, 0x0a43c000, 0x0a441000, 0x0fc00000, 0x0fc96000, 0x08011000,
-        0x0a40b000, 0x0a42c000, 0x080b0000, 0x0a41b000, 0x0a41c000]
+        0x0a40b000, 0x0a42c000, 0x080b0000, 0x0a41b000, 0x0a41c000, 0x0a200000]
     for swap in 0u32..2 {
         let tables = [0u32; 12288]
         assert(build_pages(mut tables[..], layout[..], swap) != 0)
@@ -30,7 +39,17 @@ test "app maps exchange physical frames and keep staging privileged and execute-
             assert(tables[4096+18+i] == APP_BASE + swap*APP_BYTES + i*PAGE + 0x26e)
             assert(tables[4096+18+pages+i] == APP_BASE + (1-swap)*APP_BYTES + i*PAGE + 0x53)
         }
-        assert(tables[4096+176] == 0 && tables[0x84] == 0 && tables[0x90] == 0)
+        assert(tables[4096+176] == 0)
+        // Both managed physical pools use cached, privileged-only, execute-never 1 MiB sections.
+        assert(tables[0x84] == 0x0840141e && tables[0x9f] == 0x09f0141e)
+        assert(tables[0xa8] == 0x0a80141e && tables[0xfa] == 0x0fa0141e)
+        // Guard megabyte directly below the framebuffer stays unmapped.
+        assert(tables[0xfb] == 0)
+        // Kernel BSS is write-back cached (0x5f); DMA region is uncached (0x53).
+        let bss_l2 = (tables[0xa0] - base - 1) >> 2
+        assert(tables[bss_l2] == 0x0a00005f)
+        let dma_l2 = (tables[0xa2] - base - 1) >> 2
+        assert(tables[dma_l2] == 0x0a200053)
         let work = (tables[0xa4] - base - 1) >> 2
         assert(tables[work+10] == 0x0a40a053 && tables[work+11] == 0x0a40b07f)
         assert(tables[work+26] == 0x0a41a07f && tables[work+27] == 0)

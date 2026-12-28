@@ -130,42 +130,58 @@ Result 16 stops at the first unexplained difference.
 ## RAM and stacks
 
 The [board description](../../arch/arm/n72ap/n72ap.dts) declares 128 MiB,
-including a reserved low page and framebuffer. Only the two linker windows
-are available for kernel growth. Unused space in each window and the gap
-between them remain unmapped. The loader copies only the low image. Both
-FIT variants reserve the full touch buffer. The high window holds BSS,
-app working memory, tables and stacks. BSS includes a 600 KiB back buffer,
-a separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
-RAM disk plus metadata and seven 256 KiB package slots. Each 48 KiB
-translation table supports up to 32 distinct 1 MiB regions, including
-device mappings.
+including a reserved low page and framebuffer. The two linker windows hold
+the static kernel image and fixed work buffers, while unused space inside
+each window and guard regions around the low page and framebuffer remain
+unmapped. The loader copies only the low image. Both FIT variants reserve
+the full touch buffer. The high window splits CPU-only BSS (diagnostics,
+shell state, RAM disk, app overrides and the physical allocator bitmap)
+from a page-aligned `.dma` region holding the 600 KiB back buffer, 600 KiB
+screenshot/MBX workspace, two 256 KiB transfer buffers, USB packet buffers,
+NAND DMA buffers, audio links and MBX page tables. Each 48 KiB translation
+table supports up to 32 distinct 1 MiB coarse regions, including device
+mappings.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build two maps
-using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329).
-Domain zero checks permissions. User mode sees the 4 KiB probe and return
-stubs, the active 256 KiB code window, 64 KiB of writable data and a
-separate 16 KiB descending stack. A 4 KiB unmapped guard separates data
-from stack. Put alignment padding before user data so every writable user
-page is cleared on launch.
-All other mappings require privilege. Only text is executable. Text, constants, touch data and
-the tables are read-only.
+using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329)
+and 1 MiB sections. Domain zero checks permissions. User mode sees the
+4 KiB probe and return stubs, the active 256 KiB code window, 64 KiB of
+writable data and a separate 16 KiB descending stack. A 4 KiB unmapped
+guard separates data from stack. Put alignment padding before user data so
+every writable user page is cleared on launch.
+All other mappings require privilege. Only text is executable. Text,
+constants, touch data and the tables are read-only.
 Startup invalidates both caches before enabling them. Code and its literal
-pools, the three privileged stacks and the app workspace and stack are cacheable.
+pools, CPU-only BSS, the three privileged stacks, the app workspace and
+stack and the managed physical RAM pools are write-back cacheable.
 Keep the CPU's write-back data private. Both maps leave staging, page
-tables, framebuffers and all USB, audio and GPU buffers uncached. Only the
-register pages used after startup are mapped, with strongly ordered
-accesses. DMA still uses physical addresses and is outside CPU protection.
+tables, framebuffers and all `.dma` buffers (USB, NAND, audio and GPU)
+uncached. Only the register pages used after startup are mapped, with
+strongly ordered accesses. DMA still uses physical addresses and is
+outside CPU protection.
+
+Outside the linker windows, [the physical allocator](../../kernel/phys.blood)
+manages 111 MiB (28,416 × 4 KiB pages) across two 1 MiB-aligned pools:
+28 MiB at 0x08400000–0x0a000000 and 83 MiB at 0x0a800000–0x0fb00000,
+leaving the 1 MiB below the framebuffer unmapped as a guard. Both pools
+are identity-mapped with privileged, execute-never, write-back 1 MiB
+section descriptors (zero coarse tables). Contiguous allocations support
+power-of-two page alignment (including 16 KiB for ARM1176 L1 tables and
+1 MiB for section arenas) and never span the gap between pools.
 
 Startup checks translation, both caches and extended descriptors
-before starting the timer. A rejected map parks with status 6. Each
-descending stack has an unmapped 4 KiB page below it. Accessing one
-raises a data abort with the faulting PC and address. A large stack
-adjustment can still skip the entire guard.
+before initializing the physical allocator and starting the timer. A
+rejected map parks with status 6. Each descending stack has an unmapped
+4 KiB page below it. Accessing one raises a data abort with the faulting
+PC and address. A large stack adjustment can still skip the entire guard.
 
-USB request 0x57 returns 56 bytes. [Blood](../../kernel/memory.blood)
+USB request 0x57 index 0 returns 56 bytes. [Blood](../../kernel/memory.blood)
 copies the linker's byte counts and scans each stack from its low end
 while interrupts are masked. Only sizes and peaks leave the device.
+Index 1 returns 40 bytes with managed pool totals, usage, peak, allocation
+count, pool bounds and cached BSS vs uncached DMA byte counts. Index 2
+runs a bounded read/write/free probe across both pools and returns 24 bytes.
 
 ## Timer interrupts, deadlines and the event loop
 

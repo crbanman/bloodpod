@@ -52,6 +52,8 @@ deny_user_load &packet
 deny_user_load &user_stack_top
 deny_user_load &app_staging
 deny_user_load &app_overrides
+deny_user_load 0x08400000
+deny_user_load 0x0a800000
 
 # A real push across each boundary must fault before the next turn.
 # Substitute MOV SP, r0 and PUSH {r0} in the same test-only text slot
@@ -94,6 +96,5 @@ deny_load 0
 deny_load &stack_top
 deny_load &user_guard
 deny_load &image_end
-deny_load 0x08400000
-deny_load 0x09000000
+deny_load 0x0fb00000
 deny_load $end

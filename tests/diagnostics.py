@@ -38,18 +38,25 @@ assert "detail=40140000 cmd=EB/1" in lines[-1]
 def memory_packet(fd, request, value, index, size):
     if request == 0x51:
         return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
-    assert (request, value, index, size) == (0x57, 0x4250, 0, 56)
-    return struct.pack("<14I", 131072, 32768, 1024, 4096, 4000, 2000, 2048, 8, 4096, 0, 4096, 96, 16384, 512)
+    if (request, value, index, size) == (0x57, 0x4250, 0, 56):
+        return struct.pack("<14I", 131072, 32768, 1024, 4096, 4000, 2000, 2048, 8, 4096, 0, 4096, 96, 16384, 512)
+    if (request, value, index, size) == (0x57, 0x4250, 1, 40):
+        return struct.pack("<10I", 65536, 4096, 8192, 3, 0x08400000, 16384, 0x0a800000, 49152, 1024, 1024)
+    assert (request, value, index, size) == (0x57, 0x4250, 2, 24)
+    return struct.pack("<6I", 1, 0x08400000, 0x0a800000, 0x08404000, 0x08500000, 0)
 
 
 memory = reader["memory"]
 output = io.StringIO()
 with patch.dict(memory.__globals__, control=memory_packet), contextlib.redirect_stdout(output):
-    memory(None)
+    memory(None, probe=True)
 report = output.getvalue()
-assert "unmanaged 93,184" in report
+assert "managed pool 65,536" in report
+assert "guards/unmapped 27,648" in report
+assert "cached 1,024, DMA 1,024" in report
 assert "32,648 reserved" in report and "120 available" in report
 assert "SVC peak 512 / 16,384 bytes" in " ".join(report.split())
+assert "Pool probe OK" in report
 
 
 def user_packet(fd, request, value, index, size):

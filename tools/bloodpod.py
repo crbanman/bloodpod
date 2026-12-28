@@ -896,7 +896,7 @@ def storage(fd):
         print("Unrecognized geometry")
 
 
-def memory(fd):
+def memory(fd, probe=False):
     status(fd)
     packet = control(fd, 0x57, 0x4250, 0, 56)
     ram, window, display, low, image, touch, bss, guard, *pairs = struct.unpack("<14I", packet)
@@ -907,14 +907,41 @@ def memory(fd):
     if (reserved > window or window + display + low > ram or bss < display
             or any(peak > size or size == 0 for _, size, peak in stacks)):
         sys.exit("Invalid BloodPod memory report")
-    print(f"RAM {ram:,} bytes   kernel windows {window:,}   unmanaged {ram - window - display - low:,}")
-    print(f"  framebuffer {display:,}   low page {low:,}")
-    print(f"Kernel {reserved:,} reserved   {window - reserved:,} available")
-    print(f"  image {image:,}   touch reserve {touch:,}   BSS {bss:,} "
-          f"(includes {display:,} bytes for screenshots)")
+    pool = None
+    try:
+        pool = struct.unpack("<10I", control(fd, 0x57, 0x4250, 1, 40))
+    except OSError as exc:
+        if exc.errno != errno.EPIPE:
+            raise
+    if pool:
+        total, used, peak, allocs, low_base, low_bytes, high_base, high_bytes, cached_bss, uncached_dma = pool
+        if (used > total or peak > total or low_bytes + high_bytes != total
+                or window + total + display + low > ram or cached_bss + uncached_dma > bss):
+            sys.exit("Invalid BloodPod physical pool report")
+        unmanaged = ram - window - total - display - low
+        print(f"RAM {ram:,} bytes   kernel windows {window:,}   managed pool {total:,}   guards/unmapped {unmanaged:,}")
+        print(f"  pool  {used:,} / {total:,} bytes used (peak {peak:,}, allocs {allocs})")
+        print(f"  ranges  {low_bytes // (1024 * 1024)} MiB @ {low_base:08X} + {high_bytes // (1024 * 1024)} MiB @ {high_base:08X}")
+        print(f"  framebuffer {display:,}   low page {low:,}")
+        print(f"Kernel {reserved:,} reserved   {window - reserved:,} available")
+        print(f"  image {image:,}   touch reserve {touch:,}   BSS {bss:,} "
+              f"(cached {cached_bss:,}, DMA {uncached_dma:,})")
+    else:
+        print(f"RAM {ram:,} bytes   kernel windows {window:,}   unmanaged {ram - window - display - low:,}")
+        print(f"  framebuffer {display:,}   low page {low:,}")
+        print(f"Kernel {reserved:,} reserved   {window - reserved:,} available")
+        print(f"  image {image:,}   touch reserve {touch:,}   BSS {bss:,} "
+              f"(includes {display:,} bytes for screenshots)")
     print(f"  stacks {capacity:,}   guards {guards:,}")
     for name, size, peak in reversed(stacks):
         print(f"  {name:5} peak {peak:>6,} / {size:>6,} bytes")
+    if probe:
+        ok, low_addr, high_addr, ttbr_addr, mib_addr, used_after = struct.unpack(
+            "<6I", control(fd, 0x57, 0x4250, 2, 24))
+        if ok != 1 or used_after != 0:
+            sys.exit(f"Physical pool probe failed (ok={ok}, used_after={used_after})")
+        print(f"Pool probe OK  low={low_addr:08X}  high={high_addr:08X}  "
+              f"16K={ttbr_addr:08X}  1M={mib_addr:08X}  used={used_after}")
 
 
 def user_test(fd):
@@ -1135,8 +1162,10 @@ def arguments(argv=None):
     remove.add_argument("tag")
     companion = commands.add_parser("deck", help="start the Linux desktop companion")
     companion.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
-    for name in ("log", "follow", "timer", "memory", "user-test", "restart"):
+    for name in ("log", "follow", "timer", "user-test", "restart"):
         commands.add_parser(name)
+    mem_cmd = commands.add_parser("memory", help="show RAM reservations, managed pool and stack peaks")
+    mem_cmd.add_argument("--probe", action="store_true", help="allocate, verify and free test pages across both physical pools")
     commands.add_parser("storage", help="temporarily clock FMSS and read NAND IDs on CE0 and CE1")
     commands.add_parser("partitions", help="resolve the read-only VSVFL and YAFTL map and check the GPT")
     page = commands.add_parser("nand-page", help="compare two ECC reads without returning raw data")
@@ -1317,7 +1346,7 @@ def main():
         elif command == "storage":
             storage(handle)
         elif command == "memory":
-            memory(handle)
+            memory(handle, probe=options.probe)
         elif command == "screenshot":
             write_output(options.output, screenshot(handle))
         elif command == "user-test":
