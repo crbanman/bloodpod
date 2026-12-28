@@ -4,7 +4,9 @@ SHELL := /bin/bash
 include toolchain/build.mk
 include toolchain/uboot.mk
 
-ARM := --target=armv6-none-eabi -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
+# Clang 18 expands Blood's short target name differently from the emitted IR.
+ARM_TRIPLE := armv6kz-unknown-none-eabi
+ARM := --target=$(ARM_TRIPLE) -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
 BOARD := arch/arm/n72ap
 ifneq ($(wildcard .local/qemu/usr/bin/qemu-system-arm),)
 QEMU ?= env LD_LIBRARY_PATH=.local/qemu/usr/lib/x86_64-linux-gnu .local/qemu/usr/bin/qemu-system-arm
@@ -105,7 +107,7 @@ kernel: build/arm/casts/sysroot.k2 $(APPS:%=build/%.app) | registry
 	tar --exclude='*_tests.blood' -cf - package.blood kernel | tar -xf - -C build/pkg
 	cd build/pkg && BLOOD_STD_STORE=$(abspath build/arm/casts) ../arm/blood --db ../arm/kernel-store build bloodpod \
 	    --target armv6-none-eabi --cdylib --emit-ir -o ../ir
-	grep -Fxq 'target: armv6kz-unknown-none-eabi' build/ir/MANIFEST.txt
+	grep -Fxq 'target: $(ARM_TRIPLE)' build/ir/MANIFEST.txt
 	cd build/obj && clang $(ARM) -Werror=override-module -O2 -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/start.S -o build/obj/start.o
 	clang $(ARM) -c $(BOARD)/memset.S -o build/obj/memset.o

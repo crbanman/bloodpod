@@ -20,10 +20,9 @@ priv fn pad(mut p: [u32], x: u32, y: u32, r: u32, ink: u32) needs { Fullscreen }
 @overflow(wrap)
 priv fn wrap(mut p: [u32], x: u32, y: u32, w: u32, h: u32, ink: u32) needs { Fullscreen } {
     let left = (x+320)%320
-    if left+w > 320 {
-        Fullscreen.fill(mut p, left, y, 320-left, h, ink)
-        Fullscreen.fill(mut p, 0, y, left+w-320, h, ink)
-    } else { Fullscreen.fill(mut p, left, y, w, h, ink) }
+    let first = if w > 320-left { 320-left } else { w }
+    Fullscreen.fill(mut p, left, y, first, h, ink)
+    if first < w { Fullscreen.fill(mut p, 0, y, w-first, h, ink) }
 }
 
 @overflow(wrap)
