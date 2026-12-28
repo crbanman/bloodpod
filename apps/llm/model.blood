@@ -9,6 +9,7 @@ pub const BPLM_VERSION: u32 = 1
 pub const FLAG_TIED_EMB: u32 = 1
 pub const FLAG_CHAT_MODE: u32 = 2
 pub const FLAG_ROPE_NEOX: u32 = 4
+pub const FLAG_QK_NORM: u32 = 8
 
 pub const H_MAGIC: u32 = 0
 pub const H_VERSION: u32 = 1
@@ -219,7 +220,8 @@ pub fn parse_model_into(mut page: [u32], arena: [u32], reserve_fb: bool) -> bool
     let wk_words = layers * kv_dim * q4_row_words(dim, gs)
     let w1_words = layers * hidden * q4_row_words(dim, gs)
     let w2_words = layers * dim * q4_row_words(hidden, gs)
-    let norm_words = (2 * layers + 1) * dim
+    let qk_norm_words = if (arena[H_FLAGS] & FLAG_QK_NORM) != 0 { 2 * layers * head_dim } else { 0u32 }
+    let norm_words = (2 * layers + 1) * dim + qk_norm_words
     if off_rope + (head_dim >> 1) > total_words ||
         off_vocab + vocab > total_words ||
         off_norms + norm_words > total_words ||
@@ -591,6 +593,20 @@ priv fn run_attention_heads(page: [u32], mut arena: [u32], layer: u32, pos: u32,
     let v_layer = page[M_SC_V_CACHE] + layer * layer_kv_stride
 
     if h_start == 0 {
+        if (page[M_FLAGS] & FLAG_QK_NORM) != 0 {
+            let eps = std.f32.from_bits(page[M_EPS_BITS])
+            let qn_base = page[M_OFF_NORMS] + (2 * page[M_LAYERS] + 1) * page[M_DIM]
+            let qn_w = qn_base + layer * head_dim
+            let kn_w = qn_base + (page[M_LAYERS] + layer) * head_dim
+            for h in 0u32..page[M_HEADS] {
+                let q_w = sc_q + h * head_dim
+                rmsnorm(mut arena, q_w, q_w, qn_w, head_dim, eps)
+            }
+            for kh in 0u32..kv_heads {
+                let k_w = sc_k + kh * head_dim
+                rmsnorm(mut arena, k_w, k_w, kn_w, head_dim, eps)
+            }
+        }
         apply_rope(page, mut arena, pos)
         for kh in 0u32..kv_heads {
             let dst_off = pos * pos_kv_stride + kh * kv_hw

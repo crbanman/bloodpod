@@ -173,6 +173,12 @@ priv fn build_tiny_model(mut arena: [u32], flags: u32) -> u32 {
         arena[cur + i] = 1.0f32.to_bits()
     }
     cur += (2 * layers + 1) * dim
+    if (flags & FLAG_QK_NORM) != 0 {
+        for i in 0u32..(2 * layers * head_dim) {
+            arena[cur + i] = (0.75f32 + (i & 3).to_f32() * 0.1f32).to_bits()
+        }
+        cur += 2 * layers * head_dim
+    }
 
     let off_tok_emb = cur
     cur = fill_mat_q4(mut arena, cur, vocab, dim, gs, 1)
@@ -228,7 +234,7 @@ priv fn build_tiny_model(mut arena: [u32], flags: u32) -> u32 {
 }
 
 test "incremental slice stepping matches full-budget GQA forward pass bit-for-bit" {
-    for flags in [FLAG_TIED_EMB, FLAG_TIED_EMB | FLAG_ROPE_NEOX] {
+    for flags in [FLAG_TIED_EMB, FLAG_TIED_EMB | FLAG_ROPE_NEOX, FLAG_TIED_EMB | FLAG_ROPE_NEOX | FLAG_QK_NORM] {
         let a1 = Vec.filled(16384, 0u32)
         let a2 = Vec.filled(16384, 0u32)
         let _ = build_tiny_model(mut a1.items.slice_mut(0, 16384), flags)

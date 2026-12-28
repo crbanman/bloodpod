@@ -16,6 +16,7 @@ BPLM_VERSION = 1
 FLAG_TIED_EMB = 1
 FLAG_CHAT_MODE = 2
 FLAG_ROPE_NEOX = 4
+FLAG_QK_NORM = 8
 HEADER_WORDS = 36
 MAILBOX_MAGIC = 0x504D5250  # "PRMP"
 
@@ -461,7 +462,9 @@ def convert_hf_dir(hf_dir: Path, out_path: Path, name: str | None, seq_override:
     kv_heads = cfg.get("num_key_value_heads", heads)
     vocab = cfg["vocab_size"]
     rms_eps = cfg.get("rms_norm_eps", 1e-5)
-    rope_theta = cfg.get("rope_theta", 10000.0)
+    rope_theta = cfg.get("rope_theta")
+    if rope_theta is None:
+        rope_theta = cfg.get("rope_parameters", {}).get("rope_theta", 10000.0)
     tied = bool(cfg.get("tie_word_embeddings", True))
     seq_len = min(seq_override or 256, 256)
     gs = 64 if (dim % 64 == 0 and hidden % 64 == 0) else 32
@@ -503,6 +506,15 @@ def convert_hf_dir(hf_dir: Path, out_path: Path, name: str | None, seq_override:
         attn_norms = b"".join(to_f32_bytes(*read_tensor(f"model.layers.{l}.input_layernorm.weight")) for l in range(layers))
         ffn_norms = b"".join(to_f32_bytes(*read_tensor(f"model.layers.{l}.post_attention_layernorm.weight")) for l in range(layers))
         final_norm = to_f32_bytes(*read_tensor("model.norm.weight"))
+        has_qk_norm = (
+            "model.layers.0.self_attn.q_norm.weight" in meta
+            and "model.layers.0.self_attn.k_norm.weight" in meta
+        )
+        qk_norms = b""
+        if has_qk_norm:
+            q_norms = b"".join(to_f32_bytes(*read_tensor(f"model.layers.{l}.self_attn.q_norm.weight")) for l in range(layers))
+            k_norms = b"".join(to_f32_bytes(*read_tensor(f"model.layers.{l}.self_attn.k_norm.weight")) for l in range(layers))
+            qk_norms = q_norms + k_norms
 
         wq_q4 = quant_stacked("model.layers.{l}.self_attn.q_proj.weight")
         wk_q4 = quant_stacked("model.layers.{l}.self_attn.k_proj.weight")
@@ -525,16 +537,19 @@ def convert_hf_dir(hf_dir: Path, out_path: Path, name: str | None, seq_override:
         ("SKY BLUE", bpe.encode_chat("Why is the sky blue?")),
     ]
 
-    flags = FLAG_ROPE_NEOX | FLAG_CHAT_MODE | (FLAG_TIED_EMB if tied else 0)
+    eos_id = cfg.get("eos_token_id", im_end)
+    if isinstance(eos_id, list):
+        eos_id = eos_id[0]
+    flags = FLAG_ROPE_NEOX | FLAG_CHAT_MODE | (FLAG_TIED_EMB if tied else 0) | (FLAG_QK_NORM if has_qk_norm else 0)
     write_bplm(
         out_path,
-        name=name or "SMOLLM2 135M Q4",
+        name=name or ("SUPRA2 100M Q4" if has_qk_norm else "SMOLLM2 135M Q4"),
         dim=dim, hidden=hidden, layers=layers, heads=heads, kv_heads=kv_heads,
         vocab=vocab, seq_len=seq_len, gs=gs, flags=flags,
-        rms_eps=rms_eps, rope_theta=rope_theta, bos=im_start, eos=im_end, eot=im_end,
+        rms_eps=rms_eps, rope_theta=rope_theta, bos=im_start, eos=eos_id, eot=im_end,
         presets=presets, chat_prefix=chat_prefix, chat_suffix=chat_suffix,
         vocab_strs=vocab_strs,
-        norms_f32=attn_norms + ffn_norms + final_norm,
+        norms_f32=attn_norms + ffn_norms + final_norm + qk_norms,
         tok_emb_q4=tok_emb_q4, wq_q4=wq_q4, wk_q4=wk_q4, wv_q4=wv_q4,
         wo_q4=wo_q4, w1_q4=w1_q4, w3_q4=w3_q4, w2_q4=w2_q4, lm_head_q4=lm_head_q4,
     )
