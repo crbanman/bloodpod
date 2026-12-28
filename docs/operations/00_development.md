@@ -256,6 +256,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py follow` | Print the log and follow live events until Ctrl+C or disconnect |
 | `python3 tools/bloodpod.py display --seconds 5` | Check LCD state and measure paints and observed page flips |
 | `python3 tools/bloodpod.py display --bench` | Time full-frame fills, copies and a 64 × 64 patch offscreen |
+| `python3 tools/bloodpod.py gpu` | Briefly clock and reset the iPod’s MBX Lite, verify an offscreen 16 × 16 copy and check clock restoration |
 | `python3 tools/bloodpod.py idle --seconds 5` | Measure interrupt rate, time around WFI and use of the system clock divider |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |

@@ -517,6 +517,28 @@ class DisplaySample(NamedTuple):
     time_us: int
 
 
+def gpu(fd):
+    status(fd)
+    result, before, active, after, lo, hi, revision, elapsed, start, done, ack = struct.unpack(
+        "<11I", control(fd, 0x7e, 0x4250, 0, 44))
+    gates = f"gates {before:08X} -> {active:08X} -> {after:08X}"
+    ids = f"IDs {lo:08X} {hi:08X}"
+    events = f"2D status {start:08X} -> {done:08X} -> {ack:08X}"
+    if before != after:
+        sys.exit(f"MBX clock restore failed, {gates}")
+    if result:
+        errors = {1: "clock busy or divided", 2: "clock enable failed", 3: "unexpected IDs",
+                  4: "wrapper reset timeout", 5: "lost response after reset",
+                  6: "2D engine busy", 7: "2D timeout", 8: "2D completion stuck",
+                  9: "GPU MMU timeout", 10: "offscreen copy mismatch"}
+        sys.exit(f"MBX probe failed ({errors.get(result, result)}), {ids}, {gates}, {events}")
+    if (before & 0xe0 != 0xe0 or active != before ^ 0xe0 or (lo, hi) != (0xff, 0xffff)
+            or start & 0xff0400 or not done & 0x400 or ack & 0x400):
+        sys.exit(f"Invalid MBX report, {ids}, {gates}, {events}")
+    print(f"PowerVR MBX Lite  revision {revision:08X}  {ids}\n"
+          f"16x16 offscreen copy verified  {events}\n{gates}  probe {elapsed} us")
+
+
 def motion(fd):
     status(fd)
     enabled, phase, chip, stamp, xyz, samples, fault = struct.unpack(
@@ -1078,6 +1100,7 @@ def arguments(argv=None):
     measure.add_argument("--seconds", type=bounded(1, 60), default=5)
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
     commands.add_parser("motion", help="read the foreground accelerometer sample and sensor state")
+    commands.add_parser("gpu", help="verify a 16x16 offscreen copy on the iPod GPU and restore its clocks")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
     ram = commands.add_parser("ram", help="manage named files on the volatile RAM disk")
@@ -1216,6 +1239,8 @@ def main():
             brightness(handle)
         elif command == "motion":
             motion(handle)
+        elif command == "gpu":
+            gpu(handle)
         elif command == "battery":
             battery(handle)
         elif command == "timer":

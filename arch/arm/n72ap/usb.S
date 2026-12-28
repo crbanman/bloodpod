@@ -191,6 +191,8 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0x90000
+    beq probe_mbx
     cmp r0, #0x80000
     beq panel_status
     cmp r0, #0x70000
@@ -218,6 +220,12 @@ setup_received:
     ldr r2, =memory_layout
     ldr r3, =memory_words
     bl memory_report
+    b transmit
+probe_mbx:
+    ldr r0, =usb_tx
+    mov r1, #16
+    ldr r2, =mbx_scratch
+    bl mbx_report
     b transmit
 storage:
     ldr r0, =map_state

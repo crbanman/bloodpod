@@ -2,6 +2,7 @@
 priv extern service Board {
     fn read(address: u32) -> u32 = "n72_read32"
     fn write(address: u32, value: u32) = "n72_write32"
+    fn drain() = "n72_drain"
     fn delay(us: u32) = "delay_us"
 }
 

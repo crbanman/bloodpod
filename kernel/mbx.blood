@@ -1,0 +1,159 @@
+// N72 PowerVR MBX Lite. Only the fixed USB probe can start the GPU.
+priv const MBX: u32 = 0x3b000000
+priv const MBX_WRAP: u32 = 0x39400000
+priv const MBX_FIFO: u32 = MBX + 0xa00000
+priv const MBX_GATE: u32 = CLOCK + 0x68
+priv const MBX_MASK: u32 = 0xe0
+priv const MBX_DONE: u32 = 1 << 10
+
+@overflow(wrap)
+priv fn mbx_reset() -> bool needs { Board } {
+    Board.write(MBX_WRAP + 0xc, 1)
+    let start = Board.read(TIMER_F)
+    // Limit both elapsed time and reads in case Timer F stops.
+    for _ in 0..100_000 {
+        if Board.read(MBX_WRAP + 0xc) & 1 == 0 {
+            Board.write(MBX + 0x80, 0x111)
+            Board.delay(10)
+            Board.write(MBX + 0x80, 0)
+            Board.delay(10)
+            Board.write(MBX + 0x108, 0) // Configuration
+            Board.write(MBX + 0x130, 0) // Keep GPU interrupts masked.
+            Board.write(MBX + 0x134, 0xffff)
+            return true
+        }
+        if Board.read(TIMER_F) - start >= 10_000 { break }
+    }
+    false
+}
+
+// Use the first two scratch pages as a GPU page table and an all-invalid
+// table for the seven unused directories. GPU pages 1 and 2 are the only
+// valid entries. They point to the last two pages of linker-owned RAM.
+priv const MBX_MMU: u32 = MBX + 0x1000
+priv const MBX_GUARD: u32 = 0x13579bdf
+
+@overflow(wrap)
+priv fn mbx_wait(mask: u32, wanted: u32) -> bool needs { Board } {
+    let start = Board.read(TIMER_F)
+    for _ in 0..100_000 {
+        if Board.read(MBX_MMU + 0x20) & mask == wanted { return true }
+        if Board.read(TIMER_F) - start >= 10_000 { break }
+    }
+    false
+}
+
+priv fn mbx_map(base: u32) -> bool needs { Board } {
+    for i in 0u32..1024 {
+        Board.write(base + 4*i, 0xbad43210)
+        Board.write(base + PAGE + 4*i, 0xbad43210)
+        Board.write(base + 2*PAGE + 4*i, 0xff000000 | i)
+        Board.write(base + 3*PAGE + 4*i, MBX_GUARD)
+    }
+    Board.write(base + 4, base + 2*PAGE)
+    Board.write(base + 8, base + 3*PAGE)
+    Board.drain()
+    Board.write(MBX_MMU, base)
+    for i in 1u32..8 { Board.write(MBX_MMU + 4*i, base + PAGE) }
+    Board.write(MBX_MMU + 0x20, 1)
+    if !mbx_wait(0x10000, 0x10000) { return false }
+    for i in 1u32..3 {
+        Board.write(MBX_MMU + 0x24, i)
+        Board.write(MBX_MMU + 0x28, (base >> 12) + 1 + i)
+        Board.write(MBX_MMU + 0x20, Board.read(MBX_MMU + 0x20) | 0x100)
+        if !mbx_wait(0x1010000, 0x10000) { return false }
+    }
+    true
+}
+
+priv fn mbx_pixels(base: u32) -> bool needs { Board } {
+    for i in 0u32..1024 {
+        let pixel = 0xff000000 | i
+        let inside = i/32 < 16 && i%32 < 16
+        let wanted = if inside { pixel } else { MBX_GUARD }
+        if Board.read(base + 2*PAGE + 4*i) != pixel ||
+            Board.read(base + 3*PAGE + 4*i) != wanted { return false }
+    }
+    true
+}
+
+// Copy the top-left 16x16 of two 32x32 ARGB8888 surfaces (128-byte pitch).
+// The FIFO receives only this fixed stream, then END at the window base.
+priv fn mbx_copy() needs { Board } {
+    let surface = 0x60000u32 | 128
+    let batch = [0xa0000000 | surface, 2*PAGE, 0x94000000 | surface, PAGE,
+        0x30000000, 0x60800200, 0x8000cccc, 0xffffffff, 0, (16 << 16) | 16]
+    for i in 0u32..10 { Board.write(MBX_FIFO + i*4, batch[i]) }
+    for i in 10u32..16 { Board.write(MBX_FIFO + i*4, 0x70000000) }
+    Board.write(MBX_FIFO, 0xf0000000)
+}
+
+// Require a fresh completion and acknowledge it before releasing the clocks.
+@overflow(wrap)
+priv fn mbx_ping(mut tx: [u32]) -> u32 needs { Board } {
+    tx[8] = Board.read(MBX + 0x12c)
+    if tx[8] & (0xff0000 | MBX_DONE) != 0 { return 6 }
+    let start = Board.read(TIMER_F)
+    mbx_copy()
+    for _ in 0..100_000 {
+        let status = Board.read(MBX + 0x12c)
+        if status & MBX_DONE != 0 {
+            tx[9] = status
+            Board.write(MBX + 0x134, MBX_DONE)
+            tx[10] = Board.read(MBX + 0x12c)
+            return if tx[10] & MBX_DONE == 0 { 0 } else { 8 }
+        }
+        if Board.read(TIMER_F) - start >= 10_000 { break }
+    }
+    tx[9] = Board.read(MBX + 0x12c)
+    7
+}
+
+priv fn mbx_check(mut tx: [u32], base: u32) -> u32 needs { Board } {
+    tx[2] = Board.read(MBX_GATE)
+    if tx[2] != tx[1] ^ MBX_MASK { return 2 }
+    // A gated core can return the last value on the bus. Require two
+    // different signatures before touching either reset register.
+    tx[4] = Board.read(MBX + 0x104)
+    tx[5] = Board.read(MBX + 0x100)
+    if tx[4] != 0xff || tx[5] != 0xffff { return 3 }
+    if !mbx_reset() { return 4 }
+    tx[6] = Board.read(MBX + 0x640)
+    if Board.read(MBX + 0x104) != 0xff || Board.read(MBX + 0x100) != 0xffff { return 5 }
+    // Enable just the 2D event in the core. Its VIC line stays masked,
+    // so no GPU handler can race the polled acknowledgement.
+    let result = 9u32
+    if mbx_map(base) {
+        Board.write(MBX + 0x130, MBX_DONE)
+        result = mbx_ping(mut tx)
+        if result == 0 && !mbx_pixels(base) { result = 10 }
+    }
+    Board.write(MBX + 0x130, 0)
+    Board.write(MBX + 0x134, 0xffff)
+    if !mbx_reset() { return 4 }
+    result
+}
+
+// Run synchronously from EP0 with IRQs masked and the idle divider restored.
+// A partial gate transition can hang the SoC. Claim all three bits in one
+// store and always release them before returning to the foreground loop.
+@export("mbx_report")
+@overflow(wrap)
+pub fn mbx_report(mut tx: [u32], base: u32) -> u32 {
+    provide { Board } {
+        let start = Board.read(TIMER_F)
+        let saved = Board.read(MBX_GATE)
+        tx[0] = 1
+        tx[1] = saved
+        tx[2] = saved
+        for i in 4..11 { tx[i] = 0 }
+        if saved & MBX_MASK == MBX_MASK && Board.read(CLOCK) & 15 == 0 {
+            Board.write(MBX_GATE, saved ^ MBX_MASK)
+            tx[0] = mbx_check(mut tx, base)
+            Board.write(MBX_GATE, saved)
+        }
+        tx[3] = Board.read(MBX_GATE)
+        tx[7] = Board.read(TIMER_F) - start
+    }
+    44
+}

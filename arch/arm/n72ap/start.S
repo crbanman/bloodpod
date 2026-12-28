@@ -462,6 +462,14 @@ submitted_frame:
 
 @ Opaque to the optimizer. Each call performs exactly one register access.
 .section .text.mmio, "ax"
+.global n72_drain
+.type n72_drain, %function
+n72_drain:
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4
+    bx lr
+.size n72_drain, . - n72_drain
+
 .global n72_read32
 .type n72_read32, %function
 n72_read32:

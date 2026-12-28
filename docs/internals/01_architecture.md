@@ -77,6 +77,28 @@ fill, full copy or centered 64 × 64 fill (index 0, 1 or 2). The destination
 is screenshot RAM. This invalidates the capture but leaves its ID counter
 and the visible pixels untouched.
 
+### MBX Lite
+
+The CPU still paints both pages. The [GPU probe](../../kernel/mbx.blood)
+runs only on USB request 0x7e (value 0x4250, index zero, 44 bytes).
+It owns the three [MBX gates](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/clk/clk-s5l8720-gate.c)
+only for that request. Enter at full speed with all three gated, switch
+them together and restore the saved word before idle can slow the bus.
+Partial switching can hang the chip.
+
+After checking the [two power-on signatures and resetting the core](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/mbx/apple-mbx-core.c#L566-L619),
+use 16 KiB of private RAM for two GPU page tables and two 32 × 32
+ARGB8888 surfaces. Only GPU pages 1 and 2 map to RAM. Drain CPU writes
+before enabling GPU translation. Submit a fixed [2D copy](https://github.com/n72-linux/n72-gles/blob/main/src/be_mbx.c#L506-L523)
+of the top-left 16 × 16 pixels and poll for a fresh completion with
+the GPU's VIC line masked. Verify the source, copied pixels and remaining
+destination, then reset the GPU. USB cannot choose addresses or commands.
+
+The reply contains the result, three gate readings, both IDs, raw revision,
+elapsed microseconds and three status readings. All fields are little-endian
+32-bit words. The test unit reports revision zero. Use both signatures and
+the pixel check to establish that the GPU works.
+
 ## RAM and stacks
 
 The [board description](../../arch/arm/n72ap/n72ap.dts) declares 128 MiB,
@@ -86,10 +108,10 @@ unmanaged, including the loader stack and FIT staging area. The linker
 counts alignment padding with the preceding reservation. Both FIT variants
 reserve the full touch buffer. BSS includes a 600 KiB back buffer, a
 separate 600 KiB screenshot, two 256 KiB RAM transfer buffers, a 768 KiB
-RAM disk plus metadata and two 36 KiB translation tables with 12 KiB of
+RAM disk plus metadata and two 40 KiB translation tables with 8 KiB of
 alignment padding between them. The kernel window
 can span four 1 MiB regions. The kernel, display and peripherals together
-need up to 19 coarse tables. Reserve 20 per map for page alignment.
+need up to 22 coarse tables. Reserve 24 per map for page alignment.
 
 After validating the display, startup fills the stacks, installs the
 vectors and calls [Blood](../../kernel/pages.blood) to build two maps

@@ -3,6 +3,11 @@
 Keep only unfinished work. Remove each line when it lands. Put the reasons for lasting
 constraints in the architecture notes.
 
+## Graphics
+
+- Render a triangle into private RAM with the MBX Lite and verify its pixels before trying live display buffers.
+- Benchmark rectangles, sprites and blending against the CPU renderer before moving app drawing to the GPU.
+
 ## Remaining hardware checks
 
 - Trace why a completed DFU transfer occasionally returns to U-Boot until the same image is sent again.

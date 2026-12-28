@@ -12,14 +12,18 @@ test "identity map crosses a coarse table boundary and rejects overlaps or exhau
 }
 
 test "app maps exchange physical frames and keep staging privileged and execute-never" {
-    let layout = [0x08010000u32, 0x08018000, 0x08019000, 0x08020000, 0x08035000,
-        0x08037000, 0x08039000, 0x0803e000, 0x0fc00000, 0x0fc96000, 0x08011000, 0x0801f000, 0x0802c000]
+    let layout = [0x08010000u32, 0x08018000, 0x08019000, 0x08020000, 0x08036000,
+        0x08038000, 0x0803a000, 0x0803f000, 0x0fc00000, 0x0fc96000, 0x08011000, 0x0801f000, 0x0802c000]
     for swap in 0u32..2 {
-        let tables = [0u32; 9216]
+        let tables = [0u32; 10240]
         assert(build_pages(mut tables[..], layout[..], swap) != 0)
         let base = if swap == 0 { layout[3] } else { layout[12] }
-        let dsi = (tables[DSIM >> 20] - base - 1) >> 2
-        assert(tables[dsi] == DSIM | 0x13 && tables[dsi+1] == 0)
+        let gpu = (tables[MBX >> 20] - base - 1) >> 2
+        assert(tables[gpu] == MBX | 0x13 && tables[gpu+1] == (MBX + PAGE) | 0x13 && tables[gpu+2] == 0)
+        for device in [DSIM, MBX_WRAP, MBX_FIFO] {
+            let coarse = (tables[device >> 20] - base - 1) >> 2
+            assert(tables[coarse] == device | 0x13 && tables[coarse+1] == 0)
+        }
         for i in 0u32..2 {
             assert(tables[4096+18+i] == APP_BASE + swap*APP_BYTES + i*PAGE + 0x26e)
             assert(tables[4096+20+i] == APP_BASE + (1-swap)*APP_BYTES + i*PAGE + 0x53)

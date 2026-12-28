@@ -134,3 +134,21 @@ test "NAND identification requires the exact request and idle hardware" {
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 42) == FMSS_REPORT)
     assert(log[15] == 42)
 }
+
+test "MBX probe requires a configured idle endpoint and an exact fixed request" {
+    let log = empty_log()
+    let tx = [0u32; 16]
+    let shot = [0u32; 2]
+    let request = 0x42507ec0u32
+    let params = 44u32 << 16
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 0) == 0xffffffff)
+    log[0] = 1
+    for invalid in [params+1, params-65536, params+65536] {
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, invalid, 0) == 0xffffffff)
+    }
+    log[AUDIO] = 1
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 0) == 0xffffffff)
+    log[AUDIO] = 0
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 42) == 0x90000)
+    assert(log[15] == 42)
+}

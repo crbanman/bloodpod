@@ -513,3 +513,17 @@ with patch.dict(motion.__globals__, status=Mock(), control=Mock(return_value=sna
         motion(None)
     scope["control"].assert_called_once_with(None, 0x7d, 0x4250, 0, 28)
     assert "X -18  Y -36  Z +1008 mg" in out.getvalue()
+
+# An otherwise valid identification must not hide a failed clock restore.
+gpu = reader["gpu"]
+for after, done, error in ((0x1ff, 0x400, None), (0x11f, 0x400, "restore failed"), (0x1ff, 0, "Invalid MBX")):
+    reply = struct.pack("<11I", 0, 0x1ff, 0x11f, after, 0xff, 0xffff, 0x12345678, 42, 0, done, 0)
+    with patch.dict(gpu.__globals__, status=Mock(), control=Mock(return_value=reply)) as scope:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                gpu(None)
+            except SystemExit as exc:
+                assert error and error in str(exc)
+            else:
+                assert error is None and "revision 12345678" in out.getvalue()
+        scope["control"].assert_called_once_with(None, 0x7e, 0x4250, 0, 44)

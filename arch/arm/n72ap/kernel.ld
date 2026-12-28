@@ -104,18 +104,22 @@ SECTIONS {
         . = ALIGN(4K);
         backbuffer = .;
         . += LENGTH(display);
+        /* Private MBX page tables and two offscreen test pages. */
+        mbx_scratch = .;
+        ASSERT((mbx_scratch & 0xfff) == 0, "MBX tables require page alignment")
+        . += 16K;
         /* Private user data and descending stack end at the table boundary. */
         . = ALIGN(. + 4K, 16K) - 4K;
         user_data = .;
         . += 4K;
         user_stack_top = .;
-        /* One 16 KiB first-level table and up to 20 coarse tables. */
+        /* One 16 KiB first-level table and up to 24 coarse tables. */
         page_tables = .;
-        . += 36K;
+        . += 40K;
         table_words = ABSOLUTE((. - page_tables) / 4);
         . = ALIGN(16K);
         alt_tables = .;
-        . += 36K;
+        . += table_words * 4;
     } > kernel
     stack_fill = 0xa5a5a5a5;
     guard_bytes = 4K;
