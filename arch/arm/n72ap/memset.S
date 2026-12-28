@@ -14,3 +14,15 @@ __aeabi_memset:
     bne 1b
     bx lr
 .size __aeabi_memset, . - __aeabi_memset
+
+.section .text.__aeabi_memclr, "ax"
+.global __aeabi_memclr, __aeabi_memclr4, __aeabi_memclr8
+.type __aeabi_memclr, %function
+.type __aeabi_memclr4, %function
+.type __aeabi_memclr8, %function
+__aeabi_memclr:
+__aeabi_memclr4:
+__aeabi_memclr8:
+    mov r2, #0
+    b __aeabi_memset
+.size __aeabi_memclr, . - __aeabi_memclr

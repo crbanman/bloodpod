@@ -291,6 +291,9 @@ poll_power:
     mov r5, r0
     tst r5, #2
     bne restart
+    ldr r10, =space_table
+    ldr r11, =space_words
+    push {r10, r11}
     ldr r10, =audio_stream
     mov r11, #16
     push {r10, r11}
@@ -307,7 +310,7 @@ poll_power:
     ldr r2, =deck_state
     ldr r3, =DECK_WORDS
     bl audio_stream_check
-    add sp, sp, #24
+    add sp, sp, #32
     orr r5, r5, r0
     ldr r10, =active_space
     mov r11, #8
@@ -451,6 +454,75 @@ run_app_slice:
     bl audio_stream_submit
     add sp, sp, #24
 after_app:
+    @ Run a bounded background ASID audio refill slice when a resident USE_AUDIO
+    @ app opted into background streaming and the PL080 ring flipped halves.
+    ldr r10, =audio_stream
+    ldr r0, [r10, #44]         @ ST_BG
+    cmp r0, #0
+    beq after_bg_audio
+    ldr r0, [r10, #24]         @ ST_NEED
+    cmp r0, #0
+    beq after_bg_audio
+    push {r8, r12}             @ now + alignment pad
+    ldr r0, =bg_space
+    mov r1, #4
+    push {r0, r1}
+    ldr r0, =space_table
+    ldr r1, =space_words
+    push {r0, r1}
+    mov r0, r10
+    mov r1, #16
+    push {r0, r1}              @ audio_stream slice
+    ldr r0, =audio_state
+    ldr r1, =AUDIO_WORDS
+    push {r0, r1}
+    ldr r0, =diagnostics
+    ldr r2, =deck_state
+    sub r1, r2, r0
+    lsr r1, r1, #2
+    push {r0, r1}
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl audio_bg_prepare
+    add sp, sp, #48
+    cmp r0, #0
+    beq after_bg_audio
+    mov r6, #1                 @ 1 = fresh, 2 = resume across a 1 ms tick edge
+    mov r7, #0                 @ Bounded to at most 4 ticks (~3-4 ms)
+bg_slice_loop:
+    ldr r10, =bg_space
+    mov r0, r6
+    ldr r1, [r10, #12]         @ abi_words
+    ldr r2, [r10, #0]          @ l1_phys
+    ldr r3, [r10, #4]          @ asid
+    bl app_slice
+    cmp r0, #0
+    bne bg_slice_done
+    add r7, r7, #1
+    cmp r7, #4
+    movlo r6, #2
+    blo bg_slice_loop
+bg_slice_done:
+    push {r0, r12}             @ result + alignment pad
+    ldr r10, =audio_ring
+    mov r11, #512
+    push {r10, r11}
+    ldr r10, =audio_stream
+    mov r11, #16
+    push {r10, r11}
+    ldr r10, =audio_state
+    ldr r11, =AUDIO_WORDS
+    push {r10, r11}
+    ldr r12, =bg_space
+    ldr r0, [r12, #8]          @ data_phys
+    ldr r1, [r12, #12]         @ abi_words
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl audio_bg_finish
+    add sp, sp, #32
+after_bg_audio:
     bl files_turn
     orr r5, r5, r0
 redraw:
@@ -583,16 +655,6 @@ uptime_seconds:
 .global event_queue, EVENT_WORDS
 event_queue:
     .space EVENT_WORDS * 4
-
-@ Aligned clears for app pages and the local density grid.
-.section .text.__aeabi_memclr4, "ax"
-.global __aeabi_memclr4, __aeabi_memclr8
-.type __aeabi_memclr8, %function
-.type __aeabi_memclr4, %function
-__aeabi_memclr8:
-__aeabi_memclr4:
-    mov r2, #0
-    b __aeabi_memset
 
 .section .text.__aeabi_memcpy4, "ax"
 .global __aeabi_memcpy4, __aeabi_memcpy8

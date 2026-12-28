@@ -27,3 +27,26 @@ test "synth stays silent when idle and synthesizes 4-voice VFP11 audio on multit
     }
     assert nonzero > 200
 }
+
+test "synth sequencer synthesizes audio in background refill slices without drawing" {
+    let page: Vec<u32> = Vec.with_capacity(16384)
+    for _ in 0..16384 { page.push(0) }
+    page[4] = 1_000_000
+    assert synth_main(mut page.items.slice_mut(0, 16384)) == 1
+
+    // Enable SEQ BG mode and simulate a background audio slice (page[26] = 1).
+    page[SEQ_ON] = 1
+    page[AUDIO_MODE] = 1 // muted circular DMA
+    page[23] = 1
+    page[26] = 1
+    page[64] = 99
+    assert synth_main(mut page.items.slice_mut(0, 16384)) == 1
+    assert page[64] == 99 // display list untouched in background slice
+    assert page[AUDIO_OFFSET] == AUDIO_MAGIC
+    assert page[AUDIO_OFFSET + 1] == (2 | 4) // muted + has_samples + bg_keep
+    let nonzero = 0u32
+    for i in 0u32..256 {
+        if page[AUDIO_OFFSET + 4 + i] != 0 { nonzero += 1 }
+    }
+    assert nonzero > 100
+}

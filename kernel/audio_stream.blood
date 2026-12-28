@@ -1,6 +1,7 @@
 // Continuous circular PL080 DMA audio streaming for USE_AUDIO apps.
 // Uses a 2 x 256-frame (10.67 ms/half @ 24 kHz) stereo 16-bit PCM ping-pong
-// ring in uncached .dma memory. Supports both built-in speaker and headphones.
+// ring in uncached .dma memory. Supports both built-in speaker and headphones,
+// plus optional background ASID multitasking when the owner opts in (bit 2).
 priv const STREAM_ID: u32 = 0xffffffff
 priv const AUDIO_MAGIC: u32 = 0x41554431
 priv const AUDIO_PAGE_OFFSET: u32 = 11776
@@ -18,6 +19,8 @@ priv const ST_FILLED: u32 = 7
 priv const ST_BLOCKS: u32 = 8
 priv const ST_UNDERRUNS: u32 = 9
 priv const ST_STATUS: u32 = 10
+priv const ST_BG: u32 = 11
+priv const ST_BG_SLICES: u32 = 12
 priv const STREAM_WORDS: u32 = 16
 
 priv const ST_IDLE: u32 = 0
@@ -47,30 +50,36 @@ priv fn stream_advance(mut st: [u32], mut ring: [u32], ring_phys: u32, src_addr:
     st[ST_NEED] = 1
 }
 
-// Keep stream ownership synchronized with the visible foreground app.
-// Stop the stream immediately on app exit, Home, sleep, or power menu.
-// Returns 1 if the active USE_AUDIO app needs a 256-frame refill right now.
+// Keep stream ownership synchronized with foreground/background state.
+// Always stops on sleep, power menu, trial load, or user probe. Keeps streaming
+// across screen switches only if the owner opted into background mode (ST_BG=1)
+// and remains resident in space_table.
 @export("audio_stream_check")
 pub fn audio_stream_check(
-    state: [u32], d: [u32], log: [u32], audio: [u32], mut st: [u32],
+    state: [u32], d: [u32], log: [u32], audio: [u32], mut st: [u32], spaces: [u32],
 ) -> u32 {
     if st.len < STREAM_WORDS.to_u64() { return 0 }
-    let screen = state[5] & SCREEN
-    let app = screen_slot(screen, d[STATS])
-    let spec = foreground_spec(app, d)
-    let visible = app != 0 && spec.grants & USE_AUDIO != 0 && d[APP_RESULT] != TRIAL &&
-        state[5] & PROMPT == 0 && !light_sleeping(log[LIGHT + 2]) &&
-        log[DISPLAY + PANEL_PHASE] == 0
-    if !visible || (st[ST_OWNER] != 0 && st[ST_OWNER] != app) {
+    let hard_stop = d[APP_RESULT] == TRIAL || state[5] & PROMPT != 0 ||
+        light_sleeping(log[LIGHT + 2]) || log[DISPLAY + PANEL_PHASE] != 0 ||
+        log[USER_REPORT] == RUNNING
+    let fg_app = screen_slot(state[5] & SCREEN, d[STATS])
+    let owner = st[ST_OWNER]
+    let fg_is_owner = owner != 0 && fg_app == owner &&
+        foreground_spec(owner, d).grants & USE_AUDIO != 0
+    let bg_alive = owner != 0 && st[ST_BG] != 0 &&
+        space_resident(spaces, owner - 1) &&
+        foreground_spec(owner, d).grants & USE_AUDIO != 0
+    if hard_stop || (owner != 0 && !fg_is_owner && !bg_alive) {
         st[ST_WANT] = 0
+        st[ST_BG] = 0
         st[ST_NEED] = 0
-        if audio[0] == 0 && st[ST_OWNER] != app {
+        if audio[0] == 0 && !fg_is_owner {
             st[ST_OWNER] = 0
             st[ST_STATUS] = ST_IDLE
         }
         return 0
     }
-    if st[ST_OWNER] == app && st[ST_NEED] != 0 && audio[0] == PLAYING && audio[2] == STREAM_ID {
+    if fg_is_owner && st[ST_NEED] != 0 && audio[0] == PLAYING && audio[2] == STREAM_ID {
         return 1
     }
     0
@@ -84,6 +93,7 @@ pub fn audio_stream_snapshot(mut page: [u32], d: [u32], st: [u32]) {
     page[23] = if owned { st[ST_NEED] } else { 0 }
     page[24] = if owned { st[ST_STATUS] } else { ST_IDLE }
     page[25] = if owned { st[ST_BLOCKS] } else { 0 }
+    page[26] = 0 // Foreground slice
     if page.len > AUDIO_PAGE_OFFSET.to_u64() { page[AUDIO_PAGE_OFFSET] = 0 }
 }
 
@@ -99,12 +109,16 @@ pub fn audio_stream_submit(
     if spec.grants & USE_AUDIO == 0 || d[APP_RESULT] == TRIAL ||
         page.len < (AUDIO_PAGE_OFFSET + 4 + STREAM_HALF_FRAMES).to_u64() { return }
     if page[AUDIO_PAGE_OFFSET] != AUDIO_MAGIC {
-        if st[ST_OWNER] == app { st[ST_WANT] = 0 }
+        if st[ST_OWNER] == app {
+            st[ST_WANT] = 0
+            st[ST_BG] = 0
+        }
         return
     }
     let flags = page[AUDIO_PAGE_OFFSET + 1]
     let audible = flags & 1 != 0
     let has_samples = flags & 2 != 0
+    let want_bg = if flags & 4 != 0 { 1u32 } else { 0u32 }
     let want_audible = if audible { 1u32 } else { 0u32 }
 
     // If audio hardware is idle, pre-seed the ring and kick off codec + PL080 bring-up.
@@ -114,8 +128,6 @@ pub fn audio_stream_submit(
             st[ST_STATUS] = DMA_STUCK + 4
             return
         }
-        // Don't retry endlessly in a tight loop after a real hardware/I2C fault
-        // unless the app stopped and re-requested audio.
         if st[ST_OWNER] == app && st[ST_STATUS] >= 5 { return }
         for i in 0u32..STREAM_RING_WORDS { ring[i] = 0 }
         if has_samples {
@@ -132,17 +144,20 @@ pub fn audio_stream_submit(
         st[ST_BLOCKS] = 0
         st[ST_UNDERRUNS] = 0
         st[ST_STATUS] = ST_WARMING
+        st[ST_BG] = want_bg
+        st[ST_BG_SLICES] = 0
         prepare_audio(mut audio, 0, STREAM_ID, audible)
         audio[0] = 1
         return
     }
     if audio[2] != STREAM_ID || st[ST_OWNER] != app { return }
     if st[ST_AUDIBLE] != want_audible {
-        // Mode switch (muted <-> audible): stop cleanly first; next frame restarts.
         st[ST_WANT] = 0
+        st[ST_BG] = 0
         return
     }
     st[ST_WANT] = 1
+    st[ST_BG] = want_bg
     if has_samples && st[ST_NEED] != 0 {
         let base = st[ST_WRITE_HALF] * STREAM_HALF_FRAMES
         for i in 0u32..STREAM_HALF_FRAMES {
@@ -151,4 +166,117 @@ pub fn audio_stream_submit(
         st[ST_FILLED] = 1
         st[ST_NEED] = 0
     }
+}
+
+priv fn audio_bg_prepare_with(
+    state: [u32], d: [u32], log: [u32], audio: [u32], mut st: [u32],
+    spaces: [u32], mut bg: [u32], now: u32,
+) -> u32 needs { SpaceHw } {
+    if st.len < STREAM_WORDS.to_u64() || bg.len < 4 { return 0 }
+    if audio[0] != PLAYING || audio[2] != STREAM_ID { return 0 }
+    if st[ST_WANT] == 0 || st[ST_BG] == 0 || st[ST_NEED] == 0 { return 0 }
+    // Never overlap with a mid-preemption foreground slice or system prompt/sleep.
+    if d[PANEL_RUN] > 1 || d[APP_RESULT] == TRIAL || state[5] & PROMPT != 0 ||
+        light_sleeping(log[LIGHT + 2]) || log[DISPLAY + PANEL_PHASE] != 0 ||
+        log[USER_REPORT] == RUNNING { return 0 }
+    let owner = st[ST_OWNER]
+    if owner == 0 || owner == screen_slot(state[5] & SCREEN, d[STATS]) { return 0 }
+    if foreground_spec(owner, d).grants & USE_AUDIO == 0 || !space_resident(spaces, owner - 1) {
+        st[ST_WANT] = 0
+        st[ST_BG] = 0
+        st[ST_NEED] = 0
+        return 0
+    }
+    let sbase = space_base(owner - 1)
+    let data_phys = spaces[sbase + SP_DATA]
+    let abi_words = spaces[sbase + SP_ABI_WORDS]
+    if abi_words < AUDIO_PAGE_OFFSET + 4 + STREAM_HALF_FRAMES { return 0 }
+    bg[0] = spaces[sbase + SP_L1]
+    bg[1] = spaces[sbase + SP_ASID]
+    bg[2] = data_phys
+    bg[3] = abi_words
+
+    // Freeze clean background snapshot words into the owner's private page.
+    SpaceHw.write(data_phys, 0)         // buttons
+    SpaceHw.write(data_phys + 4, 0)     // touch
+    SpaceHw.write(data_phys + 8, now)   // timer
+    SpaceHw.write(data_phys + 12, 0)    // action
+    SpaceHw.write(data_phys + 16, now)  // Frames.micros
+    SpaceHw.write(data_phys + 20, 0)    // flips
+    SpaceHw.write(data_phys + 24, 0)    // paint_us
+    for c in 0u32..10 { SpaceHw.write(data_phys + (7 + c) * 4, 0) }
+    SpaceHw.write(data_phys + 23 * 4, 1)
+    SpaceHw.write(data_phys + 24 * 4, st[ST_STATUS])
+    SpaceHw.write(data_phys + 25 * 4, st[ST_BLOCKS])
+    SpaceHw.write(data_phys + 26 * 4, 1) // Background audio slice marker
+    SpaceHw.write(data_phys + AUDIO_PAGE_OFFSET * 4, 0)
+    1
+}
+
+@export("audio_bg_prepare")
+pub fn audio_bg_prepare(
+    state: [u32], d: [u32], log: [u32], audio: [u32], mut st: [u32],
+    spaces: [u32], mut bg: [u32], now: u32,
+) -> u32 {
+    provide { Mmu, SpaceHw.Live } {
+        audio_bg_prepare_with(state, d, log, audio, mut st, spaces, mut bg, now)
+    }
+}
+
+// Consume one background audio refill slice. Any fault or preemption (> 1 ms)
+// stops only the background stream without disturbing the foreground app.
+@export("audio_bg_finish")
+@overflow(wrap)
+pub fn audio_bg_finish(
+    page: [u32], d: [u32], mut audio: [u32], mut st: [u32], mut ring: [u32], result: u32,
+) {
+    if st.len < STREAM_WORDS.to_u64() || ring.len < STREAM_RING_WORDS.to_u64() { return }
+    let owner = st[ST_OWNER]
+    if result != 1 || owner == 0 || audio[2] != STREAM_ID ||
+        foreground_spec(owner, d).grants & USE_AUDIO == 0 ||
+        page.len < (AUDIO_PAGE_OFFSET + 4 + STREAM_HALF_FRAMES).to_u64() {
+        st[ST_WANT] = 0
+        st[ST_BG] = 0
+        st[ST_NEED] = 0
+        return
+    }
+    st[ST_BG_SLICES] += 1
+    if page[AUDIO_PAGE_OFFSET] != AUDIO_MAGIC {
+        st[ST_WANT] = 0
+        st[ST_BG] = 0
+        st[ST_NEED] = 0
+        return
+    }
+    let flags = page[AUDIO_PAGE_OFFSET + 1]
+    let audible = if flags & 1 != 0 { 1u32 } else { 0u32 }
+    let has_samples = flags & 2 != 0
+    let bg_keep = flags & 4 != 0
+    if !bg_keep || audible != st[ST_AUDIBLE] {
+        st[ST_WANT] = 0
+        st[ST_BG] = 0
+        st[ST_NEED] = 0
+        return
+    }
+    if has_samples && st[ST_NEED] != 0 {
+        let base = st[ST_WRITE_HALF] * STREAM_HALF_FRAMES
+        for i in 0u32..STREAM_HALF_FRAMES {
+            ring[base + i] = page[AUDIO_PAGE_OFFSET + 4 + i]
+        }
+        st[ST_FILLED] = 1
+        st[ST_NEED] = 0
+    }
+}
+
+@export("audio_stream_report")
+pub fn audio_stream_report(st: [u32], mut tx: [u32]) -> u32 {
+    if st.len < STREAM_WORDS.to_u64() || tx.len < 8 { return 0 }
+    tx[0] = st[ST_OWNER]
+    tx[1] = st[ST_WANT] | (st[ST_BG] << 1)
+    tx[2] = st[ST_AUDIBLE]
+    tx[3] = st[ST_HEADPHONE]
+    tx[4] = st[ST_BLOCKS]
+    tx[5] = st[ST_UNDERRUNS]
+    tx[6] = st[ST_STATUS]
+    tx[7] = st[ST_BG_SLICES]
+    32
 }

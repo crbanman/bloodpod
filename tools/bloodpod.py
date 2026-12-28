@@ -561,6 +561,19 @@ def audio(fd, options):
         state = "ready"
     print(f"Audio {state}  {mode}  codec {sample.chip:02X}  {sample.frames} frames  "
           f"DMA {sample.elapsed} us  detail {sample.detail:08X}")
+    if not playing:
+        try:
+            st = struct.unpack("<8I", control(fd, 0x6b, 0x4250, 1, 32))
+        except OSError as exc:
+            if exc.errno != errno.EPIPE:
+                raise
+        else:
+            owner, flags, aud, hp, blocks, underruns, st_code, bg_slices = st
+            if owner or blocks or bg_slices:
+                out = "headphones" if hp else ("speaker" if aud else "muted")
+                bg = " bg" if flags & 2 else ""
+                print(f"Stream slot {owner}  {out}{bg}  blocks {blocks}  "
+                      f"underruns {underruns}  bg_slices {bg_slices}  status {st_code}")
     if playing and sample.result != 1:
         sys.exit("Playback failed")
 

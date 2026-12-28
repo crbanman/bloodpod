@@ -1,6 +1,8 @@
-// Real-time VFP11 4-voice polyphonic multitouch synthesizer + live oscilloscope.
+// Real-time VFP11 8-voice polyphonic multitouch synthesizer + live oscilloscope
+// + background-capable 8-step pentatonic sequencer.
 // Streams 24 kHz stereo 16-bit PCM through BloodPod's circular PL080 DMA ring
-// (256 frames = 10.67 ms per half-buffer) with speaker and headphone support.
+// (256 frames = 10.67 ms per half-buffer) with speaker, headphone, and cross-ASID
+// background multitasking support.
 
 priv const INIT: u32 = 320
 priv const WAVE_MODE: u32 = 321  // 0=SINE, 1=SAW, 2=FM
@@ -10,6 +12,9 @@ priv const STREAM_ON: u32 = 324
 priv const IDLE_TICKS: u32 = 325
 priv const BTN_DOWN: u32 = 326
 priv const LAST_BLOCKS: u32 = 327
+priv const SEQ_ON: u32 = 328     // 0=OFF, 1=SEQ BG (continues in background ASID!)
+priv const SEQ_STEP: u32 = 329   // 0..7
+priv const SEQ_TICK: u32 = 330   // blocks within current step (0..15)
 
 // 8 voices (one per pad): phase, env, mod_depth, lp_state (4 words per voice = 32 words).
 priv const VOICES_BASE: u32 = 340
@@ -22,7 +27,6 @@ priv const HALF_PI: f32 = 1.5707963f32
 priv const INV_RATE: f32 = 1.0f32 / 24000.0f32
 
 priv fn sin_fast(phase: f32) -> f32 {
-    // Input phase in [0, 1) -> angle in [-pi, pi].
     let a = phase * TWO_PI - PI
     let x = if a > HALF_PI { PI - a } else if a < -HALF_PI { -PI - a } else { a }
     let x2 = x * x
@@ -40,6 +44,19 @@ priv fn pad_freq(pad: u32) -> f32 {
         5 => 523.25f32
         6 => 587.33f32
         _ => 659.25f32
+    }
+}
+
+priv fn seq_pad(step: u32) -> u32 {
+    match step & 7 {
+        0 => 0 // C4
+        1 => 2 // E4
+        2 => 3 // G4
+        3 => 5 // C5
+        4 => 4 // A4
+        5 => 3 // G4
+        6 => 2 // E4
+        _ => 1 // D4
     }
 }
 
@@ -63,14 +80,21 @@ priv fn hit_button(pt: u32) -> u32 {
     let x = (pt >> 16) & 511
     let y = pt & 511
     if y >= 216 && y < 256 {
-        if x >= 10 && x < 156 { return 1 }
-        if x >= 164 && x < 310 { return 2 }
+        if x >= 10 && x < 106 { return 1 }
+        if x >= 112 && x < 208 { return 2 }
+        if x >= 214 && x < 310 { return 3 }
     }
     0
 }
 
-priv fn synth_block(mut page: [u32], held_mask: u32, wave: u32, audible: bool, submit_audio: bool) -> bool needs { Audio } {
-    if submit_audio { Audio.begin_block(mut page, audible) }
+priv fn synth_block(
+    mut page: [u32], held_mask: u32, wave: u32, audible: bool, submit_audio: bool, bg: bool,
+    draw_scope: bool,
+) -> bool needs { Audio } {
+    if submit_audio {
+        Audio.begin_block(mut page, audible)
+        audio_set_bg(mut page, bg)
+    }
     let any_sound = false
     for s in 0u32..AUDIO_FRAMES {
         let mix_l = 0.0f32
@@ -99,19 +123,16 @@ priv fn synth_block(mut page: [u32], held_mask: u32, wave: u32, audible: bool, s
             if phase >= 1.0f32 { phase -= 1.0f32 }
 
             let sample = if wave == 0 {
-                // Warm dual-harmonic sine.
                 let s1 = sin_fast(phase)
                 let p2 = phase * 2.0f32
                 if p2 >= 1.0f32 { p2 -= 1.0f32 }
                 s1 * 0.80f32 + sin_fast(p2) * (0.20f32 * mod_y)
             } else if wave == 1 {
-                // Filtered sawtooth (cutoff controlled by pad vertical touch position).
                 let raw = 2.0f32 * phase - 1.0f32
                 let alpha = 0.06f32 + mod_y * 0.48f32
                 lp += alpha * (raw - lp)
                 lp
             } else {
-                // 2-operator FM bell/electric piano.
                 let p_mod = phase * 2.0f32
                 if p_mod >= 1.0f32 { p_mod -= 1.0f32 }
                 let fm = phase + sin_fast(p_mod) * (0.18f32 * mod_y * env)
@@ -131,13 +152,29 @@ priv fn synth_block(mut page: [u32], held_mask: u32, wave: u32, audible: bool, s
         let li = (mix_l * 28000.0f32).to_i32()
         let ri = (mix_r * 28000.0f32).to_i32()
         if submit_audio { Audio.write_frame(mut page, s, li, ri) }
-        if (s & 7) == 0 {
+        if draw_scope && (s & 7) == 0 {
             let bar = ((mix_l + mix_r) * 56.0f32).to_i32()
             let clamped = if bar > 56 { 56 } else if bar < -56 { -56 } else { bar }
             page[SCOPE_BASE + (s >> 3)] = clamped.to_u32()
         }
     }
     any_sound
+}
+
+priv fn advance_seq(mut page: [u32]) -> u32 {
+    if page[SEQ_ON] == 0 { return 0 }
+    let tick = page[SEQ_TICK]
+    let step = page[SEQ_STEP]
+    let pad = seq_pad(step)
+    let mask = if tick < 10 { 1u32 << pad } else { 0u32 }
+    tick += 1
+    if tick >= 16 {
+        tick = 0
+        step = (step + 1) & 7
+    }
+    page[SEQ_TICK] = tick
+    page[SEQ_STEP] = step
+    mask
 }
 
 priv fn put_text(mut page: [u32], x: u32, y: u32, text: [u8; 8], style: u32) needs { Display } {
@@ -172,6 +209,9 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
         page[WAVE_MODE] = 0
         page[AUDIO_MODE] = 0
         page[STREAM_ON] = 0
+        page[SEQ_ON] = 0
+        page[SEQ_STEP] = 0
+        page[SEQ_TICK] = 0
         for v in 0u32..8 {
             let b = VOICES_BASE + v * 4
             page[b] = 0
@@ -181,7 +221,20 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
         }
     }
 
-    // Collect all active multitouch contacts (up to 10 slots -> 8 pads + 2 mode buttons).
+    // Fast path for cross-ASID background audio refill slices (~0.25 ms):
+    // synthesize the next 256-frame sequencer block and return immediately
+    // without touching the display list.
+    if audio_background(page) {
+        let audio_mode = page[AUDIO_MODE]
+        if page[SEQ_ON] == 0 || audio_mode == 2 {
+            Audio.stop(mut page)
+            return
+        }
+        let seq_mask = advance_seq(mut page)
+        let _ = synth_block(mut page, seq_mask, page[WAVE_MODE], audio_mode == 0, true, true, false)
+        return
+    }
+
     let held_mask = 0u32
     let btn_hit = 0u32
     for slot in 0u32..CONTACTS {
@@ -205,27 +258,32 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
             page[AUDIO_MODE] = (page[AUDIO_MODE] + 1) % 3
         } else if page[BTN_DOWN] == 2 {
             page[WAVE_MODE] = (page[WAVE_MODE] + 1) % 3
+        } else if page[BTN_DOWN] == 3 {
+            page[SEQ_ON] = 1 - page[SEQ_ON]
+            if page[SEQ_ON] != 0 {
+                page[SEQ_STEP] = 0
+                page[SEQ_TICK] = 0
+                page[STREAM_ON] = 1
+                page[IDLE_TICKS] = 0
+            }
         }
         page[BTN_DOWN] = 0
     } else if Input.touch(page) == 0 {
         page[BTN_DOWN] = 0
     }
-    page[ACTIVE_MASK] = held_mask
 
+    let seq_on = page[SEQ_ON] != 0
     let audio_mode = page[AUDIO_MODE]
     let wave = page[WAVE_MODE]
     let status = Audio.status(page)
     let blocks = Audio.blocks(page)
     page[LAST_BLOCKS] = blocks
 
-    // Determine whether circular DMA streaming should be active.
     let want_stream = if audio_mode == 2 {
         false
-    } else if audio_mode == 1 {
-        // Explicit silent/muted PL080 circular DMA stream mode.
+    } else if audio_mode == 1 || seq_on {
         true
     } else {
-        // AUTO audible mode: start on first touch, stay alive through release tail.
         if held_mask != 0 {
             page[STREAM_ON] = 1
             page[IDLE_TICKS] = 0
@@ -234,11 +292,14 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
     }
 
     let audible = audio_mode == 0
+    let play_mask = held_mask
     if want_stream {
         let need_fill = Audio.need(page) || status == AUDIO_IDLE
         if need_fill {
-            let active = synth_block(mut page, held_mask, wave, audible, true)
-            if audio_mode == 0 && !active && held_mask == 0 {
+            let seq_mask = if seq_on { advance_seq(mut page) } else { 0u32 }
+            play_mask |= seq_mask
+            let active = synth_block(mut page, play_mask, wave, audible, true, seq_on, true)
+            if audio_mode == 0 && !seq_on && !active && held_mask == 0 {
                 page[IDLE_TICKS] += 1
                 if page[IDLE_TICKS] > 140 {
                     page[STREAM_ON] = 0
@@ -249,18 +310,20 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
             }
         } else {
             Audio.keep_alive(mut page, audible)
+            audio_set_bg(mut page, seq_on)
+            if seq_on && page[SEQ_TICK] < 10 { play_mask |= 1 << seq_pad(page[SEQ_STEP]) }
         }
     } else {
         Audio.stop(mut page)
-        // Still update oscilloscope visually when pressing pads with AUDIO OFF.
         if held_mask != 0 {
-            let _ = synth_block(mut page, held_mask, wave, false, false)
+            let _ = synth_block(mut page, held_mask, wave, false, false, false, true)
         } else {
             for i in 0u32..32 { page[SCOPE_BASE + i] = 0 }
         }
     }
+    page[ACTIVE_MASK] = play_mask
 
-    // Draw fullscreen HUD + live oscilloscope + 2 control buttons + 8 multitouch pads.
+    // Draw fullscreen HUD + live oscilloscope + 3 control buttons + 8 multitouch pads.
     page[64] = 0
     Fullscreen.fill(mut page, 0, 0, 320, 38, 5)
     put_text(mut page, 10, 12, b"SYNTH   ", GREEN)
@@ -272,7 +335,6 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
     else { put_text(mut page, 94, 12, b"IDLE    ", MUTED) }
     put_dec(mut page, 296, 12, blocks, TEXT)
 
-    // Center baseline + 32 live oscilloscope bars (y = 60..192, center = 126).
     Fullscreen.fill(mut page, 10, 125, 300, 2, 6)
     for i in 0u32..32 {
         let v = page[SCOPE_BASE + i].to_i32()
@@ -288,19 +350,21 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Full
         }
     }
 
-    // Two mode toggle buttons.
-    Fullscreen.fill(mut page, 10, 216, 146, 40, if page[BTN_DOWN] == 1 { 4 } else { 5 })
-    Fullscreen.fill(mut page, 164, 216, 146, 40, if page[BTN_DOWN] == 2 { 4 } else { 5 })
-    if audio_mode == 0 { put_text(mut page, 24, 228, b"SND AUTO", GREEN) }
-    else if audio_mode == 1 { put_text(mut page, 24, 228, b"SND MUTE", GOLD) }
-    else { put_text(mut page, 24, 228, b"SND OFF ", MUTED) }
-    if wave == 0 { put_text(mut page, 184, 228, b"WAV SINE", GREEN) }
-    else if wave == 1 { put_text(mut page, 184, 228, b"WAV SAW ", GOLD) }
-    else { put_text(mut page, 184, 228, b"WAV FM  ", RED) }
+    // Three mode toggle buttons: SND / WAV / SEQ BG.
+    Fullscreen.fill(mut page, 10, 216, 96, 40, if page[BTN_DOWN] == 1 { 4 } else { 5 })
+    Fullscreen.fill(mut page, 112, 216, 96, 40, if page[BTN_DOWN] == 2 { 4 } else { 5 })
+    Fullscreen.fill(mut page, 214, 216, 96, 40, if page[BTN_DOWN] == 3 { 4 } else if seq_on { 2 } else { 5 })
+    if audio_mode == 0 { put_text(mut page, 18, 228, b"SND AUT ", GREEN) }
+    else if audio_mode == 1 { put_text(mut page, 18, 228, b"SND MUT ", GOLD) }
+    else { put_text(mut page, 18, 228, b"SND OFF ", MUTED) }
+    if wave == 0 { put_text(mut page, 120, 228, b"WAV SIN ", GREEN) }
+    else if wave == 1 { put_text(mut page, 120, 228, b"WAV SAW ", GOLD) }
+    else { put_text(mut page, 120, 228, b"WAV FM  ", RED) }
+    if seq_on { put_text(mut page, 226, 228, b"SEQ BG  ", TEXT) }
+    else { put_text(mut page, 226, 228, b"SEQ OFF ", MUTED) }
 
-    // 8 multitouch pentatonic pads (2 x 4).
     for p in 0u32..8 {
-        let on = (held_mask & (1 << p)) != 0
+        let on = (play_mask & (1 << p)) != 0
         Fullscreen.fill(mut page, pad_x(p), pad_y(p), 72, 80, if on { 4 } else { 5 })
         pad_label(mut page, p, if on { TEXT } else { MUTED })
     }

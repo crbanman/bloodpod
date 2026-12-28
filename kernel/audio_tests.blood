@@ -153,3 +153,64 @@ test "audio_stream_submit starts streaming for USE_AUDIO apps and stops on zero 
     audio_stream_submit(page.view_of(), d[..], mut audio[..], mut st[..], mut ring[..])
     assert st[ST_WANT] == 0
 }
+
+test "background audio multitasking prepares owner ASID slice and isolates faults" {
+    let mem = std.sync.Mutex.new(Map.new<u32, u32>())
+    let state = [0u32; 17]
+    let d = [0u32; 416]
+    let log = [0u32; 3560]
+    let audio = [0u32; 18]
+    let st = [0u32; 16]
+    let ring = [0u32; 512]
+    let spaces = [0u32; 128]
+    let bg = [0u32; 4]
+
+    let owner = APP_COUNT + 2 // install-2 (SYNTH)
+    let other = APP_COUNT + 1 // install-1 (3D MBX in foreground)
+    d[install_record(owner)] = 0x314e5953
+    d[install_record(owner) + 1] = USE_DISPLAY | USE_INPUT | USE_FRAMES | USE_AUDIO
+    d[install_record(other)] = 0x31594c50
+    d[install_record(other) + 1] = USE_DISPLAY | USE_FRAMES | USE_FULLSCREEN | USE_GPU
+    state[5] = other << 4 // 3D MBX is foreground!
+
+    let sb = space_base(owner - 1)
+    spaces[sb + SP_STATE] = 1
+    spaces[sb + SP_ASID] = 2
+    spaces[sb + SP_L1] = 0x08404000
+    spaces[sb + SP_DATA] = 0x08410000
+    spaces[sb + SP_ABI_WORDS] = 16384
+
+    audio[0] = PLAYING
+    audio[2] = STREAM_ID
+    st[ST_OWNER] = owner
+    st[ST_WANT] = 1
+    st[ST_BG] = 1
+    st[ST_NEED] = 1
+    st[ST_WRITE_HALF] = 1
+
+    // audio_stream_check preserves background owner across another foreground app.
+    assert audio_stream_check(state[..], d[..], log[..], audio[..], mut st[..], spaces[..]) == 0
+    assert st[ST_WANT] == 1 && st[ST_BG] == 1
+
+    provide { SpaceHw.Ram(mem) } {
+        assert audio_bg_prepare_with(state[..], d[..], log[..], audio[..], mut st[..], spaces[..], mut bg[..], 123456) == 1
+        assert bg[0] == 0x08404000 && bg[1] == 2 && bg[2] == 0x08410000 && bg[3] == 16384
+        assert SpaceHw.read(0x08410000 + 26 * 4) == 1 // background slice flag set
+        assert SpaceHw.read(0x08410000 + 4 * 4) == 123456 // Frames.micros frozen
+    }
+
+    // Successful background refill writes half 1 and increments ST_BG_SLICES.
+    let page: Vec<u32> = Vec.with_capacity(16384)
+    for _ in 0..16384 { page.push(0) }
+    page[AUDIO_PAGE_OFFSET] = AUDIO_MAGIC
+    page[AUDIO_PAGE_OFFSET + 1] = 2 | 4 // muted + has_samples + bg_keep
+    page[AUDIO_PAGE_OFFSET + 4] = 0x05000400
+    audio_bg_finish(page.view_of(), d[..], mut audio[..], mut st[..], mut ring[..], 1)
+    assert st[ST_BG_SLICES] == 1 && st[ST_FILLED] == 1 && st[ST_NEED] == 0 && ring[256] == 0x05000400
+
+    // A fault or preemption (result != 1) stops only the background stream cleanly.
+    st[ST_NEED] = 1
+    audio_bg_finish(page.view_of(), d[..], mut audio[..], mut st[..], mut ring[..], 0)
+    assert st[ST_WANT] == 0 && st[ST_BG] == 0 && st[ST_NEED] == 0
+    let _ = mem.into_inner()
+}

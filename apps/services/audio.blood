@@ -53,3 +53,13 @@ pub layer Audio.Page: Audio {
         if page.len > AUDIO_OFFSET.to_u64() { page[AUDIO_OFFSET] = 0 }
     }
 }
+
+// True when the kernel invoked this app as a bounded background audio refill
+// slice while another screen or app is visible in the foreground.
+pub fn audio_background(page: [u32]) -> bool { page[26] != 0 }
+
+// Opt the active audio stream into (or out of) background ASID multitasking.
+pub fn audio_set_bg(mut page: [u32], bg: bool) {
+    if page.len < (AUDIO_OFFSET + 4).to_u64() || page[AUDIO_OFFSET] != AUDIO_MAGIC { return }
+    if bg { page[AUDIO_OFFSET + 1] |= 4 } else { page[AUDIO_OFFSET + 1] &= 0xfffffffb }
+}

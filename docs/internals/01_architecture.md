@@ -674,8 +674,15 @@ waiting for the 1 ms I²C guard, zeroes a missed half on underrun so stale audio
 never buzzes, and wakes the foreground app via `audio_stream_check` to refill
 the free half at `page[11780..12035]`. Headphone detection (PMU GPIO 2) keeps
 the LM48821 speaker amplifier off when headphones are plugged in and triggers a
-graceful ramp-down if jack state changes live, on app exit, Home, sleep, or
-the power menu.
+graceful ramp-down if jack state changes live, on sleep, or on the power menu.
+An audio app may also set bit 2 (`bg_keep`) to opt into bounded cross-ASID
+background audio multitasking: when another app or Home is in the foreground
+and the PL080 ring flips halves, `audio_bg_prepare` / `audio_bg_finish` run a
+single-tick ASID-switched refill slice (`page[26] = 1`) in the audio owner's
+resident `AppSpace` (stopping only the background stream on any fault or
+overrun without disrupting the foreground app). USB request `0x6b` index `1`
+reports 32 bytes of stream telemetry (`owner, flags, audible, headphone,
+blocks, underruns, status, bg_slices`).
 
 ## Touch input
 

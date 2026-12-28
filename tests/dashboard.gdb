@@ -460,6 +460,63 @@ if $shell[15] != 0 || ((unsigned int*)&audio_state)[0] != 0 || ((unsigned int*)&
     quit 1
 end
 
+# Cross-ASID background audio multitasking: install both Poly (slot 6) and
+# Synth (slot 7), enable Synth SEQ BG, leave Synth to open 3D MBX, and verify
+# Synth synthesizes fresh PCM in its own ASID while 3D MBX runs in foreground.
+set $pool_before_bg = ((unsigned int*)&phys_pool)[1]
+python publish_app(open("poly.app", "rb").read())
+start_app 0
+python publish_app(open("synth.app", "rb").read())
+start_app 0
+if $shell[15] != 3
+    echo Failed to install both Poly and Synth into separate Home slots\n
+    quit 1
+end
+# Open Synth (slot 7 -> tile 8 at (234, 370)) and tap SEQ BG button at (260, 236).
+grid_input 0x00ea5a40 370 0x08000000
+grid_input 0x42505d40 0 0x70
+grid_input 0x01045a40 236 0x01000070
+grid_input 0x42505d40 0 0x70
+if $st[0] != 7 || $st[1] != 1 || $st[11] != 1
+    echo Synth SEQ BG did not arm background audio streaming\n
+    quit 1
+end
+# Return Home and open 3D MBX (slot 6 -> tile 7 at (86, 370)); stream stays alive!
+grid_input 0x00085c40 0 0x78
+grid_input 0x42505d40 0 0
+if $st[1] != 1 || $st[11] != 1
+    echo Leaving Synth with SEQ BG dropped background audio stream\n
+    quit 1
+end
+grid_input 0x00565a40 370 0x07000000
+grid_input 0x42505d40 0 0x60
+# Simulate active PL080 half-buffer flip while 3D MBX is visible in foreground.
+set ((unsigned int*)&audio_state)[0] = 10
+set $st[5] = 1
+set $st[6] = 1
+set $st[7] = 0
+set $ring[256] = 0
+set $ring[300] = 0
+# Step one turn on 3D MBX -> kernel dispatches a background ASID slice to Synth!
+grid_input 0x00a05a40 240 0x01000060
+if $st[12] < 1 || $st[7] != 1 || ($ring[256] == 0 && $ring[280] == 0 && $ring[320] == 0)
+    echo Background ASID audio slice did not refill audio_ring while 3D MBX ran\n
+    quit 1
+end
+grid_input 0x42505d40 0 0x60
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+# Clean up background stream state and remove both apps, verifying zero page leaks.
+set $st[1] = 0
+set $st[11] = 0
+set ((unsigned int*)&audio_state)[0] = 0
+grid_input 0x59537c40 0x314e 0
+grid_input 0x4c507c40 0x3159 0
+if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_bg
+    echo Removing background-multitasking apps leaked physical pages\n
+    quit 1
+end
+
 # Standalone VFP11 + USE_SURFACE Fractal app: verifies 160x240 -> 320x480
 # Arena pixel surface blitting, tap-to-zoom, Julia mode toggle, and complete
 # physical page reclaim on removal.

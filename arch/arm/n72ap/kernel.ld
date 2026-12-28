@@ -109,6 +109,8 @@ SECTIONS {
         . += 4 * 4;
         audio_stream = .;
         . += 16 * 4;
+        bg_space = .;
+        . += 4 * 4;
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;

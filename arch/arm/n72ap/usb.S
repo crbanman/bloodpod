@@ -203,6 +203,8 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0xd0000
+    beq report_audio_stream
     cmp r0, #0xc0000
     beq bulk_in_arm
     cmp r0, #0xb0000
@@ -301,6 +303,13 @@ benchmark:
     ldr r3, =frame_pixels
     bl display_bench
     add sp, sp, #16
+    b transmit
+report_audio_stream:
+    ldr r0, =audio_stream
+    mov r1, #16
+    ldr r2, =usb_tx
+    mov r3, #16
+    bl audio_stream_report
     b transmit
 report_spaces:
     and r0, r7, #1             @ index 2 -> page 0 (slots 0..6), index 3 -> page 1 (slots 7..8)

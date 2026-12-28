@@ -180,15 +180,15 @@ priv fn emit_front_tri(mut page: [u32], a: Proj, ca: u32, b: Proj, cb: u32, c: P
     gpu_arena_tri(mut page, a.sx, a.sy, a.sz, ca, b.sx, b.sy, b.sz, cb, c.sx, c.sy, c.sz, cc)
 }
 
-// Scene 0: High-Poly Smooth Gouraud 3D Torus (24 x 14 = 672 tris, ~340 front-facing).
+// Scene 0: High-Poly Smooth Gouraud 3D Torus (20 x 12 = 480 tris, ~240 front-facing).
 priv fn render_torus(mut page: [u32], b: Basis, lx: f32, ly: f32, lz: f32) needs { Arena } {
     gpu_begin_arena(mut page, 0x090d16, TRI_OFF, QUAD_OFF, TEX_OFF, false)
     let major = 1.08f32
     let minor = 0.44f32
-    let u_steps = 24u32
-    let v_steps = 14u32
-    let du = TWO_PI / 24.0f32
-    let dv = TWO_PI / 14.0f32
+    let u_steps = 20u32
+    let v_steps = 12u32
+    let du = TWO_PI / 20.0f32
+    let dv = TWO_PI / 12.0f32
     for iu in 0u32..u_steps {
         let u0 = iu.to_f32() * du
         let u1 = (iu + 1).to_f32() * du
@@ -304,11 +304,11 @@ priv fn wave_height(x: f32, z: f32, phase: f32) -> (f32, f32, f32) {
     (y, -dx * inv, -dz * inv)
 }
 
-// Scene 2: High-Res 3D Rippling Wave Heightfield (14 x 14 = 392 Gouraud tris).
+// Scene 2: High-Res 3D Rippling Wave Heightfield (12 x 12 = 288 Gouraud tris).
 priv fn render_wave(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Arena } {
     gpu_begin_arena(mut page, 0x071019, TRI_OFF, QUAD_OFF, TEX_OFF, false)
-    let n = 14u32
-    let step = 2.6f32 / 14.0f32
+    let n = 12u32
+    let step = 2.6f32 / 12.0f32
     for iz in 0u32..n {
         let z0 = -1.3f32 + iz.to_f32() * step
         let z1 = z0 + step

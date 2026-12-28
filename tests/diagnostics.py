@@ -360,6 +360,9 @@ def audio_packet(fd, request, value, index, size):
     if request == 0x6a:
         assert (value, index, size) == (42, mode, 0)
         return b""
+    if request == 0x6b and index == 1:
+        assert (value, size) == (0x4250, 32)
+        return struct.pack("<8I", 7, 3, 0, 0, 88, 0, 4, 42)
     assert (request, value, index, size) == (0x6b, 0x4250, 0, 32)
     return struct.pack("<8I", *next(audio_states))
 
