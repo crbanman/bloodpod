@@ -5,6 +5,6 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["paint", "display_bench", "display_poll", "display_present", "panel_report", "paint_panic", "event_turn", "traced_touch", "spi_timeout", "usb_setup", "usb_files",
         "user_main", "user_progress", "user_result", "mbx_report",
-        "audio_poll", "audio_abort", "power_poll", "motion_stop", "idle_prepare", "timer_init", "timer_probe", "timer_irq", "timer_missed", "storage_report", "files_poll", "app_turn", "app_result", "load_app", "memory_report", "build_pages", "phys_init",
-        "spi_action", "usb_init", "n72_read32", "n72_write32", "n72_drain", "delay_us"] }
+        "audio_poll", "audio_abort", "power_poll", "motion_stop", "idle_prepare", "timer_init", "timer_probe", "timer_irq", "timer_missed", "storage_report", "files_poll", "app_turn", "app_snapshot", "app_result", "load_app", "memory_report", "build_pages", "phys_init", "space_init", "space_evict", "space_report",
+        "spi_action", "usb_init", "n72_read32", "n72_write32", "n72_drain", "delay_us", "n72_ram_read", "n72_ram_write", "n72_clean_range", "n72_flush_asid", "n72_zero_words", "n72_copy_words"] }
 }

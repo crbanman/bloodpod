@@ -1,0 +1,6 @@
+Package {
+    name: "arena"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["arena_main"] }
+}

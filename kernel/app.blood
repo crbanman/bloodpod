@@ -15,7 +15,16 @@ priv const USE_FRAMES: u32 = 64
 priv const USE_MULTITOUCH: u32 = 128
 priv const USE_FULLSCREEN: u32 = 256
 priv const USE_MOTION: u32 = 512
+priv const USE_ARENA: u32 = 1024
+priv const ARENA_SHIFT: u32 = 16
+priv const ARENA_MASK: u32 = 63 << 16
 priv const APP_GRANTS: u32 = 16 // event_state word for the current input route
+
+priv fn arena_mib_for(grants: u32) -> u32 {
+    if grants & USE_ARENA == 0 { return 0 }
+    let n = (grants >> ARENA_SHIFT) & 63
+    if n == 0 { 1 } else { n }
+}
 
 @derive(Copy)
 priv struct AppSpec {
@@ -43,30 +52,28 @@ priv fn screen_slot(screen: u32, view: u32) -> u32 {
     0
 }
 
-priv const SWITCH_APP: u32 = 16
 priv const TRIAL: u32 = 1
 priv const ACCEPTED: u32 = 2
-priv const REVERT: u32 = 8
 
-// Validate the publication before touching either the inactive slot or
-// the running panel. Only the kernel chooses mapping and entry addresses.
-@export("load_app")
+// Validate the publication and stage it into the isolated trial AppSpace before
+// touching any resident app. A failed allocation or trial leaves existing spaces intact.
 @overflow(wrap)
-pub fn load_app(
-    state: [u32], banks: [u32], mut dest: [u32], mut log: [u32],
-    mut shell: [u32], id: u32, now: u32,
-) -> u32 {
+priv fn load_app_with(
+    state: [u32], banks: [u32], mut log: [u32], mut shell: [u32],
+    id: u32, now: u32, mut spaces: [u32], mut pool: [u32], layout: [u32],
+) -> u32 needs { SpaceHw } {
     let base = DECK_LOG
     let start = state[0]
     let size = state[2]
     if id == 0 || id != state[1] || size <= 32 || size > APP_BYTES || size & 3 != 0 ||
-        dest.len != APP_BYTES/4 || start > banks.len.to_u32() || size/4 > banks.len.to_u32()-start { return 0 }
+        start > banks.len.to_u32() || size/4 > banks.len.to_u32()-start { return 0 }
     let abi = banks[start+1]
     let words = banks[start+5]
     if !((abi == 1 && words == 320) || (abi == 2 && words == DATA_WORDS)) ||
         banks[start+2] != APP_BASE || banks[start+3] != size || banks[start+4] != APP_BASE+32 ||
         packet_crc(0, banks[start..], size) != state[3] { return 0 }
-    let app = if banks[start] == 0x32415042 {
+    let bpa2 = banks[start] == 0x32415042
+    let app = if bpa2 {
         install_slot(banks[start..(start+size/4)], log[base..])
     } else if banks[start] == 0x31415042 && banks[start+7] == 0 {
         tagged_slot(banks[start+6])
@@ -75,13 +82,14 @@ pub fn load_app(
     if shell[5] & (PROMPT | TARGETS | PANEL_KEYS | REBOOT) != 0 || log[base+PENDING] != 0 ||
         log[base+APP_RESULT] == TRIAL { return 0 }
 
-    stage_image(mut dest, banks, start)
     let spec = foreground_spec(app, log[base..])
+    let grants = if bpa2 { banks[start+7] } else { spec.grants }
+    let arena_mib = arena_mib_for(grants)
+    if !space_create(mut spaces, mut pool, layout, TRIAL_SLOT, banks, start, arena_mib) { return 0 }
+
     log[base+TRIAL_GRANTS] = banks[start+7]
     log[base+PREVIOUS_APP] = log[base+MAPPED]
     log[base+MAPPED] = app
-    // Discard any suspended call. app_turn clears user data and stack
-    // before entering the replacement, even when reloading the same app.
     if log[base+STATS] != PANEL_VIEW || (log[base+PANEL_RUN] == 0 && log[base+PANEL_NEW] == 0) {
         log[base+PANEL_READING] = 0xffffffff
         log[base+PANEL_MEMORY] = 0
@@ -103,4 +111,14 @@ pub fn load_app(
     if log[LIGHT+2] != MANUAL_SLEEP { log[LIGHT+2] = 0 }
     log[LIGHT+4] = now
     1
+}
+
+@export("load_app")
+pub fn load_app(
+    state: [u32], banks: [u32], mut log: [u32], mut shell: [u32],
+    id: u32, now: u32, mut spaces: [u32], mut pool: [u32], layout: [u32],
+) -> u32 {
+    provide { Mmu, SpaceHw.Live } {
+        load_app_with(state, banks, mut log, mut shell, id, now, mut spaces, mut pool, layout)
+    }
 }

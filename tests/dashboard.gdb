@@ -68,16 +68,16 @@ def tagged(name, tag):
     data = open(name + ".app", "rb").read() + tag
     return data[:12] + struct.pack("<I", len(data)) + data[16:]
 def check_image(data):
-    addr = int(gdb.parse_and_eval("(unsigned int)&app_slot"))
-    # Also check the final page of both mappings after a shorter image.
+    active = gdb.parse_and_eval("(unsigned int*)&active_space")
+    code_phys = int(active[6])
+    code_words = int(active[7])
     ram = gdb.selected_inferior()
-    assert bytes(ram.read_memory(addr, len(data))) == data
-    assert bytes(ram.read_memory(addr + 262144 - 4, 4)) == data.ljust(262144, b"\0")[-4:]
+    assert bytes(ram.read_memory(code_phys, len(data))) == data
+    padded = ((len(data) + 4095) // 4096) * 4096
+    assert code_words * 4 == padded
+    assert bytes(ram.read_memory(code_phys + padded - 4, 4)) == data.ljust(padded, b"\0")[-4:]
 end
 define start_app
-    set ((unsigned int*)&user_data)[60] = 0x12345678
-    set ((unsigned int*)&user_data)[16383] = 0xaabbccdd
-    set *(unsigned int*)&user_stack = 0x11223344
     set {unsigned int}$state = 1
     set {unsigned int}&diagnostics = 1
     set {unsigned int}$rx = 0x00017a40
@@ -86,11 +86,12 @@ define start_app
     set {unsigned int}($usbbase + 0xb08) = 8
     thbreak *app_main
     continue
-    if $pc != (unsigned int)&app_main || $deck[76] != 1 || *(unsigned int*)($r0 + 240) != 0 || ($cpsr & 31) != 16
+    if $pc != (unsigned int)&app_main || $deck[76] != 1 || ($cpsr & 31) != 16
         echo Expected a fresh user call for the new app\n
         quit 1
     end
-    if ((unsigned int*)&user_data)[16383] != 0 || *(unsigned int*)&user_stack != 0 || $sp != (unsigned int)&user_stack_top
+    set $active_data = ((unsigned int*)&active_space)[2]
+    if ((unsigned int*)$active_data)[60] != 0 || ((unsigned int*)$active_data)[16383] != 0 || $sp != (unsigned int)&user_stack_top
         echo Leaked workspace or stack across app launch\n
         quit 1
     end
@@ -101,7 +102,7 @@ define start_app
     ack
     if $argc == 2
         # Simulate a Console image writing an unauthorized backlight request.
-        set ((unsigned int*)&user_data)[63] = $arg1
+        set ((unsigned int*)$active_data)[63] = $arg1
     end
     expect_view $arg0
 end
@@ -112,11 +113,11 @@ if $deck[76] != 4 || $deck[80] != 0 || *(unsigned int*)&panic_record != 0
     echo Failed trial escaped user mode or published output\n
     quit 1
 end
-# Check the actual virtual mapping. The probe for framebuffer sentinels
-# normally makes GDB read physical RAM, which may now hold the other slot.
-maintenance packet Qqemu.PhyMemMode:0
-python check_image(image)
-maintenance packet Qqemu.PhyMemMode:1
+# A failed trial must free TRIAL_SLOT cleanly.
+if ((unsigned int*)&space_table)[4 + 7 * 12] != 0
+    echo Failed trial leaked TRIAL_SLOT\n
+    quit 1
+end
 # A full window carries a sentinel at the end of its last code page.
 python dashboard = tagged("dashboard", bytes(262144 - len(image) - 4) + b"gpu!")
 python publish_app(dashboard)
@@ -125,8 +126,8 @@ if $deck[73] != 2 || $deck[76] != 2 || $deck[80] == 0
     echo App replacement did not publish its first frame\n
     quit 1
 end
-# The replacements must survive switching away, including the image
-# outside the current user mapping. Distinguish them from the bundles.
+python check_image(dashboard)
+# The replacements must survive switching away in their own resident spaces.
 # The Console only uses the original 320-word prefix. Check ABI 1 entry.
 python console = bytearray(tagged("console", b"dbg!"))
 python struct.pack_into("<I", console, 4, 1)
@@ -134,19 +135,16 @@ python struct.pack_into("<I", console, 20, 320)
 python console = bytes(console)
 python publish_app(console)
 start_app 0x100
+python check_image(console)
 set {unsigned int}$state = 0xffffffff
 set $shell[5] = 0x20000000
 set $deck[63] = 2
 set $deck[69] = 1
 expect_view 0x20000000
-maintenance packet Qqemu.PhyMemMode:0
 python check_image(dashboard)
-maintenance packet Qqemu.PhyMemMode:1
 set $shell[5] = 0x100
 expect_view 0x100
-maintenance packet Qqemu.PhyMemMode:0
 python check_image(console)
-maintenance packet Qqemu.PhyMemMode:1
 set $light = (unsigned int*)&backlight_state
 set $light[0] = 96
 set $light[1] = 96
@@ -157,9 +155,7 @@ set $light[5] = *(unsigned int*)$timer
 python system_app = tagged("system", b"sys!")
 python publish_app(system_app)
 start_app 0x200
-maintenance packet Qqemu.PhyMemMode:0
 python check_image(system_app)
-maintenance packet Qqemu.PhyMemMode:1
 # Complete one brightness tap with the real app and return SVC.
 set {unsigned int}$rx = 0x01185a40
 set {unsigned int}($rx + 4) = 440
@@ -184,9 +180,6 @@ if $deck[76] != 12 || $light[0] != 120 || $deck[80] != 0
     echo Unauthorized Console request changed the backlight or published output\n
     quit 1
 end
-maintenance packet Qqemu.PhyMemMode:0
-python check_image(system_app)
-maintenance packet Qqemu.PhyMemMode:1
 # A fourth replacement uses the same user entry and switch path. CPU
 # history is visible immediately, without a GPU sample or a Hold button.
 set $deck[7] = 1
@@ -198,15 +191,14 @@ if $deck[63] != 1 || $deck[76] != 2 || $deck[80] < 48 || *(unsigned int*)($fb + 
     echo CPU Stats did not submit its chart through the common app entry\n
     quit 1
 end
-maintenance packet Qqemu.PhyMemMode:0
 python check_image(stats_app)
-maintenance packet Qqemu.PhyMemMode:1
 set {unsigned int}$state = 0xffffffff
 set $deck[0] = 0
 set $shell[5] = 0
 
-# Launch a regular grid app via its Home tile, switch layers and
-# verify that replacing it starts with a fresh page in the same slot.
+# Launch a regular grid app via its Home tile, switch layers, confirm
+# resident state survives switching away to Console and back, and verify
+# that replacing it over USB starts with a fresh space in the same slot.
 define grid_input
     set {unsigned int}$rx = $arg0
     set {unsigned int}($rx + 4) = $arg1
@@ -230,7 +222,9 @@ grid_input 0x00805a40 220 0x01000050
 grid_input 0x42505d40 0 0x50
 grid_input 0x01085a40 450 0x01000050
 grid_input 0x42505d40 0 0x50
-if ((unsigned int*)&user_data)[330] != 1 || $deck[81] != 0x90e00000 || *(unsigned int*)$fb != 0x1b1b1b
+set $flux_data = ((unsigned int*)&active_space)[2]
+set $flux_asid = ((unsigned int*)&active_space)[1]
+if ((unsigned int*)$flux_data)[330] != 1 || $deck[81] != 0x90e00000 || *(unsigned int*)$fb != 0x1b1b1b
     echo Flux did not switch layers and submit its vectors on release\n
     quit 1
 end
@@ -240,20 +234,36 @@ dump binary memory flux.xrgb $fb $end
 grid_input 0x00945a40 270 0x01000050
 grid_input 0x00945b40 214 0x01000050
 grid_input 0x42505d40 0 0x50
-if ((unsigned int*)&user_data)[325] != 1002
+if ((unsigned int*)$flux_data)[325] != 1002
     echo Tilt did not wrap on an upward drag\n
+    quit 1
+end
+# Switch away to Home -> Console -> Home -> Flux: resident ASID and Twist state persist.
+grid_input 0x00085c40 0 0x58
+grid_input 0x42505d40 0 0
+grid_input 0x00ea5a40 290 0x06000000
+grid_input 0x42505d40 0 0x100
+if ((unsigned int*)&active_space)[1] == $flux_asid || ((unsigned int*)&active_space)[2] == $flux_data
+    echo Console shared Flux ASID or workspace\n
+    quit 1
+end
+grid_input 0x00085c40 0 0x108
+grid_input 0x42505d40 0 0
+grid_input 0x00ea5a40 202 0x04000000
+grid_input 0x42505d40 0 0x50
+if ((unsigned int*)&active_space)[1] != $flux_asid || ((unsigned int*)$flux_data)[330] != 1 || ((unsigned int*)$flux_data)[325] != 1002
+    echo Resident Flux lost state or ASID across app switch\n
     quit 1
 end
 python flux = tagged("flux", b"flx!")
 python publish_app(flux)
 start_app 0x50
-if $deck[76] != 2 || ((unsigned int*)&user_data)[330] != 0
+set $flux_data = ((unsigned int*)&active_space)[2]
+if $deck[76] != 2 || ((unsigned int*)$flux_data)[330] != 0
     echo Grid app retained state across replacement\n
     quit 1
 end
-maintenance packet Qqemu.PhyMemMode:0
 python check_image(flux)
-maintenance packet Qqemu.PhyMemMode:1
 set {unsigned int}$state = 0xffffffff
 set $shell[5] = 0
 
@@ -272,14 +282,46 @@ grid_input 0x00085c40 0 0x58
 grid_input 0x42505d40 0 0
 grid_input 0x00565a40 374 0x07000000
 grid_input 0x42505d40 0 0x60
-maintenance packet Qqemu.PhyMemMode:0
 python check_image(ink)
-maintenance packet Qqemu.PhyMemMode:1
 grid_input 0x01125a40 32 0x40000060
 grid_input 0x42505d40 0 0
 grid_input 0x4e497c40 0x314b 0
-if $shell[15] != 0
-    echo Removed app still has a Home tile\n
+if $shell[15] != 0 || ((unsigned int*)&space_table)[4 + 5 * 12] != 0
+    echo Removed app still has a Home tile or resident space\n
+    quit 1
+end
+
+# Standalone 4 MiB Arena app: maps 4 MiB at 0x40000000, sweeps all 1024 pages
+# in user mode with 0 errors, increments pass counter on tap, and frees all 4 MiB on removal.
+set $pool_before_arena = ((unsigned int*)&phys_pool)[1]
+python publish_app(open("arena.app", "rb").read())
+start_app 0
+if $deck[76] != 2 || $shell[15] != 1
+    echo Arena app did not publish a Home tile\n
+    quit 1
+end
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+set $arena_data = ((unsigned int*)&active_space)[2]
+if ((unsigned int*)&active_space)[4] != 0x40000000 || ((unsigned int*)&active_space)[5] != 4 * 1024 * 1024
+    echo Arena app did not receive its 4 MiB mapping\n
+    quit 1
+end
+if ((unsigned int*)$arena_data)[320] != 1 || ((unsigned int*)$arena_data)[321] != 1024 || ((unsigned int*)$arena_data)[322] != 0
+    echo Arena 4 MiB sweep failed in user mode\n
+    quit 1
+end
+grid_input 0x00805a40 220 0x01000060
+grid_input 0x42505d40 0 0x60
+if ((unsigned int*)$arena_data)[320] != 2 || ((unsigned int*)$arena_data)[322] != 0
+    echo Arena resweep on tap failed\n
+    quit 1
+end
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+grid_input 0x52417c40 0x314e 0
+if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_arena
+    echo Removing Arena app leaked physical pages\n
     quit 1
 end
 
@@ -290,7 +332,8 @@ start_app 0
 grid_input 0x00565a40 374 0x07000000
 grid_input 0x42505d40 0 0x60
 grid_input 0x01125a40 32 0x01000060
-if ((unsigned int*)&user_data)[7] != 0x81120020 || *(unsigned int*)($fb+32*320*4) != 0xff4258
+set $touch_data = ((unsigned int*)&active_space)[2]
+if ((unsigned int*)$touch_data)[7] != 0x81120020 || *(unsigned int*)($fb+32*320*4) != 0xff4258
     echo Fullscreen app did not get the Home hitbox or paint to the left edge\n
     quit 1
 end

@@ -16,7 +16,7 @@ ROUTES = {
     "deck.panel": ("DECK", "PANEL_VIEW"),
     "deck.stats": ("DECK", "CPU_VIEW"),
 }
-SERVICES = ("Display", "Input", "Timer", "Telemetry", "SystemInfo", "Backlight", "Frames", "MultiTouch", "Fullscreen", "Motion")
+SERVICES = ("Display", "Input", "Timer", "Telemetry", "SystemInfo", "Backlight", "Frames", "MultiTouch", "Fullscreen", "Motion", "Arena")
 TABLE = Path("kernel/registry.blood")
 
 
@@ -43,7 +43,7 @@ def validate(apps):
         if ("Display" not in needs or needs.difference(SERVICES) or len(needs) != len(app["needs"])
                 or ("Telemetry" in needs) != route.startswith("deck.")
                 or (needs & {"SystemInfo", "Backlight"} and route != "home.system")
-                or (needs & {"Frames", "MultiTouch", "Fullscreen", "Motion"} and route != "grid")
+                or (needs & {"Frames", "MultiTouch", "Fullscreen", "Motion", "Arena"} and route != "grid")
                 or (needs & {"Backlight", "MultiTouch"} and "Input" not in needs)):
             sys.exit(f"Invalid service grants for {name}")
 
@@ -75,9 +75,15 @@ def standalone(name, apps):
     if not manifest.is_file():
         sys.exit(f"No standalone manifest at {manifest}")
     app = json.loads(manifest.read_text())
-    if set(app) != {"label", "tag", "needs"} or not isinstance(app["needs"], list):
-        sys.exit(f"Expected label, tag and needs in {manifest}")
-    app.update(name=name, route="grid", entry=f"{name}_main")
+    keys = set(app)
+    if not {"label", "tag", "needs"} <= keys or keys - {"label", "tag", "needs", "arena_mib"} or not isinstance(app["needs"], list):
+        sys.exit(f"Expected label, tag, needs and optional arena_mib in {manifest}")
+    arena_mib = app.get("arena_mib", 0)
+    if not isinstance(arena_mib, int) or isinstance(arena_mib, bool) or not 0 <= arena_mib <= 63:
+        sys.exit(f"Invalid arena_mib in {manifest}")
+    if arena_mib and "Arena" not in app["needs"]:
+        sys.exit(f"arena_mib requires Arena grant in {manifest}")
+    app.update(name=name, route="grid", entry=f"{name}_main", arena_mib=arena_mib)
     validate([app])
     if (not app["tag"] or app["tag"] in {a["tag"] for a in apps}
             or not re.fullmatch("[A-Z0-9][A-Z0-9 ]{0,9}", app["label"])):
@@ -95,6 +101,7 @@ def package(app, image):
     if len(data) > APP_BYTES:
         sys.exit(f"App and Home artwork exceed {APP_BYTES} bytes")
     grants = sum(1 << SERVICES.index(service) for service in app["needs"])
+    grants |= app.get("arena_mib", 0) << 16
     struct.pack_into("<4s", data, 0, b"BPA2")
     struct.pack_into("<I", data, 12, len(data))
     struct.pack_into("<I", data, 28, grants)

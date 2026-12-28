@@ -21,15 +21,13 @@ SECTIONS {
         app_slot = .;
         app_main = . + 32;
         . = app_slot + app_bytes;
-        app_staging = .;
-        . += app_bytes;
         *(.text*)
         text_end = .;
         . = ALIGN(4K);
     } > kernel
     ASSERT(user_main >= user_text && user_main < user_text + 4K, "user entry outside user text")
     ASSERT(app_slot == 0x08012000, "app address must match app.ld")
-    ASSERT(app_staging + app_bytes <= 0x08100000, "app maps must share a coarse table")
+    ASSERT(app_slot + app_bytes <= 0x08100000, "app window must fit in one coarse table")
     /* LLD's 64-bit build ID follows the ELF note header and "GNU" name. */
     .note.gnu.build-id : ALIGN(4) { ro_start = .; build_id = . + 16; *(.note.gnu.build-id) } > kernel
     ASSERT(SIZEOF(.note.gnu.build-id) == 24, "expected an eight-byte build ID")
@@ -78,7 +76,6 @@ SECTIONS {
         LONG(ORIGIN(display) + LENGTH(display))
         LONG(user_text)
         LONG(user_data)
-        LONG(alt_tables)
         LONG(image_end)
         LONG(user_guard)
         LONG(user_stack)
@@ -99,6 +96,11 @@ SECTIONS {
         phys_pool = .;
         . += 892 * 4;
         phys_words = ABSOLUTE((. - phys_pool) / 4);
+        space_table = .;
+        . += 100 * 4;
+        space_words = ABSOLUTE((. - space_table) / 4);
+        active_space = .;
+        . += 8 * 4;
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
@@ -150,9 +152,6 @@ SECTIONS {
         page_tables = .;
         . += 48K;
         table_words = ABSOLUTE((. - page_tables) / 4);
-        . = ALIGN(16K);
-        alt_tables = .;
-        . += table_words * 4;
     } > work
     ASSERT(user_stack_top == page_tables, "user stack mapping includes uncleared padding")
     stack_fill = 0xa5a5a5a5;

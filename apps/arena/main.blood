@@ -1,0 +1,85 @@
+// Private workspace slots (outside the 0..319 shared/display-list area).
+priv const PASSES: u32 = 320
+priv const CHECKED: u32 = 321
+priv const ERRORS: u32 = 322
+priv const SEED: u32 = 323
+priv const DIGEST: u32 = 324
+
+priv fn hex(mut page: [u32], col: u32, row: u32, word: u32, style: u32) needs { Display } {
+    let digits = b"0123456789ABCDEF"
+    let value = word
+    for i in 0u32..8 {
+        cell(mut page, col + i, row, digits[value >> 28], style)
+        value = value << 4
+    }
+}
+
+priv fn dec(mut page: [u32], right: u32, row: u32, n: u32, style: u32) needs { Display } {
+    let digits = b"0123456789"
+    let left = n
+    for i in 0u32..8 {
+        cell(mut page, right - i, row, digits[left % 10], style)
+        left /= 10
+        if left == 0 { break }
+    }
+}
+
+// Verify every 4 KiB page boundary (first + last word) across the entire multi-MiB arena.
+@overflow(wrap)
+priv fn sweep(mut page: [u32], seed: u32) needs { Arena } {
+    let words = Arena.words(page)
+    let pages = words >> 10
+    for p in 0u32..pages {
+        let base = p << 10
+        let v0 = seed ^ (p * 0x9e3779b1 + 0x243f6a88)
+        let v1 = v0 ^ 0xa5a55a5a
+        Arena.write(page, base, v0)
+        Arena.write(page, base + 1023, v1)
+    }
+    let errs = 0u32
+    let hash = 0u32
+    for p in 0u32..pages {
+        let base = p << 10
+        let v0 = seed ^ (p * 0x9e3779b1 + 0x243f6a88)
+        let v1 = v0 ^ 0xa5a55a5a
+        let r0 = Arena.read(page, base)
+        let r1 = Arena.read(page, base + 1023)
+        if r0 != v0 || r1 != v1 { errs += 1 }
+        hash = ((hash * 33) ^ r0) + (r1 >> 1)
+    }
+    page[PASSES] += 1
+    page[CHECKED] = pages
+    page[ERRORS] = errs
+    page[SEED] = seed
+    page[DIGEST] = hash
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Display, Input, Arena } {
+    let tapped = Input.action(page) != 0
+    if page[PASSES] == 0 || tapped {
+        let next_seed = if page[PASSES] == 0 { 0x42500001u32 } else { page[SEED] + 0x01010101 }
+        sweep(mut page, next_seed)
+    }
+    page[64] = 0
+    line(mut page, 3, b"arena                   ", MUTED)
+    hex(mut page, 16, 3, Arena.base(page), TEXT)
+    line(mut page, 5, b"size                 MiB", MUTED)
+    dec(mut page, 19, 5, Arena.bytes(page) >> 20, GREEN)
+    line(mut page, 7, b"pages                   ", MUTED)
+    dec(mut page, 23, 7, page[CHECKED], TEXT)
+    line(mut page, 9, b"passes                  ", MUTED)
+    dec(mut page, 23, 9, page[PASSES], GOLD)
+    line(mut page, 11, b"errors                  ", MUTED)
+    dec(mut page, 23, 11, page[ERRORS], if page[ERRORS] == 0 { GREEN } else { RED })
+    line(mut page, 13, b"digest                  ", MUTED)
+    hex(mut page, 16, 13, page[DIGEST], TEXT)
+    line(mut page, 16, b"tap to resweep all pages", MUTED)
+}
+
+@export("arena_main")
+pub fn arena_main(mut page: [u32]) -> u32 {
+    if page.len < 16384 { return 0 }
+    provide { Display.Page, Input.Page, ArenaRaw, Arena.Page } { update(mut page) }
+    1
+}

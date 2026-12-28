@@ -1,1 +1,5 @@
-Package { name: "pod", caps: [] }
+Package {
+    name: "pod"
+    caps: []
+    ffi: Ffi { symbols: ["app_arena_read", "app_arena_write"] }
+}

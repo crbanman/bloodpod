@@ -122,6 +122,7 @@ pub fn usb_setup(
         for i in 0u32..4 { tx[i] = log[DECK_LOG+LAST_STOP+i] }
         return 16
     }
+    if request == 0x425079c0 && params == 0x380002 { return 0xb0000 }
     if request == 0x42507bc0 && params == 0x300000 {
         for i in 0u32..INSTALL_LIMIT {
             let slot = APP_COUNT+1+i

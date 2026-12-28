@@ -1,0 +1,30 @@
+// Private multi-MiB user-mode RAM arena mapped at page[19] (0x40000000)
+// with byte capacity page[20]. Hardware MMU isolates arenas per ASID.
+pub extern service ArenaRaw {
+    fn read32(address: u32) -> u32 = "app_arena_read"
+    fn write32(address: u32, value: u32) = "app_arena_write"
+}
+
+pub service Arena {
+    fn base(page: [u32]) -> u32;
+    fn bytes(page: [u32]) -> u32;
+    fn words(page: [u32]) -> u32;
+    fn read(page: [u32], word_index: u32) -> u32;
+    fn write(page: [u32], word_index: u32, value: u32);
+}
+
+pub layer Arena.Page: Arena needs { ArenaRaw } {
+    fn base(page: [u32]) -> u32 { page[19] }
+    fn bytes(page: [u32]) -> u32 { page[20] }
+    fn words(page: [u32]) -> u32 { page[20] >> 2 }
+    fn read(page: [u32], word_index: u32) -> u32 {
+        let count = page[20] >> 2
+        if page[19] == 0 || word_index >= count { return 0 }
+        ArenaRaw.read32(page[19] + word_index * 4)
+    }
+    fn write(page: [u32], word_index: u32, value: u32) {
+        let count = page[20] >> 2
+        if page[19] == 0 || word_index >= count { return }
+        ArenaRaw.write32(page[19] + word_index * 4, value)
+    }
+}

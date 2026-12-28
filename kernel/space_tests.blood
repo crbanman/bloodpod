@@ -1,0 +1,115 @@
+priv fn test_page_layout() -> [u32; 16] {
+    [0x08010000u32, 0x08098000, 0x0a000000, 0x0a420000, 0x0a438000,
+     0x0a43a000, 0x0a43c000, 0x0a441000, 0x0fc00000, 0x0fc96000, 0x08011000,
+     0x0a40b000, 0x080b0000, 0x0a41b000, 0x0a41c000, 0x0a200000]
+}
+
+priv fn fake_resident(mut spaces: [u32], slot: u32) {
+    let base = space_base(slot)
+    spaces[base + SP_STATE] = 1
+    spaces[base + SP_ASID] = slot + 1
+    spaces[base + SP_L1] = PHYS_LOW_BASE + slot * 4 * PAGE
+    spaces[base + SP_DATA] = PHYS_LOW_BASE + 0x10000 + slot * 16 * PAGE
+    spaces[base + SP_ABI_WORDS] = DATA_WORDS
+}
+
+pub layer SpaceHw.Mock: SpaceHw {
+    fn read(addr: u32) -> u32 {
+        if addr >= 0x0a420000 && addr < 0x0a424000 {
+            let slot = (addr - 0x0a420000) >> 2
+            if slot == (APP_BASE >> 20) || slot == 0xa4 { return (0x0a424000 + slot * 1024) | 1 }
+        }
+        0
+    }
+    fn write(_addr: u32, _value: u32) {}
+    fn clean_range(_addr: u32, _bytes: u32) {}
+    fn flush_asid(_asid: u32) {}
+    fn zero_words(_addr: u32, _words: u32) {}
+    fn copy_words(_dst: u32, _src: u32, _words: u32) {}
+}
+
+pub layer SpaceHw.Ram(mem: view std.sync.Mutex<Map<u32, u32>>): SpaceHw {
+    fn read(addr: u32) -> u32 { mem.with { m => m.lookup(addr) ?? 0u32 } }
+    fn write(addr: u32, value: u32) { mem.with { m => m.insert(addr, value) } }
+    fn clean_range(_addr: u32, _bytes: u32) {}
+    fn flush_asid(_asid: u32) {}
+    fn zero_words(addr: u32, words: u32) {
+        if words <= 2048 {
+            mem.with { m => for i in 0u32..words { m.insert(addr + i * 4, 0) } }
+        }
+    }
+    fn copy_words(dst: u32, src: u32, words: u32) {
+        if words <= 4096 {
+            mem.with { m =>
+                for i in 0u32..words {
+                    let v = m.lookup(src + i * 4) ?? 0u32
+                    if v != 0 { m.insert(dst + i * 4, v) }
+                }
+            }
+        }
+    }
+}
+
+test "per-app address spaces map isolated code, workspace, stack and multi-MiB arenas with unique ASIDs" {
+    let layout = test_page_layout()
+    let base_tables = [0u32; 12288]
+    assert(build_pages(mut base_tables[..], layout[..]) != 0)
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let mem = std.sync.Mutex.new(Map.new<u32, u32>())
+
+    provide { SpaceHw.Ram(mem) } {
+        for i in 0u32..12288 {
+            if base_tables[i] != 0 { SpaceHw.write(layout[3] + i * 4, base_tables[i]) }
+        }
+        let img = [0x31415042u32, 2, APP_BASE, 36, APP_BASE + 32, DATA_WORDS, 0x314e4f43, 0, 0xe12fff1e]
+        assert(space_create(mut spaces[..], mut pool[..], layout[..], 0, img[..], 0, 0))
+        assert(space_create(mut spaces[..], mut pool[..], layout[..], 1, img[..], 0, 2))
+        let b0 = space_base(0)
+        let b1 = space_base(1)
+        assert(spaces[b0 + SP_ASID] == 1 && spaces[b1 + SP_ASID] == 2)
+        assert(spaces[b0 + SP_DATA] != spaces[b1 + SP_DATA])
+        assert(spaces[b0 + SP_L1] != spaces[b1 + SP_L1])
+        assert(spaces[b1 + SP_ARENA] != 0 && (spaces[b1 + SP_ARENA] & 0xfffff) == 0)
+        assert(spaces[b1 + SP_ARENA_MIB] == 2)
+
+        // Verify 2 MiB arena sections mapped at 0x40000000 with nG=1, User RW, XN, Cached.
+        let l1_1 = spaces[b1 + SP_L1]
+        let arena = spaces[b1 + SP_ARENA]
+        assert(SpaceHw.read(l1_1 + (ARENA_BASE >> 20) * 4) == (arena | SECTION_USER_RW_NG))
+        assert(SpaceHw.read(l1_1 + ((ARENA_BASE >> 20) + 1) * 4) == ((arena + 0x100000) | SECTION_USER_RW_NG))
+        assert(SpaceHw.read(l1_1 + ((ARENA_BASE >> 20) + 2) * 4) == 0u32)
+
+        // Verify code page mapped at APP_BASE with nG=1 and trailing slot unmapped.
+        let l2_code = SpaceHw.read(l1_1 + (APP_BASE >> 20) * 4) & 0xfffffc00
+        assert(SpaceHw.read(l2_code + ((APP_BASE >> 12) & 255) * 4) == (spaces[b1 + SP_CODE] | USER_CODE_NG))
+        assert(SpaceHw.read(l2_code + (((APP_BASE >> 12) & 255) + 1) * 4) == 0u32)
+
+        // Verify user_data mapped to private data_phys, user_guard unmapped, and stack private.
+        let l2_data = SpaceHw.read(l1_1 + (layout[11] >> 20) * 4) & 0xfffffc00
+        assert(SpaceHw.read(l2_data + ((layout[11] >> 12) & 255) * 4) == (spaces[b1 + SP_DATA] | USER_RW_NG))
+        assert(SpaceHw.read(l2_data + ((layout[13] >> 12) & 255) * 4) == 0u32)
+        assert(SpaceHw.read(l2_data + ((layout[14] >> 12) & 255) * 4) == (spaces[b1 + SP_STACK] | USER_RW_NG))
+
+        // Trial commit replaces slot 0 cleanly and frees old pages.
+        assert(space_create(mut spaces[..], mut pool[..], layout[..], TRIAL_SLOT, img[..], 0, 1))
+        assert(spaces[space_base(TRIAL_SLOT) + SP_ASID] == 3)
+        space_commit_trial(mut spaces[..], mut pool[..], 0)
+        assert(spaces[b0 + SP_ASID] == 3 && spaces[b0 + SP_ARENA_MIB] == 1)
+        assert(!space_resident(spaces[..], TRIAL_SLOT))
+
+        // Space report encodes resident slots, ASIDs, code pages, arena MiB and generations.
+        let tx = [0u32; 16]
+        assert(space_report(spaces[..], mut tx[..]) == SPACE_SLOTS * 8)
+        assert(tx[0] == ((1u32 << 31) | (3u32 << 16) | 1u32) && (tx[1] >> 16) == 1u32)
+        assert(tx[2] == ((1u32 << 31) | (2u32 << 16) | 1u32) && (tx[3] >> 16) == 2u32)
+
+        // Destroying both spaces returns every single physical page to phys_pool.
+        space_destroy(mut spaces[..], mut pool[..], 0)
+        space_destroy(mut spaces[..], mut pool[..], 1)
+        assert(pool[1] == 0)
+    }
+    let _ = mem.into_inner()
+}

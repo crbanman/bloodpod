@@ -112,7 +112,8 @@ end
 ack
 check_frame
 setup 0x425057c0 0x280001 40
-if $mem[0] != 111 * 1024 * 1024 || $mem[1] != 0 || $mem[2] != 0 || $mem[4] != 0x08400000 || $mem[5] != 28 * 1024 * 1024 || $mem[6] != 0x0a800000 || $mem[7] != 83 * 1024 * 1024
+set $pool_used = $mem[1]
+if $mem[0] != 111 * 1024 * 1024 || $mem[1] == 0 || $mem[2] < $mem[1] || $mem[4] != 0x08400000 || $mem[5] != 28 * 1024 * 1024 || $mem[6] != 0x0a800000 || $mem[7] != 83 * 1024 * 1024
     echo Wrong physical pool layout report\n
     quit 1
 end
@@ -123,7 +124,7 @@ end
 ack
 check_frame
 setup 0x425057c0 0x180002 24
-if $mem[0] != 1 || $mem[1] != 0x08400000 || $mem[2] != 0x0a800000 || ($mem[3] & 0x3fff) != 0 || ($mem[4] & 0xfffff) != 0 || $mem[5] != 0
+if $mem[0] != 1 || $mem[1] < 0x08400000 || $mem[1] >= 0x0a000000 || $mem[2] < 0x0a800000 || $mem[2] >= 0x0fb00000 || ($mem[3] & 0x3fff) != 0 || ($mem[4] & 0xfffff) != 0 || $mem[5] != $pool_used
     echo Physical pool live probe failed\n
     quit 1
 end

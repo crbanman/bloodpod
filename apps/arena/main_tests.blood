@@ -1,0 +1,27 @@
+priv layer Arena.Mock(buf: view std.sync.Mutex<Vec<u32>>): Arena {
+    fn base(page: [u32]) -> u32 { page[19] }
+    fn bytes(page: [u32]) -> u32 { page[20] }
+    fn words(page: [u32]) -> u32 { page[20] >> 2 }
+    fn read(_page: [u32], word_index: u32) -> u32 {
+        buf.with { v => if word_index.to_u64() < v.len() { v[word_index.to_u64()] } else { 0 } }
+    }
+    fn write(_page: [u32], word_index: u32, value: u32) {
+        buf.with { v => if word_index.to_u64() < v.len() { v[word_index.to_u64()] = value } }
+    }
+}
+
+test "Arena app sweeps every page boundary cleanly and advances pass counter on tap" {
+    let page = [0u32; 400]
+    page[19] = 0x40000000
+    page[20] = 8 * 4096 // 8 pages = 8192 words in host test
+    let backing = std.sync.Mutex.new(Vec.filled(8192u64, 0u32))
+    provide { Display.Page, Input.Page, Arena.Mock(backing) } {
+        update(mut page[..])
+        assert(page[PASSES] == 1 && page[CHECKED] == 8 && page[ERRORS] == 0 && page[64] > 0 && page[64] <= 255)
+        let first_digest = page[DIGEST]
+        page[3] = 1
+        update(mut page[..])
+        assert(page[PASSES] == 2 && page[ERRORS] == 0 && page[DIGEST] != first_digest)
+    }
+    let _ = backing.into_inner()
+}

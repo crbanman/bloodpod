@@ -132,8 +132,11 @@ def registered_apps():
 
 
 def valid_install(tag, grants, label):
-    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and grants & 1 and not grants & ~0x3c7
-            and (not grants & 0x80 or grants & 2)
+    arena_bits = grants & 0x003f0000
+    base = grants & ~0x003f0000
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0x7c7
+            and (not arena_bits or base & 0x400)
+            and (not base & 0x80 or base & 2)
             and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
 
 
@@ -896,6 +899,26 @@ def storage(fd):
         print("Unrecognized geometry")
 
 
+def spaces(fd):
+    status(fd)
+    words = struct.unpack("<14I", control(fd, 0x79, 0x4250, 2, 56))
+    names = [a["name"] for a in registered_apps()] + ["install-1", "install-2"]
+    any_live = False
+    for slot in range(7):
+        w0, w1 = words[slot * 2], words[slot * 2 + 1]
+        if not (w0 >> 31):
+            continue
+        any_live = True
+        asid = (w0 >> 16) & 0xff
+        code_kib = (w0 & 0xffff) * 4
+        arena_mib = w1 >> 16
+        gen = w1 & 0xffff
+        arena = f"  arena {arena_mib} MiB" if arena_mib else ""
+        print(f"Slot {slot + 1}  {names[slot]:10}  ASID {asid:3}  code {code_kib:3} KiB  gen {gen}{arena}")
+    if not any_live:
+        print("No resident app address spaces")
+
+
 def memory(fd, probe=False):
     status(fd)
     packet = control(fd, 0x57, 0x4250, 0, 56)
@@ -938,10 +961,11 @@ def memory(fd, probe=False):
     if probe:
         ok, low_addr, high_addr, ttbr_addr, mib_addr, used_after = struct.unpack(
             "<6I", control(fd, 0x57, 0x4250, 2, 24))
-        if ok != 1 or used_after != 0:
-            sys.exit(f"Physical pool probe failed (ok={ok}, used_after={used_after})")
+        expected = pool[1] if pool else 0
+        if ok != 1 or used_after != expected:
+            sys.exit(f"Physical pool probe failed (ok={ok}, used_after={used_after}, expected={expected})")
         print(f"Pool probe OK  low={low_addr:08X}  high={high_addr:08X}  "
-              f"16K={ttbr_addr:08X}  1M={mib_addr:08X}  used={used_after}")
+              f"16K={ttbr_addr:08X}  1M={mib_addr:08X}  used={used_after:,}")
 
 
 def user_test(fd):
@@ -1158,6 +1182,7 @@ def arguments(argv=None):
     install = commands.add_parser("install-app", help="install or update a standalone app on Home until restart")
     install.add_argument("path")
     commands.add_parser("apps", help="list RAM install slots")
+    commands.add_parser("spaces", help="list resident per-app address spaces and ASIDs")
     remove = commands.add_parser("remove-app", help="free a RAM install slot while on Home")
     remove.add_argument("tag")
     companion = commands.add_parser("deck", help="start the Linux desktop companion")
@@ -1347,6 +1372,8 @@ def main():
             storage(handle)
         elif command == "memory":
             memory(handle, probe=options.probe)
+        elif command == "spaces":
+            spaces(handle)
         elif command == "screenshot":
             write_output(options.output, screenshot(handle))
         elif command == "user-test":

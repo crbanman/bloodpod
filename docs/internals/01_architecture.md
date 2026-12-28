@@ -143,23 +143,21 @@ table supports up to 32 distinct 1 MiB coarse regions, including device
 mappings.
 
 After validating the display, startup fills the stacks, installs the
-vectors and calls [Blood](../../kernel/pages.blood) to build two maps
-using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329)
-and 1 MiB sections. Domain zero checks permissions. User mode sees the
-4 KiB probe and return stubs, the active 256 KiB code window, 64 KiB of
-writable data and a separate 16 KiB descending stack. A 4 KiB unmapped
-guard separates data from stack. Put alignment padding before user data so
-every writable user page is cleared on launch.
-All other mappings require privilege. Only text is executable. Text,
-constants, touch data and the tables are read-only.
+vectors and calls [Blood](../../kernel/pages.blood) to build the base kernel
+map using [ARM1176 extended small pages](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3#page=329)
+and 1 MiB sections. Domain zero checks permissions. The base map (ASID 0)
+gives the built-in isolation probe access to the 4 KiB probe/return stub page,
+its static 64 KiB workspace and 16 KiB descending stack (separated by a 4 KiB
+unmapped guard, all tagged `nG=1`), while leaving the 256 KiB `app_slot`
+virtual range unmapped. All other mappings require privilege. Only text is
+executable. Text, constants, touch data and the base table are read-only.
 Startup invalidates both caches before enabling them. Code and its literal
-pools, CPU-only BSS, the three privileged stacks, the app workspace and
-stack and the managed physical RAM pools are write-back cacheable.
-Keep the CPU's write-back data private. Both maps leave staging, page
-tables, framebuffers and all `.dma` buffers (USB, NAND, audio and GPU)
-uncached. Only the register pages used after startup are mapped, with
-strongly ordered accesses. DMA still uses physical addresses and is
-outside CPU protection.
+pools, CPU-only BSS, the three privileged stacks, user workspaces/stacks and
+the managed physical RAM pools are write-back cacheable. Keep the CPU's
+write-back data private. The map leaves page tables, framebuffers and all
+`.dma` buffers (USB, NAND, audio and GPU) uncached. Only the register pages
+used after startup are mapped, with strongly ordered accesses. DMA still uses
+physical addresses and is outside CPU protection.
 
 Outside the linker windows, [the physical allocator](../../kernel/phys.blood)
 manages 111 MiB (28,416 × 4 KiB pages) across two 1 MiB-aligned pools:
@@ -258,13 +256,17 @@ inside the red button throughout.
 [System](../../apps/system/main.blood), [Console](../../apps/console/main.blood),
 [Flux](../../apps/flux/main.blood), [CPU Stats](../../apps/stats/main.blood),
 the [GPU dashboard](../../apps/dashboard/main.blood)
-and the isolation probe share one user context. The read-only boot bundle
-starts with one word offset per app followed by the unpadded packages.
-Each accepted replacement or install has a privileged RAM slot. The
-[foreground loop](../../kernel/foreground.blood) copies only the selected
-package into staging, clears the unused tail and switches maps. Only one
-app runs at a time. Every launch clears the workspace and stack and the
-[dispatcher](../../arch/arm/n72ap/user.S) initializes all registers. The shell retains navigation and restart.
+and installed apps each run in their own resident [address space](../../kernel/space.blood)
+allocated from `phys_pool` with a unique ARM1176 hardware ASID (`1..255`; ASID `0`
+belongs to the kernel base map and built-in isolation probe). The read-only boot
+bundle starts with one word offset per app followed by the unpadded packages.
+Each accepted replacement or install also saves a privileged RAM copy for
+recreation after a fault. When an app is opened for the first time, the
+[foreground loop](../../kernel/foreground.blood) allocates its private L1/L2
+tables, code pages, 64 KiB workspace, 16 KiB stack and optional multi-MiB arena,
+then reuses that resident space across subsequent app switches so workspace and
+arena state persist until the app is replaced, removed or faults. Only one app
+executes at a time, and the shell retains navigation and restart.
 
 The [registry](../../apps/registry.json) binds each bundled package and entry
 symbol to a USB tag, a shell route and a set of services. The ordered
@@ -430,26 +432,34 @@ Only trusted hosts may supply code.
 [Standalone installs](../../kernel/install.blood) use `BPA2` with the same
 ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
 Word 7 requests Display (1) and optionally Input (2), Timer (4),
-Frames (64), MultiTouch (128, requires Input), Fullscreen (256) and Motion (512).
+Frames (64), MultiTouch (128, requires Input), Fullscreen (256), Motion (512)
+and Arena (1024, with requested size `1..63` MiB in bits 16–21; `0` defaults
+to 1 MiB). Apps with [Arena](../../apps/services/arena.blood) receive a
+private, execute-never, write-back cached 1 MiB-section mapping starting at
+virtual `0x40000000` (with base and byte length in snapshot words 19–20).
 The size includes a 56-byte trailer with a space-padded 12-byte label
 (ten visible characters) and eleven 32-bit icon rows (bit 10 on the left).
 The kernel validates the metadata and selects a matching or free slot
 after the bundle. Two slots have RAM backing only.
 On first-frame acceptance the shell publishes the icon and grants,
 invalidates both Home histories by revision and returns to Home.
-Removing a tag revokes its route and grants. Reuse replaces the header and
-payload. Bytes past the declared length stay private to the kernel.
+Removing a tag revokes its route, grants and resident address space,
+returning all physical pages to `phys_pool`. Reuse replaces the header and
+payload. Bytes past the declared length stay unmapped.
 
-The boot map is an identity map. The alternate map exchanges the physical
-frames behind the active and staging windows, keeping permissions fixed.
-With user mode stopped and IRQs masked, the dispatcher discards any saved
-call and cleans and invalidates the data cache before changing TTBR0.
-This preserves dirty stacks and discards literals from the old app
-before its pages become staging RAM. The dispatcher then invalidates
-the TLB and instruction cache. Neither map is writable after startup.
-The previous image stays available until the first valid display list. A failed trial switches back to the
-prior map and drops the failed call's state. Only a successful first call
-updates that app's RAM slot.
+Each [AppSpace](../../kernel/space.blood) clones the kernel's base L1 table
+(leaving global kernel mappings `nG=0`) and maps its own code (`APP_BASE`,
+leaving unused trailing pages unmapped), workspace (`user_data`), stack
+(`user_stack`, separated by the unmapped `user_guard`) and optional arena
+(`0x40000000`) with `nG=1`. Before first execution, the kernel cleans D-cache
+by MVA for the app's code and page tables (since ARM1176 page walks and I-cache
+do not snoop D-cache) and invalidates I-cache and that ASID's TLB entries.
+The [dispatcher](../../arch/arm/n72ap/user.S) switches `CONTEXTIDR` and `TTBR0`
+around each user slice per ARM1176 TRM 6.5.2 without flushing caches or other
+ASIDs. USB reloads stage into a separate trial slot (`TRIAL_SLOT`); a failed
+first frame frees only the trial slot and leaves the existing resident space
+intact. USB request `0x79` index `2` returns 56 bytes listing resident slots,
+ASIDs, code pages, arena MiB and generations.
 
 The [isolation probe](../../kernel/user.blood) runs on request in place of
 an idle wait and takes priority over the foreground app. After a tick observes

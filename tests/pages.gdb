@@ -35,8 +35,6 @@ deny_store &user_main
 deny_store &nand_read_seq
 deny_store &touch_image
 deny_store &page_tables
-deny_store &alt_tables
-deny_store &app_slot
 deny_store &app_bundle
 
 # LDRT performs a load with user permissions even from supervisor mode.
@@ -50,7 +48,6 @@ define deny_user_load
 end
 deny_user_load &packet
 deny_user_load &user_stack_top
-deny_user_load &app_staging
 deny_user_load &app_overrides
 deny_user_load 0x08400000
 deny_user_load 0x0a800000
@@ -93,6 +90,7 @@ define deny_load
     check_abort 7 ((unsigned)$arg0)
 end
 deny_load 0
+deny_load &app_slot
 deny_load &stack_top
 deny_load &user_guard
 deny_load &image_end

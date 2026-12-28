@@ -5,53 +5,69 @@ test "the dashboard cannot draw over shell controls or publish an incomplete lis
     let cache = [0u32; 1]
     let light = [0u32; 10]
     let page = [0u32; 320]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
     d[STATS] = PANEL_VIEW
     page[64] = 1
     page[65] = 294 | (384 << 9) | (65 << 24)
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-    page[65] = 0
-    assert(d[PUBLISHED+1] != 0 && d[PUBLISHED] == 1)
-    assert(!allowed_draw(16 | (429 << 9) | (65 << 24), true))
-    assert(!allowed_draw(16 | (109 << 9) | (65 << 24), true))
-    assert(!allowed_draw(285 | (120 << 9) | (8 << 18), true))
-    assert(!allowed_draw(16 | (120 << 9) | (7 << 18), true))
-    assert(!allowed_draw(16 | (120 << 9) | (24 << 18), true))
-    assert(!allowed_draw(16 | (180 << 9) | (16 << 18) | (255 << 24), true))
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-    assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
-    page[64] = 256
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1 && d[PUBLISHED] == 0)
+    provide { SpaceHw.Mock } {
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        page[65] = 0
+        assert(d[PUBLISHED+1] != 0 && d[PUBLISHED] == 1)
+        assert(!allowed_draw(16 | (429 << 9) | (65 << 24), true))
+        assert(!allowed_draw(16 | (109 << 9) | (65 << 24), true))
+        assert(!allowed_draw(285 | (120 << 9) | (8 << 18), true))
+        assert(!allowed_draw(16 | (120 << 9) | (7 << 18), true))
+        assert(!allowed_draw(16 | (120 << 9) | (24 << 18), true))
+        assert(!allowed_draw(16 | (180 << 9) | (16 << 18) | (255 << 24), true))
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
+        page[64] = 256
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1 && d[PUBLISHED] == 0)
+    }
 }
 
-test "preemption freezes dashboard inputs, times out and clears private state on relaunch" {
-    let stack = [55u32; 4]
+test "preemption freezes dashboard inputs, times out and destroys space on fault" {
+    let layout = test_page_layout()
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let active = [0u32; 8]
     let d = [0u32; 384]
     d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 17]
     let cache = [0u32; 1]
     let light = [0u32; 10]
     let page = [0u32; 1024]
-    let stage = [0u32; 1]
+    let bundle = test_bundle_for(DASHBOARD_APP)
+    let log = empty_log()
     state[5] = DECK
     d[STATS] = PANEL_VIEW
     d[PANEL_NEW] = 1
     d[PANEL_READING] = 22
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 0, 0, [], mut stage[..], [], cache[..], [], mut stack[..]) == 2)
-    stack[3] = 77
-    page[1023] = 1
-    d[PANEL_READING] = 45
-    d[PANEL_NEW] = 1
-    for _ in 0..7 {
-        assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..]) == 0)
-        assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 0, 0, [], mut stage[..], [], cache[..], [], mut stack[..]) == 4)
-        assert(page[0] == 22 && page[1023] == 1 && stack[3] == 77)
+    provide { SpaceHw.Mock } {
+        assert(app_turn_with(mut state[..], mut d[..], 1, 1, 0, 0, bundle[..], cache[..], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 2)
+        app_snapshot(mut page[..], state[..], mut d[..], [], log[..], 1, active[4], active[5])
+        let gen1 = spaces[space_base(DASHBOARD_APP - 1) + SP_GEN]
+        page[1023] = 1
+        d[PANEL_READING] = 45
+        d[PANEL_NEW] = 1
+        for _ in 0..7 {
+            assert(app_result_with(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 0)
+            assert(app_turn_with(mut state[..], mut d[..], 2, 1, 0, 0, bundle[..], cache[..], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 4)
+            assert(page[0] == 22 && page[1023] == 1)
+        }
+        assert(app_result_with(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[PANEL_FAULT] == EXPIRED && d[STATS] == 0 && !space_resident(spaces[..], DASHBOARD_APP - 1) && pool[1] == 0)
+        d[STATS] = PANEL_VIEW
+        d[PANEL_NEW] = 1
+        assert(app_turn_with(mut state[..], mut d[..], 3, 1, 0, 0, bundle[..], cache[..], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) >> 1 == 1)
+        app_snapshot(mut page[..], state[..], mut d[..], [], log[..], 3, active[4], active[5])
+        assert(page[0] == 45 && spaces[space_base(DASHBOARD_APP - 1) + SP_GEN] == gen1 + 1)
+        assert(app_turn_with(mut state[..], mut d[..], 4, 1, 0, RUNNING, bundle[..], cache[..], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 0)
+        assert(d[PANEL_RUN] == 0)
     }
-    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..]) == 1)
-    assert(d[PANEL_FAULT] == EXPIRED && d[STATS] == 0)
-    d[STATS] = PANEL_VIEW
-    d[PANEL_NEW] = 1
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0, [], mut stage[..], [], cache[..], [], mut stack[..]) >> 1 == 1)
-    assert(page[0] == 45 && page[1023] == 0 && stack[3] == 0)
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 4, 1, 0, RUNNING, [], mut stage[..], [], cache[..], [], mut stack[..]) == 0)
-    assert(d[PANEL_RUN] == 0)
 }

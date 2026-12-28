@@ -1,0 +1,290 @@
+// Per-app virtual address spaces backed by phys_pool and ARM1176 hardware ASIDs.
+// Each resident app slot (0..SPACE_SLOTS-1) plus one dedicated trial slot owns:
+//   - a 16 KiB-aligned L1 translation table cloned from the kernel base map
+//   - a 4 KiB page holding cloned 1 KiB L2 coarse tables for APP_BASE and user_data/stack
+//   - private physical code, 64 KiB workspace, 16 KiB stack, and optional 1..64 MiB arena
+// All per-app user mappings carry nG=1 so switching TTBR0+ASID needs no cache/TLB flush.
+priv extern service Mmu {
+    fn ram_read(addr: u32) -> u32 = "n72_ram_read"
+    fn ram_write(addr: u32, value: u32) = "n72_ram_write"
+    fn clean_range(addr: u32, bytes: u32) = "n72_clean_range"
+    fn flush_asid(asid: u32) = "n72_flush_asid"
+    fn zero_words(addr: u32, words: u32) = "n72_zero_words"
+    fn copy_words(dst: u32, src: u32, words: u32) = "n72_copy_words"
+}
+
+pub service SpaceHw {
+    fn read(addr: u32) -> u32;
+    fn write(addr: u32, value: u32);
+    fn clean_range(addr: u32, bytes: u32);
+    fn flush_asid(asid: u32);
+    fn zero_words(addr: u32, words: u32);
+    fn copy_words(dst: u32, src: u32, words: u32);
+}
+
+pub layer SpaceHw.Live: SpaceHw needs { Mmu } {
+    fn read(addr: u32) -> u32 { Mmu.ram_read(addr) }
+    fn write(addr: u32, value: u32) { Mmu.ram_write(addr, value) }
+    fn clean_range(addr: u32, bytes: u32) { Mmu.clean_range(addr, bytes) }
+    fn flush_asid(asid: u32) { Mmu.flush_asid(asid) }
+    fn zero_words(addr: u32, words: u32) { Mmu.zero_words(addr, words) }
+    fn copy_words(dst: u32, src: u32, words: u32) { Mmu.copy_words(dst, src, words) }
+}
+
+priv const SPACE_SLOTS: u32 = APP_COUNT + INSTALL_LIMIT
+priv const TRIAL_SLOT: u32 = SPACE_SLOTS
+priv const SPACE_COUNT: u32 = SPACE_SLOTS + 1
+priv const SPACE_HEADER: u32 = 4
+priv const SPACE_STRIDE: u32 = 12
+priv const SPACE_WORDS: u32 = SPACE_HEADER + SPACE_COUNT * SPACE_STRIDE
+
+priv const SP_STATE: u32 = 0
+priv const SP_ASID: u32 = 1
+priv const SP_L1: u32 = 2
+priv const SP_L2: u32 = 3
+priv const SP_CODE: u32 = 4
+priv const SP_CODE_PAGES: u32 = 5
+priv const SP_DATA: u32 = 6
+priv const SP_STACK: u32 = 7
+priv const SP_ARENA: u32 = 8
+priv const SP_ARENA_MIB: u32 = 9
+priv const SP_ABI_WORDS: u32 = 10
+priv const SP_GEN: u32 = 11
+
+priv const ARENA_BASE: u32 = 0x40000000
+priv const ARENA_MAX_MIB: u32 = 64
+priv const USER_DATA_PAGES: u32 = DATA_WORDS * 4 / PAGE
+priv const USER_STACK_PAGES: u32 = 4
+// Extended small pages (nG=1 at bit 11):
+//   USER_CODE_NG: APX:AP=110 (RO both), Exec, TEX=001 C=B=1, nG=1
+//   USER_RW_NG:   APX:AP=011 (RW both), XN,   TEX=001 C=B=1, nG=1
+priv const USER_CODE_NG: u32 = 0xa6e
+priv const USER_RW_NG: u32 = 0x87f
+// 1 MiB section: nG=1 (bit 17), TEX=001 (bit 12), AP=11 (bits 11:10), XN (bit 4), C|B, Section.
+priv const SECTION_USER_RW_NG: u32 = 0x00021c1e
+
+@export("space_init")
+pub fn space_init(mut spaces: [u32]) {
+    if spaces.len < SPACE_WORDS.to_u64() { return }
+    let i = SPACE_WORDS
+    while i != 0 {
+        i -= 1
+        spaces[i] = 0
+    }
+    spaces[0] = 1
+    spaces[2] = 0xffffffff
+}
+
+priv fn space_base(slot: u32) -> u32 { SPACE_HEADER + slot * SPACE_STRIDE }
+
+priv fn space_resident(spaces: [u32], slot: u32) -> bool {
+    slot < SPACE_COUNT && spaces.len >= SPACE_WORDS.to_u64() && spaces[space_base(slot) + SP_STATE] != 0
+}
+
+priv fn asid_in_use(spaces: [u32], asid: u32) -> bool {
+    for i in 0u32..SPACE_COUNT {
+        let base = space_base(i)
+        if spaces[base + SP_STATE] != 0 && spaces[base + SP_ASID] == asid { return true }
+    }
+    false
+}
+
+// Allocate the next unused hardware ASID in 1..=255 (0 is reserved for kernel/probe).
+priv fn space_pick_asid(mut spaces: [u32]) -> u32 {
+    let candidate = spaces[0]
+    if candidate == 0 || candidate > 255 { candidate = 1 }
+    for _ in 0u32..255 {
+        let next = if candidate == 255 { 1u32 } else { candidate + 1 }
+        if !asid_in_use(spaces, candidate) {
+            spaces[0] = next
+            return candidate
+        }
+        candidate = next
+    }
+    0
+}
+
+priv fn clone_l2_slot(l1_phys: u32, base_l1: u32, va: u32, dst_l2: u32) -> bool needs { SpaceHw } {
+    let slot = va >> 20
+    let entry = SpaceHw.read(base_l1 + slot * 4)
+    if entry & 3 != 1 { return false }
+    let src_l2 = entry & 0xfffffc00
+    SpaceHw.copy_words(dst_l2, src_l2, 256)
+    SpaceHw.write(l1_phys + slot * 4, dst_l2 | 1)
+    true
+}
+
+priv fn set_pte(l1_phys: u32, va: u32, value: u32) needs { SpaceHw } {
+    let l2 = SpaceHw.read(l1_phys + (va >> 20) * 4) & 0xfffffc00
+    SpaceHw.write(l2 + ((va >> 12) & 255) * 4, value)
+}
+
+priv fn space_build_tables(
+    l1_phys: u32, l2_phys: u32, layout: [u32],
+    code_phys: u32, code_pages: u32, data_phys: u32, stack_phys: u32,
+    arena_phys: u32, arena_mib: u32,
+) -> bool needs { SpaceHw } {
+    let base_l1 = layout[3]
+    let user_data_va = layout[11]
+    let user_guard_va = layout[13]
+    let user_stack_va = layout[14]
+    let user_stack_top_va = layout[3]
+    SpaceHw.copy_words(l1_phys, base_l1, 4096)
+    if !clone_l2_slot(l1_phys, base_l1, APP_BASE, l2_phys) { return false }
+    if !clone_l2_slot(l1_phys, base_l1, user_data_va, l2_phys + 1024) { return false }
+    if ((user_stack_top_va - 1) >> 20) != (user_data_va >> 20) {
+        if !clone_l2_slot(l1_phys, base_l1, user_stack_top_va - 1, l2_phys + 2048) { return false }
+    }
+    let total_code_slots = APP_BYTES / PAGE
+    for i in 0u32..total_code_slots {
+        let va = APP_BASE + i * PAGE
+        let pte = if i < code_pages { (code_phys + i * PAGE) | USER_CODE_NG } else { 0u32 }
+        set_pte(l1_phys, va, pte)
+    }
+    for i in 0u32..USER_DATA_PAGES {
+        set_pte(l1_phys, user_data_va + i * PAGE, (data_phys + i * PAGE) | USER_RW_NG)
+    }
+    set_pte(l1_phys, user_guard_va, 0)
+    for i in 0u32..USER_STACK_PAGES {
+        set_pte(l1_phys, user_stack_va + i * PAGE, (stack_phys + i * PAGE) | USER_RW_NG)
+    }
+    for m in 0u32..arena_mib {
+        let slot = (ARENA_BASE >> 20) + m
+        SpaceHw.write(l1_phys + slot * 4, (arena_phys + m * 0x100000) | SECTION_USER_RW_NG)
+    }
+    true
+}
+
+pub fn space_destroy(mut spaces: [u32], mut pool: [u32], slot: u32) needs { SpaceHw } {
+    if !space_resident(spaces, slot) { return }
+    let base = space_base(slot)
+    let asid = spaces[base + SP_ASID]
+    let l1 = spaces[base + SP_L1]
+    let l2 = spaces[base + SP_L2]
+    let code = spaces[base + SP_CODE]
+    let code_pages = spaces[base + SP_CODE_PAGES]
+    let data = spaces[base + SP_DATA]
+    let stack = spaces[base + SP_STACK]
+    let arena = spaces[base + SP_ARENA]
+    let arena_mib = spaces[base + SP_ARENA_MIB]
+    SpaceHw.flush_asid(asid)
+    if arena != 0 && arena_mib != 0 { let _ = phys_free(mut pool, arena, arena_mib * 256) }
+    if stack != 0 { let _ = phys_free(mut pool, stack, USER_STACK_PAGES) }
+    if data != 0 { let _ = phys_free(mut pool, data, USER_DATA_PAGES) }
+    if code != 0 && code_pages != 0 { let _ = phys_free(mut pool, code, code_pages) }
+    if l2 != 0 { let _ = phys_free(mut pool, l2, 1) }
+    if l1 != 0 { let _ = phys_free(mut pool, l1, 4) }
+    for i in 0u32..SPACE_STRIDE { spaces[base + i] = 0 }
+    if spaces[2] == slot { spaces[2] = 0xffffffff }
+}
+
+@overflow(wrap)
+pub fn space_create(
+    mut spaces: [u32], mut pool: [u32], layout: [u32], slot: u32,
+    src: [u32], start: u32, arena_mib: u32,
+) -> bool needs { SpaceHw } {
+    if slot >= SPACE_COUNT || spaces.len < SPACE_WORDS.to_u64() || layout.len != 16 ||
+        arena_mib > ARENA_MAX_MIB || start.to_u64() + 8 > src.len { return false }
+    let size = src[start + 3]
+    let abi_words = src[start + 5]
+    if size <= 32 || size > APP_BYTES || (size & 3) != 0 ||
+        (abi_words != 320 && abi_words != DATA_WORDS) ||
+        start.to_u64() + (size / 4).to_u64() > src.len { return false }
+    space_destroy(mut spaces, mut pool, slot)
+    let code_pages = (size + PAGE - 1) / PAGE
+    let l1 = phys_alloc_aligned(mut pool, 4, 4)
+    let l2 = if l1 != 0 { phys_alloc(mut pool, 1) } else { 0 }
+    let code = if l2 != 0 { phys_alloc(mut pool, code_pages) } else { 0 }
+    let data = if code != 0 { phys_alloc(mut pool, USER_DATA_PAGES) } else { 0 }
+    let stack = if data != 0 { phys_alloc(mut pool, USER_STACK_PAGES) } else { 0 }
+    let arena = if stack != 0 && arena_mib != 0 {
+        phys_alloc_aligned(mut pool, arena_mib * 256, 256)
+    } else { 0 }
+    let alloc_ok = stack != 0 && (arena_mib == 0 || arena != 0)
+    let asid = if alloc_ok { space_pick_asid(mut spaces) } else { 0 }
+    if !alloc_ok || asid == 0 {
+        if arena != 0 { let _ = phys_free(mut pool, arena, arena_mib * 256) }
+        if stack != 0 { let _ = phys_free(mut pool, stack, USER_STACK_PAGES) }
+        if data != 0 { let _ = phys_free(mut pool, data, USER_DATA_PAGES) }
+        if code != 0 { let _ = phys_free(mut pool, code, code_pages) }
+        if l2 != 0 { let _ = phys_free(mut pool, l2, 1) }
+        if l1 != 0 { let _ = phys_free(mut pool, l1, 4) }
+        return false
+    }
+    SpaceHw.zero_words(l2, PAGE / 4)
+    SpaceHw.zero_words(code, code_pages * (PAGE / 4))
+    SpaceHw.zero_words(data, USER_DATA_PAGES * (PAGE / 4))
+    SpaceHw.zero_words(stack, USER_STACK_PAGES * (PAGE / 4))
+    if arena != 0 { SpaceHw.zero_words(arena, arena_mib * 256 * (PAGE / 4)) }
+    let words = size / 4
+    for i in 0u32..words { SpaceHw.write(code + i * 4, src[start + i]) }
+    if !space_build_tables(l1, l2, layout, code, code_pages, data, stack, arena, arena_mib) {
+        if arena != 0 { let _ = phys_free(mut pool, arena, arena_mib * 256) }
+        let _ = phys_free(mut pool, stack, USER_STACK_PAGES)
+        let _ = phys_free(mut pool, data, USER_DATA_PAGES)
+        let _ = phys_free(mut pool, code, code_pages)
+        let _ = phys_free(mut pool, l2, 1)
+        let _ = phys_free(mut pool, l1, 4)
+        return false
+    }
+    // Hardware page-table walk and instruction fetch do not snoop ARM1176 D-cache.
+    SpaceHw.clean_range(code, code_pages * PAGE)
+    SpaceHw.clean_range(l1, 4 * PAGE)
+    SpaceHw.clean_range(l2, PAGE)
+    SpaceHw.flush_asid(asid)
+    spaces[1] += 1
+    let base = space_base(slot)
+    spaces[base + SP_STATE] = 1
+    spaces[base + SP_ASID] = asid
+    spaces[base + SP_L1] = l1
+    spaces[base + SP_L2] = l2
+    spaces[base + SP_CODE] = code
+    spaces[base + SP_CODE_PAGES] = code_pages
+    spaces[base + SP_DATA] = data
+    spaces[base + SP_STACK] = stack
+    spaces[base + SP_ARENA] = arena
+    spaces[base + SP_ARENA_MIB] = arena_mib
+    spaces[base + SP_ABI_WORDS] = abi_words
+    spaces[base + SP_GEN] = spaces[1]
+    true
+}
+
+pub fn space_commit_trial(mut spaces: [u32], mut pool: [u32], app_slot: u32) needs { SpaceHw } {
+    if app_slot >= SPACE_SLOTS || !space_resident(spaces, TRIAL_SLOT) { return }
+    space_destroy(mut spaces, mut pool, app_slot)
+    let dst = space_base(app_slot)
+    let src = space_base(TRIAL_SLOT)
+    for i in 0u32..SPACE_STRIDE {
+        spaces[dst + i] = spaces[src + i]
+        spaces[src + i] = 0
+    }
+    if spaces[2] == TRIAL_SLOT { spaces[2] = app_slot }
+}
+
+priv fn space_export_active(spaces: [u32], slot: u32, mut active: [u32]) {
+    let base = space_base(slot)
+    active[0] = spaces[base + SP_L1]
+    active[1] = spaces[base + SP_ASID]
+    active[2] = spaces[base + SP_DATA]
+    active[3] = spaces[base + SP_ABI_WORDS]
+    active[4] = if spaces[base + SP_ARENA_MIB] != 0 { ARENA_BASE } else { 0 }
+    active[5] = spaces[base + SP_ARENA_MIB] * 0x100000
+    active[6] = spaces[base + SP_CODE]
+    active[7] = spaces[base + SP_CODE_PAGES] * (PAGE / 4)
+}
+
+@export("space_evict")
+pub fn space_evict(mut spaces: [u32], mut pool: [u32], slot: u32) {
+    provide { Mmu, SpaceHw.Live } { space_destroy(mut spaces, mut pool, slot) }
+}
+
+@export("space_report")
+pub fn space_report(spaces: [u32], mut tx: [u32]) -> u32 {
+    for i in 0u32..SPACE_SLOTS {
+        let base = space_base(i)
+        let state = if space_resident(spaces, i) { 1u32 } else { 0u32 }
+        tx[i * 2] = (state << 31) | (spaces[base + SP_ASID] << 16) | spaces[base + SP_CODE_PAGES]
+        tx[i * 2 + 1] = (spaces[base + SP_ARENA_MIB] << 16) | (spaces[base + SP_GEN] & 0xffff)
+    }
+    SPACE_SLOTS * 8
+}

@@ -43,7 +43,7 @@ def memory_packet(fd, request, value, index, size):
     if (request, value, index, size) == (0x57, 0x4250, 1, 40):
         return struct.pack("<10I", 65536, 4096, 8192, 3, 0x08400000, 16384, 0x0a800000, 49152, 1024, 1024)
     assert (request, value, index, size) == (0x57, 0x4250, 2, 24)
-    return struct.pack("<6I", 1, 0x08400000, 0x0a800000, 0x08404000, 0x08500000, 0)
+    return struct.pack("<6I", 1, 0x08400000, 0x0a800000, 0x08404000, 0x08500000, 4096)
 
 
 memory = reader["memory"]
@@ -57,6 +57,27 @@ assert "cached 1,024, DMA 1,024" in report
 assert "32,648 reserved" in report and "120 available" in report
 assert "SVC peak 512 / 16,384 bytes" in " ".join(report.split())
 assert "Pool probe OK" in report
+
+
+def spaces_packet(fd, request, value, index, size):
+    if request == 0x51:
+        return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    assert (request, value, index, size) == (0x79, 0x4250, 2, 56)
+    words = [0] * 14
+    words[8] = (1 << 31) | (3 << 16) | 3   # slot 5 (flux): ASID 3, 12 KiB code
+    words[9] = 1
+    words[10] = (1 << 31) | (4 << 16) | 2  # slot 6 (install-1): ASID 4, 8 KiB code, 4 MiB arena
+    words[11] = (4 << 16) | 2
+    return struct.pack("<14I", *words)
+
+
+spaces = reader["spaces"]
+output = io.StringIO()
+with patch.dict(spaces.__globals__, control=spaces_packet), contextlib.redirect_stdout(output):
+    spaces(None)
+spaces_report = output.getvalue()
+assert "Slot 5  flux" in spaces_report and "ASID   3" in spaces_report
+assert "Slot 6  install-1" in spaces_report and "arena 4 MiB" in spaces_report
 
 
 def user_packet(fd, request, value, index, size):
@@ -486,9 +507,11 @@ install = struct.pack("<4s5I4sII12s11I", b"BPA2", 1, 0x08012000, 92, 0x08012020,
 reader["check_app"](install, True)
 reader["check_app"](install[:28] + struct.pack("<I", 0x183) + install[32:], True)
 reader["check_app"](install[:28] + struct.pack("<I", 0x301) + install[32:], True)
+reader["check_app"](install[:28] + struct.pack("<I", 0x00040401) + install[32:], True)
 for bad in (image, install[:24] + b"SYS1" + install[28:], install[:28] + bytes([33]) + install[29:],
             install[:28] + struct.pack("<I", 0x81) + install[32:],
-            install[:28] + struct.pack("<I", 0x401) + install[32:],
+            install[:28] + struct.pack("<I", 0x801) + install[32:],
+            install[:28] + struct.pack("<I", 0x00040001) + install[32:],
             install[:36] + bytes(12) + install[48:], install[:-4] + struct.pack("<I", 2048)):
     try:
         reader["check_app"](bad, True)

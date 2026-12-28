@@ -1,5 +1,5 @@
-// One private page shared in time with the isolation probe. The probe has
-// priority, and either entry clears the entire page before changing owners.
+// Per-app resident address spaces live in space_table backed by phys_pool.
+// The isolation probe still uses the static kernel user_data/user_stack on ASID 0.
 priv fn clear_panel(mut d: [u32], base: u32) {
     d[base+PANEL_RUN] = 0
     d[base+PANEL_NEW] = 0
@@ -15,7 +15,9 @@ priv const SLICE_LIMIT: u32 = 13
 priv const LAST_STOP: u32 = INSTALLED+INSTALL_LIMIT*RECORD_WORDS
 
 @overflow(wrap)
-priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
+priv fn stop_app(
+    mut d: [u32], mut state: [u32], reason: u32, mut spaces: [u32], mut pool: [u32],
+) -> u32 needs { SpaceHw } {
     if d[APP_RESULT] != TRIAL {
         d[LAST_STOP] += 1
         d[LAST_STOP+1] = foreground_spec(d[MAPPED], d).tag
@@ -32,26 +34,15 @@ priv fn stop_app(mut d: [u32], mut state: [u32], reason: u32) -> u32 {
     d[STAGED] = 0
     d[VERSION] += 1
     if d[APP_RESULT] == TRIAL {
+        space_destroy(mut spaces, mut pool, TRIAL_SLOT)
         d[APP_RESULT] = legacy
         d[MAPPED] = d[PREVIOUS_APP]
-        return 1 | REVERT
+        return 1
+    }
+    if d[MAPPED] > 0 && d[MAPPED] <= SPACE_SLOTS {
+        space_destroy(mut spaces, mut pool, d[MAPPED] - 1)
     }
     1
-}
-
-// The boot directory and accepted RAM packages are kernel-owned. Only
-// checked or linked headers reach here. Clear the rest of the executable
-// mapping so a short replacement cannot read any of the previous image.
-priv fn stage_image(mut dst: [u32], src: [u32], start: u32) {
-    let words = src[start+3]/4
-    for i in 0u32..words { dst[i] = src[start+i] }
-    for i in words..(APP_BYTES/4) { dst[i] = 0 }
-}
-
-// Iterating a mutable slice directly pulls in runtime TLS on ARM.
-priv fn clear_app_memory(mut words: [u32]) {
-    let end = words.len
-    while end != 0 { end -= 1; words[end] = 0 }
 }
 
 // Remember the submission counter, not the number of app calls. A busy
@@ -59,13 +50,11 @@ priv fn clear_app_memory(mut words: [u32]) {
 priv const FRAME_PAINT: u32 = PREVIOUS_APP+1
 
 // Bit zero requests paint, bits 1 and 2 start or resume a call.
-// Bit 3 rolls back a trial. Bit 4 activates a staged app before entry.
-@export("app_turn")
-pub fn app_turn(
-    mut state: [u32], mut d: [u32], mut page: [u32], now: u32, timer: u32,
-    dirty: u32, probe: u32, touch: [u32], mut staging: [u32], bundle: [u32], overrides: [u32], log: [u32],
-    mut stack: [u32],
-) -> u32 {
+priv fn app_turn_with(
+    mut state: [u32], mut d: [u32], now: u32, timer: u32,
+    dirty: u32, probe: u32, bundle: [u32], overrides: [u32], log: [u32],
+    mut spaces: [u32], mut pool: [u32], layout: [u32], mut active: [u32],
+) -> u32 needs { SpaceHw } {
     let draw = deck_poll(mut state, mut d, now)
     if state[HOME_EXTRAS] != d[INSTALL_MASK] {
         state[HOME_EXTRAS] = d[INSTALL_MASK]
@@ -95,62 +84,99 @@ pub fn app_turn(
     } else if tap != 0 { d[LIGHT_PENDING] = tap }
     if d[APP_RESULT] == TRIAL && (app != d[MAPPED] || probe == RUNNING ||
         state[5] & PROMPT != 0 || (d[PANEL_RUN] == 0 && d[PANEL_NEW] == 0)) {
-        return stop_app(mut d, mut state, 11)
+        return stop_app(mut d, mut state, 11, mut spaces, mut pool)
     }
     if app == 0 || probe == RUNNING {
         if d[PANEL_RUN] != 0 { clear_panel(mut d, 0) }
         return draw
     }
     if state[5] & PROMPT != 0 { return draw }
-    if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED) }
+    if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED, mut spaces, mut pool) }
     let start = (app-1)*(APP_BYTES/4)
     // On initial timer timeout the fixed, bounded apps still provide
     // diagnostics. Never run a USB image without IRQ preemption.
     let diagnostic = screen == CONSOLE || screen == SYSTEM
     if timer != 1 && !(timer == 2 && diagnostic && d[APP_RESULT] != TRIAL && overrides[start] == 0) {
-        return stop_app(mut d, mut state, NO_TICK)
+        return stop_app(mut d, mut state, NO_TICK, mut spaces, mut pool)
     }
     let animated = spec.grants & USE_FRAMES != 0
     // During wake the driver needs frequent polls between sleep-out and
     // display-on. Repaint the saved list once and defer new work until lit.
     if animated && d[APP_RESULT] != TRIAL &&
         (light_sleeping(log[LIGHT+2]) || log[DISPLAY+PANEL_PHASE] != 0) { return draw }
-    let action = draw
+    let slot = if d[APP_RESULT] == TRIAL { TRIAL_SLOT } else { app - 1 }
     if app != d[MAPPED] {
         if !grid && d[PANEL_NEW] == 0 { return draw }
-        if overrides[start] == 0 {
-            if app > APP_COUNT { return stop_app(mut d, mut state, DENIED) }
-            stage_image(mut staging, bundle, bundle[app-1])
-        }
-        else { stage_image(mut staging, overrides, start) }
         d[MAPPED] = app
         d[PANEL_RUN] = 0
         d[PUBLISHED] = 0
-        action |= SWITCH_APP
+    }
+    if d[APP_RESULT] != TRIAL && !space_resident(spaces, slot) {
+        let arena_mib = arena_mib_for(spec.grants)
+        let ok = if overrides[start] == 0 {
+            if app > APP_COUNT { false }
+            else { space_create(mut spaces, mut pool, layout, slot, bundle, bundle[app-1], arena_mib) }
+        } else {
+            space_create(mut spaces, mut pool, layout, slot, overrides, start, arena_mib)
+        }
+        if !ok { return stop_app(mut d, mut state, DENIED, mut spaces, mut pool) }
+        d[PANEL_RUN] = 0
+        d[PUBLISHED] = 0
+    }
+    if !space_resident(spaces, slot) {
+        return stop_app(mut d, mut state, DENIED, mut spaces, mut pool)
     }
     let run = d[PANEL_RUN]
     if grid && (dirty != 0 || run == 0 || tap != 0) { d[PANEL_NEW] = 1 }
     if animated && log[DISPLAY] != d[FRAME_PAINT] { d[PANEL_NEW] = 1 }
-    if run > 1 { return draw | 4 }
-    if d[PANEL_NEW] == 0 && d[PANEL_TAP] == 0 { return draw }
-    if run == 0 {
-        clear_app_memory(mut page)
-        clear_app_memory(mut stack)
-        d[PANEL_RUN] = 1
+    if run > 1 {
+        spaces[2] = slot
+        space_export_active(spaces, slot, mut active)
+        return draw | 4
     }
-    page[REQUEST] = 0
+    if d[PANEL_NEW] == 0 && d[PANEL_TAP] == 0 { return draw }
+    d[PANEL_RUN] = 1
     d[LIGHT_GRANT] = d[LIGHT_PENDING]
     d[LIGHT_PENDING] = 0
     if animated { d[FRAME_PAINT] = log[DISPLAY] }
+    spaces[2] = slot
+    space_export_active(spaces, slot, mut active)
+    draw | 2
+}
+
+@export("app_turn")
+pub fn app_turn(
+    mut state: [u32], mut d: [u32], now: u32, timer: u32,
+    dirty: u32, probe: u32, bundle: [u32], overrides: [u32], log: [u32],
+    mut spaces: [u32], mut pool: [u32], layout: [u32], mut active: [u32],
+) -> u32 {
+    provide { Mmu, SpaceHw.Live } {
+        app_turn_with(mut state, mut d, now, timer, dirty, probe, bundle, overrides, log,
+            mut spaces, mut pool, layout, mut active)
+    }
+}
+
+@export("app_snapshot")
+pub fn app_snapshot(
+    mut page: [u32], state: [u32], mut d: [u32], touch: [u32], log: [u32],
+    now: u32, arena_base: u32, arena_bytes: u32,
+) {
+    let spec = foreground_spec(d[MAPPED], d)
+    page[REQUEST] = 0
+    page[64] = 0
     snapshot(mut page, spec, state, touch, log, d, now)
+    if spec.grants & USE_ARENA != 0 {
+        page[19] = arena_base
+        page[20] = arena_bytes
+    }
     d[PANEL_TAP] = 0
     d[PANEL_NEW] = 0
-    page[64] = 0
-    action | 2
 }
 
 // Only the kernel supplies input pointers and selects the snapshot fields.
-priv fn snapshot(mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log: [u32], d: [u32], now: u32) {
+priv fn snapshot(
+    mut page: [u32], spec: AppSpec, state: [u32], touch: [u32], log: [u32], d: [u32], now: u32,
+) {
     if spec.grants & USE_MOTION != 0 {
         page[17] = if d[MOTION] == 0 { 0 } else if d[MOTION_ERROR] != 0 { 1 } else { d[MOTION_XYZ] }
         page[18] = if page[17] & SAMPLE_VALID != 0 { d[MOTION_STAMP] } else { 0 }
@@ -247,25 +273,25 @@ priv fn allowed_fullscreen(word: u32) -> bool {
 // Commit a whole list while user mode is stopped. Scanout and repaint
 // use only the checked kernel copy, even if the next event is preempted.
 @overflow(wrap)
-@export("app_result")
-pub fn app_result(
-    mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32], mut overrides: [u32], mut light: [u32],
-) -> u32 {
+priv fn app_result_with(
+    mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32],
+    mut overrides: [u32], mut light: [u32], mut spaces: [u32], mut pool: [u32],
+) -> u32 needs { SpaceHw } {
     if result == 0 {
-        if d[PANEL_RUN] >= 8 { return stop_app(mut d, mut state, SLICE_LIMIT) }
+        if d[PANEL_RUN] >= 8 { return stop_app(mut d, mut state, SLICE_LIMIT, mut spaces, mut pool) }
         d[PANEL_RUN] += 1
         return 0
     }
-    if result != 1 { return stop_app(mut d, mut state, result) }
+    if result != 1 { return stop_app(mut d, mut state, result, mut spaces, mut pool) }
     let spec = foreground_spec(d[MAPPED], d)
-    if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED) }
+    if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED, mut spaces, mut pool) }
     let count = page[64]
-    if count == 0 || count > 255 { return stop_app(mut d, mut state, 10) }
+    if count == 0 || count > 255 { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
     let samples = layer_count(page[65])
     if samples != 0 && (spec.grants & USE_FRAMES == 0 || samples >= count ||
         (page[65] & 0xffffff == SCREEN_FIELD && spec.grants & USE_FULLSCREEN == 0) ||
         !valid_layer(page[65], samples)) {
-        return stop_app(mut d, mut state, 10)
+        return stop_app(mut d, mut state, 10, mut spaces, mut pool)
     }
     for i in 1u32..(count+1) {
         let word = page[64+i]
@@ -275,18 +301,21 @@ pub fn app_result(
         }
         if samples != 0 && spec.grants & USE_FULLSCREEN == 0 {
             let y = word >> 9 & 511
-            if y > 102 && y < 402 { return stop_app(mut d, mut state, 10) }
+            if y > 102 && y < 402 { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
         }
         let valid = if spec.screen == DECK { allowed_draw(word, spec.view == PANEL_VIEW && spec.grants & USE_INPUT != 0) }
             else if spec.grants & USE_FULLSCREEN != 0 { allowed_fullscreen(word) }
             else { allowed_cell(word, spec.screen) || (spec.grants & USE_BACKLIGHT != 0 && allowed_footer(word)) }
-        if !valid { return stop_app(mut d, mut state, 10) }
+        if !valid { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
         d[PUBLISHED+i] = word
     }
-    if !submit_request(mut d, state, mut light, page[REQUEST]) { return stop_app(mut d, mut state, DENIED) }
+    if !submit_request(mut d, state, mut light, page[REQUEST]) {
+        return stop_app(mut d, mut state, DENIED, mut spaces, mut pool)
+    }
     if d[APP_RESULT] == TRIAL {
         let start = (d[MAPPED]-1)*(APP_BYTES/4)
         for i in 0u32..(active[3]/4) { overrides[start+i] = active[i] }
+        space_commit_trial(mut spaces, mut pool, d[MAPPED] - 1)
         d[APP_RESULT] = ACCEPTED
         if d[MAPPED] > APP_COUNT {
             publish_install(mut d, mut state, active)
@@ -297,4 +326,14 @@ pub fn app_result(
     d[PANEL_RUN] = 1
     d[VERSION] += 1
     1
+}
+
+@export("app_result")
+pub fn app_result(
+    mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32],
+    mut overrides: [u32], mut light: [u32], mut spaces: [u32], mut pool: [u32],
+) -> u32 {
+    provide { Mmu, SpaceHw.Live } {
+        app_result_with(mut d, page, result, mut state, active, mut overrides, mut light, mut spaces, mut pool)
+    }
 }

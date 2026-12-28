@@ -194,6 +194,11 @@ setup_received:
     add sp, sp, #32
     cmn r0, #1
     beq reject_request
+    cmp r0, #0xb0000
+    beq report_spaces
+    and r1, r0, #0xff0000
+    cmp r1, #0xa0000
+    beq evict_space
     cmp r0, #0x90000
     beq probe_mbx
     cmp r0, #0x80000
@@ -286,7 +291,34 @@ benchmark:
     bl display_bench
     add sp, sp, #16
     b transmit
+report_spaces:
+    ldr r0, =space_table
+    ldr r1, =space_words
+    ldr r2, =usb_tx
+    mov r3, #16
+    bl space_report
+    b transmit
+evict_space:
+    uxth r0, r0
+    push {r0, r12}
+    ldr r0, =space_table
+    ldr r1, =space_words
+    ldr r2, =phys_pool
+    ldr r3, =phys_words
+    bl space_evict
+    add sp, sp, #8
+    mov r0, #0
+    b transmit
 launch_app:
+    ldr r0, =page_layout
+    ldr r1, =layout_words
+    push {r0, r1}
+    ldr r0, =phys_pool
+    ldr r1, =phys_words
+    push {r0, r1}
+    ldr r0, =space_table
+    ldr r1, =space_words
+    push {r0, r1}
     lsr r0, r6, #16
     push {r0, r8}             @ Publication ID and current timer
     ldr r0, =event_state
@@ -295,18 +327,14 @@ launch_app:
     ldr r0, =diagnostics
     ldr r1, =DIAG_WORDS
     push {r0, r1}
-    ldr r0, =app_staging
-    ldr r1, =app_words
-    push {r0, r1}
     ldr r2, =transfer_banks
     ldr r3, =transfer_words
     ldr r0, =transfer_state
     mov r1, #9
     bl load_app
-    add sp, sp, #32
+    add sp, sp, #48
     cmp r0, #0
     beq reject_request
-    bl app_flip
     mov r0, #0
     b transmit
 transfer_control:

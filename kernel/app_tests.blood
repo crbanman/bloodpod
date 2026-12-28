@@ -1,147 +1,191 @@
-test "a stale, malformed or corrupt publication leaves the running app and both slots alone" {
-    let slot_words = (APP_BYTES/4).to_u64()
+priv fn test_bundle_for(slot: u32) -> [u32; 14] {
+    [5u32, 5, 5, 5, 5,
+     0x31415042, 2, APP_BASE, 36, APP_BASE + 32, DATA_WORDS, app_spec(slot).tag, 0, 0xe12fff1e]
+}
+
+test "a stale, malformed or corrupt publication leaves the running app and spaces alone" {
+    let layout = test_page_layout()
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
     let log = empty_log()
     let shell = [0u32; 16]
-    let dest = Vec.filled(slot_words, 99u32)
     let banks = [0u32, 0x31415042, 1, APP_BASE, 36, APP_BASE+32, 320, 0, 0, 0xe12fff1e]
     let state = [1u32, 7, 36, packet_crc(0, banks[1..], 36)]
     log[DECK_LOG+PANEL_RUN] = 3
     log[DECK_LOG+PUBLISHED] = 9
-    assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 6, 0) == 0)
-    for i in 1..9 {
-        banks[i] ^= 1
+
+    provide { SpaceHw.Mock } {
+        assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 6, 0, mut spaces[..], mut pool[..], layout[..]) == 0)
+        for i in 1..9 {
+            banks[i] ^= 1
+            state[3] = packet_crc(0, banks[1..], 36)
+            assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 7, 0, mut spaces[..], mut pool[..], layout[..]) == 0)
+            banks[i] ^= 1
+        }
+        assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 7, 0, mut spaces[..], mut pool[..], layout[..]) == 0)
         state[3] = packet_crc(0, banks[1..], 36)
-        assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 7, 0) == 0)
-        banks[i] ^= 1
+        shell[5] = PROMPT
+        assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 7, 0, mut spaces[..], mut pool[..], layout[..]) == 0)
+        assert(log[DECK_LOG+PANEL_RUN] == 3 && log[DECK_LOG+PUBLISHED] == 9)
+        assert(pool[1] == 0 && log[DECK_LOG+APP_GENERATION] == 0)
+        shell[5] = 0
+        assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 7, 0, mut spaces[..], mut pool[..], layout[..]) == 1)
+        assert(space_resident(spaces[..], TRIAL_SLOT) && spaces[space_base(TRIAL_SLOT) + SP_CODE] != 0)
+        assert(log[DECK_LOG+PANEL_RUN] == 0 && log[DECK_LOG+PUBLISHED] == 0 && shell[5] == DECK)
+        assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 7, 0, mut spaces[..], mut pool[..], layout[..]) == 0)
+        let tx = [0u32; 16]
+        let shot = [0u32; 2]
+        log[0] = 1
+        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425079c0, 0x180000, 0) == 24)
+        assert(tx[0] == 0x314c5042 && tx[1] == APP_BYTES && tx[2] == 1 && tx[3] == 7 && tx[4] == state[3] && tx[5] == TRIAL)
+        space_destroy(mut spaces[..], mut pool[..], TRIAL_SLOT)
+        assert(pool[1] == 0)
     }
-    // The restored header still has the checksum of the last bad image.
-    assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 7, 0) == 0)
-    state[3] = packet_crc(0, banks[1..], 36)
-    shell[5] = PROMPT
-    assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 7, 0) == 0)
-    assert(log[DECK_LOG+PANEL_RUN] == 3 && log[DECK_LOG+PUBLISHED] == 9)
-    assert(dest[0] == 99 && dest[APP_BYTES/4-1] == 99 && log[DECK_LOG+APP_GENERATION] == 0)
-    shell[5] = 0
-    assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 7, 0) == 1)
-    assert(dest[8] == banks[9] && dest[9] == 0 && dest[APP_BYTES/4-1] == 0)
-    assert(log[DECK_LOG+PANEL_RUN] == 0 && log[DECK_LOG+PUBLISHED] == 0 && shell[5] == DECK)
-    assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 7, 0) == 0)
-    let tx = [0u32; 16]
-    let shot = [0u32; 2]
-    log[0] = 1
-    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425079c0, 0x180000, 0) == 24)
-    assert(tx[0] == 0x314c5042 && tx[1] == APP_BYTES && tx[2] == 1 && tx[3] == 7 && tx[4] == state[3] && tx[5] == TRIAL)
 }
 
-test "a bad first display list or exhausted time budget requests exactly one rollback" {
+test "a bad first display list or exhausted time budget destroys the trial space cleanly" {
     let d = [0u32; 384]
     d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 17]
     let cache = [0u32; 1]
     let light = [0u32; 10]
     let page = [0u32; 320]
-    d[APP_RESULT] = TRIAL
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == (1 | REVERT))
-    assert(d[APP_RESULT] == 10)
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-    d[APP_RESULT] = TRIAL
-    d[PANEL_RUN] = 8
-    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..]) == (1 | REVERT))
-    assert(d[APP_RESULT] == EXPIRED)
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    provide { SpaceHw.Mock } {
+        d[APP_RESULT] = TRIAL
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[APP_RESULT] == 10)
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        d[APP_RESULT] = TRIAL
+        d[PANEL_RUN] = 8
+        assert(app_result_with(mut d[..], page[..], 0, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[APP_RESULT] == EXPIRED)
+    }
 }
 
 test "loading during a split GPU sample keeps both halves and CPU-only updates leave a running panel open" {
-    let slot_words = (APP_BYTES/4).to_u64()
+    let layout = test_page_layout()
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
     let log = empty_log()
     let shell = [0u32; 16]
-    let dest = Vec.filled(slot_words, 0u32)
     let banks = [0x31415042u32, 1, APP_BASE, 36, APP_BASE+32, 320, 0, 0, 0xe12fff1e]
     let state = [0u32, 1, 36, packet_crc(0, banks[..], 36)]
     let tx = [0u32; 4]
-    log[DECK_LOG+SESSION] = 1
-    log[DECK_LOG+STATS] = PANEL_VIEW
-    log[DECK_LOG+PANEL_SLOT] = 1
-    assert(deck_exchange(mut log[..], mut tx[..], 0x77c0, 44, 100, 1) == 16)
-    assert(load_app(state[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut shell[..], 1, 2) == 1)
-    assert(deck_exchange(mut log[..], mut tx[..], 0x78c0, 0x2820, 12, 3) == 16)
-    assert(log[DECK_LOG+PANEL_MEMORY] == 0x64002c)
-    log[DECK_LOG+PANEL_SLOT] = 0
-    assert(deck_exchange(mut log[..], mut tx[..], 0x74c0, 0x2820, 43, 4) == 16)
-    assert(log[DECK_LOG+STATS] == PANEL_VIEW)
+    provide { SpaceHw.Mock } {
+        log[DECK_LOG+SESSION] = 1
+        log[DECK_LOG+STATS] = PANEL_VIEW
+        log[DECK_LOG+PANEL_SLOT] = 1
+        assert(deck_exchange(mut log[..], mut tx[..], 0x77c0, 44, 100, 1) == 16)
+        assert(load_app_with(state[..], banks[..], mut log[..], mut shell[..], 1, 2, mut spaces[..], mut pool[..], layout[..]) == 1)
+        assert(deck_exchange(mut log[..], mut tx[..], 0x78c0, 0x2820, 12, 3) == 16)
+        assert(log[DECK_LOG+PANEL_MEMORY] == 0x64002c)
+        log[DECK_LOG+PANEL_SLOT] = 0
+        assert(deck_exchange(mut log[..], mut tx[..], 0x74c0, 0x2820, 43, 4) == 16)
+        assert(log[DECK_LOG+STATS] == PANEL_VIEW)
+    }
 }
 
-test "Console freezes a preempted sample and rejects drawing into the shell" {
+test "Console freezes a preempted sample, reuses its resident space and rejects drawing into the shell" {
+    let layout = test_page_layout()
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let active = [0u32; 8]
     let slot_words = (APP_BYTES/4).to_u64()
-    let stack = [55u32; 4]
     let d = [0u32; 384]
     let state = [0u32; 17]
     let touch = [0u32; 10]
     let page = [0u32; 1024]
-    let stage = Vec.filled(slot_words, 0u32)
-    let bundle = [0u32, 2, 42, 1, APP_BASE, 36, APP_BASE+32, 320, 0, 0, 0xe12fff1e]
+    let bundle = test_bundle_for(CONSOLE_APP)
     let cache = Vec.filled(slot_words+1, 0u32)
     let light = [0u32; 10]
-    state[5] = CONSOLE | POWER
-    touch[0] = 18
-    touch[8] = 0x80000055
-    page[1023] = 99
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 1, 0,
-        touch[..], mut stage.items.slice_mut(0, slot_words), bundle[..], cache.view_of(), [], mut stack[..]) == (SWITCH_APP | 2))
-    assert(stage[0] == 42 && stage[8] == 0xe12fff1e && page[1023] == 0 && stack[3] == 0)
-    assert(app_result(mut d[..], page[..], 0, mut state[..], [], mut cache.items.slice_mut(0, slot_words+1), mut light[..]) == 0)
-    touch[8] = 0
-    state[5] = CONSOLE
-    deck_offline(mut d[..], 0)
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 1, 0,
-        touch[..], mut stage.items.slice_mut(0, slot_words), bundle[..], cache.view_of(), [], mut stack[..]) == 4)
-    assert(page[0] == POWER && page[1] == 0x80000055 && page[2] == 1)
-    page[64] = 1
-    page[65] = 292 | (302 << 9) | (3 << 21) | (65 << 24)
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache.items.slice_mut(0, slot_words+1), mut light[..]) == 1)
-    assert(d[PUBLISHED] == 1 && d[PANEL_FAULT] == 0)
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 3, 1, 0, 0,
-        touch[..], mut stage.items.slice_mut(0, slot_words), bundle[..], cache.view_of(), [], mut stack[..]) == 2)
-    assert(page[0] == 0 && page[1] == 0 && page[2] == 3)
-    assert(!allowed_cell(16 | (82 << 9) | (7 << 18), CONSOLE))
-    assert(!allowed_cell(16 | (62 << 9), CONSOLE))
-    page[64] = 1
-    page[65] = 16 | (342 << 9)
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache.items.slice_mut(0, slot_words+1), mut light[..]) == 1)
-    assert(state[5] == 0 && d[PUBLISHED] == 0)
+    let log = empty_log()
+    provide { SpaceHw.Mock } {
+        state[5] = CONSOLE | POWER
+        touch[0] = 18
+        touch[8] = 0x80000055
+        assert(app_turn_with(mut state[..], mut d[..], 1, 1, 1, 0,
+            bundle[..], cache.view_of(), log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 2)
+        app_snapshot(mut page[..], state[..], mut d[..], touch[..], log[..], 1, active[4], active[5])
+        let first_gen = spaces[space_base(CONSOLE_APP - 1) + SP_GEN]
+        assert(first_gen == 1 && active[1] == 1)
+        assert(app_result_with(mut d[..], page[..], 0, mut state[..], [], mut cache.items.slice_mut(0, slot_words+1), mut light[..], mut spaces[..], mut pool[..]) == 0)
+        touch[8] = 0
+        state[5] = CONSOLE
+        deck_offline(mut d[..], 0)
+        assert(app_turn_with(mut state[..], mut d[..], 2, 1, 1, 0,
+            bundle[..], cache.view_of(), log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 4)
+        assert(page[0] == POWER && page[1] == 0x80000055 && page[2] == 1)
+        page[64] = 1
+        page[65] = 292 | (302 << 9) | (3 << 21) | (65 << 24)
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache.items.slice_mut(0, slot_words+1), mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[PUBLISHED] == 1 && d[PANEL_FAULT] == 0)
+        assert(app_turn_with(mut state[..], mut d[..], 3, 1, 0, 0,
+            bundle[..], cache.view_of(), log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 2)
+        app_snapshot(mut page[..], state[..], mut d[..], touch[..], log[..], 3, active[4], active[5])
+        assert(spaces[space_base(CONSOLE_APP - 1) + SP_GEN] == first_gen)
+        assert(page[0] == 0 && page[1] == 0 && page[2] == 3)
+        assert(!allowed_cell(16 | (82 << 9) | (7 << 18), CONSOLE))
+        assert(!allowed_cell(16 | (62 << 9), CONSOLE))
+        page[64] = 1
+        page[65] = 16 | (342 << 9)
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache.items.slice_mut(0, slot_words+1), mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(state[5] == 0 && d[PUBLISHED] == 0 && !space_resident(spaces[..], CONSOLE_APP - 1) && pool[1] == 0)
+    }
 }
 
 test "a staged Console failure restores the old role and cannot replace its saved image" {
+    let layout = test_page_layout()
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let active = [0u32; 8]
     let slot_words = (APP_BYTES/4).to_u64()
-    let stack = [55u32; 4]
     let log = empty_log()
     let state = [0u32; 17]
-    let dest = Vec.filled(slot_words, 0u32)
     let banks = [0x31415042u32, 1, APP_BASE, 36, APP_BASE+32, 320, app_spec(CONSOLE_APP).tag, 0, 0xe12fff1e]
     let upload = [0u32, 1, 36, packet_crc(0, banks[..], 36)]
     let page = [0u32; 1024]
     let cache = Vec.filled(slot_words+1, 0u32)
     let light = [0u32; 10]
-    let touch = [0u32; 10]
-    log[DECK_LOG+MAPPED] = DASHBOARD_APP
-    cache[APP_BYTES/4] = 42
-    assert(load_app(upload[..], banks[..], mut dest.items.slice_mut(0, slot_words), mut log[..], mut state[..], 1, 0) == 1)
-    assert(state[5] == CONSOLE && log[DECK_LOG+MAPPED] == CONSOLE_APP)
-    assert(app_result(mut log[DECK_LOG..], page[..], 7, mut state[..], dest.view_of(), mut cache.items.slice_mut(0, slot_words+1), mut light[..]) == (REVERT | 1))
-    assert(log[DECK_LOG+MAPPED] == DASHBOARD_APP && cache[APP_BYTES/4] == 42 && state[5] == 0)
-    state[5] = CONSOLE
-    assert(app_turn(mut state[..], mut log[DECK_LOG..], mut page[..], 0, 2, 1, 0,
-        touch[..], mut dest.items.slice_mut(0, slot_words), [], cache.view_of(), [], mut stack[..]) == 1)
-    assert(state[5] == 0 && log[DECK_LOG+MAPPED] == DASHBOARD_APP)
+    provide { SpaceHw.Mock } {
+        log[DECK_LOG+MAPPED] = DASHBOARD_APP
+        cache[APP_BYTES/4] = 42
+        assert(load_app_with(upload[..], banks[..], mut log[..], mut state[..], 1, 0, mut spaces[..], mut pool[..], layout[..]) == 1)
+        assert(state[5] == CONSOLE && log[DECK_LOG+MAPPED] == CONSOLE_APP)
+        assert(app_result_with(mut log[DECK_LOG..], page[..], 7, mut state[..], banks[..], mut cache.items.slice_mut(0, slot_words+1), mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(log[DECK_LOG+MAPPED] == DASHBOARD_APP && cache[APP_BYTES/4] == 42 && state[5] == 0 && pool[1] == 0)
+        state[5] = CONSOLE
+        assert(app_turn_with(mut state[..], mut log[DECK_LOG..], 0, 2, 1, 0,
+            [], cache.view_of(), [], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 1)
+        assert(state[5] == 0 && log[DECK_LOG+MAPPED] == DASHBOARD_APP)
+    }
 }
 
 test "Stats receives only current host telemetry and cannot draw over its Back button" {
-    let stack = [55u32; 4]
     let state = [0u32; 17]
     let d = [0u32; 384]
     let page = [77u32; 1024]
-    let stage = [0u32; 1]
     let light = [0u32; 10]
     let cache = [0u32; 1]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    fake_resident(mut spaces[..], STATS_APP - 1)
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let active = [0u32; 8]
+    let layout = test_page_layout()
+    let log = empty_log()
     state[5] = DECK | POWER
     state[9] = 123
     d[SESSION] = 1
@@ -153,48 +197,61 @@ test "Stats receives only current host telemetry and cannot draw over its Back b
     d[SAMPLES] = 1
     d[HISTORY+COLUMNS-2] = 55
     d[HISTORY+COLUMNS-1] = 0x2b3264
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 1, 1, 0, 0,
-        [], mut stage[..], [], cache[..], [], mut stack[..]) == 2)
-    assert(page[0] == 0x2b3264 && page[4] == 1 && page[9] == 1 && page[57] == 100)
-    assert(page[1] == 0 && page[2] == 0 && page[3] == 0 && page[56] == 0)
-    deck_offline(mut d[..], 0)
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 2, 1, 0, 0,
-        [], mut stage[..], [], cache[..], [], mut stack[..]) == 3)
-    assert(page[0] == 0xffffffff && page[4] == 0 && page[9] == 0 && page[57] == 0)
-    page[64] = 1
-    page[65] = 180 | (429 << 9) | (65 << 24)
-    assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-    assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
+    provide { SpaceHw.Mock } {
+        assert(app_turn_with(mut state[..], mut d[..], 1, 1, 0, 0,
+            [], cache[..], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 2)
+        for i in 0..320 { page[i] = 0 }
+        app_snapshot(mut page[..], state[..], mut d[..], [], log[..], 1, active[4], active[5])
+        assert(page[0] == 0x2b3264 && page[4] == 1 && page[9] == 1 && page[57] == 100)
+        assert(page[1] == 0 && page[2] == 0 && page[3] == 0 && page[56] == 0)
+        deck_offline(mut d[..], 0)
+        assert(app_turn_with(mut state[..], mut d[..], 2, 1, 0, 0,
+            [], cache[..], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 3)
+        app_snapshot(mut page[..], state[..], mut d[..], [], log[..], 2, active[4], active[5])
+        assert(page[0] == 0xffffffff && page[4] == 0 && page[9] == 0 && page[57] == 0)
+        page[64] = 1
+        page[65] = 180 | (429 << 9) | (65 << 24)
+        assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(d[PUBLISHED] == 0 && d[STATS] == 0 && d[PANEL_FAULT] == 10)
+    }
 }
 
 test "animation waits for submission and panel wake, preserving a pending update" {
-    let stack = [55u32; 4]
     let state = [0u32; 17]
     let d = [0u32; 384]
     let log = empty_log()
     let page = [0u32; 320]
     let touch = [0u32; 48]
-    let stage = [0u32; 1]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    fake_resident(mut spaces[..], FLUX_APP - 1)
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let active = [0u32; 8]
+    let layout = test_page_layout()
     state[5] = app_spec(FLUX_APP).screen
     d[MAPPED] = FLUX_APP
     d[PANEL_RUN] = 1
     log[DISPLAY] = 5
     log[DISPLAY+5] = 4
     log[DISPLAY+1] = 7123
-    for phase in [PANEL_ASLEEP, SLEEP_OUT, DISPLAY_ON] {
-        log[DISPLAY+PANEL_PHASE] = phase
-        assert(app_turn(mut state[..], mut d[..], mut page[..], 500, 1, 1, 0,
-            touch[..], mut stage[..], [], [], log[..], mut stack[..]) == 0)
+    provide { SpaceHw.Mock } {
+        for phase in [PANEL_ASLEEP, SLEEP_OUT, DISPLAY_ON] {
+            log[DISPLAY+PANEL_PHASE] = phase
+            assert(app_turn_with(mut state[..], mut d[..], 500, 1, 1, 0,
+                [], [], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 0)
+        }
+        log[DISPLAY+PANEL_PHASE] = 0
+        assert(app_turn_with(mut state[..], mut d[..], 900, 1, 0, 0,
+            [], [], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 2)
+        app_snapshot(mut page[..], state[..], mut d[..], touch[..], log[..], 900, active[4], active[5])
+        assert(page[4] == 900 && page[5] == 4 && page[6] == 7123)
+        assert(app_turn_with(mut state[..], mut d[..], 950, 1, 0, 0,
+            [], [], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 0)
+        log[DISPLAY] += 1
+        assert(app_turn_with(mut state[..], mut d[..], 1000, 1, 0, 0,
+            [], [], log[..], mut spaces[..], mut pool[..], layout[..], mut active[..]) == 2)
     }
-    log[DISPLAY+PANEL_PHASE] = 0
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 900, 1, 0, 0,
-        touch[..], mut stage[..], [], [], log[..], mut stack[..]) == 2)
-    assert(page[4] == 900 && page[5] == 4 && page[6] == 7123)
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 950, 1, 0, 0,
-        touch[..], mut stage[..], [], [], log[..], mut stack[..]) == 0)
-    log[DISPLAY] += 1
-    assert(app_turn(mut state[..], mut d[..], mut page[..], 1000, 1, 0, 0,
-        touch[..], mut stage[..], [], [], log[..], mut stack[..]) == 2)
 }
 
 test "a vector prefix requires the grant, a complete payload and captions outside the viewport" {
@@ -203,18 +260,24 @@ test "a vector prefix requires the grant, a complete payload and captions outsid
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
     page[64] = 3
     page[65] = VECTOR_LAYER | (1 << 24)
     page[66] = 0xffffffff
     page[67] = 16 | (82 << 9)
-    for i in 0u32..4 {
-        d[MAPPED] = if i == 0 { CONSOLE_APP } else { APP_COUNT+1 }
-        d[install_record(APP_COUNT+1)+1] = USE_DISPLAY | USE_FRAMES
-        state[5] = foreground_spec(d[MAPPED], d[..]).screen
-        if i == 2 { page[67] = 16 | (122 << 9) }
-        if i == 3 { page[65] = VECTOR_LAYER | (3 << 24) }
-        assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-        assert(d[PUBLISHED] == (if i == 1 { 3u32 } else { 0u32 }))
+    provide { SpaceHw.Mock } {
+        for i in 0u32..4 {
+            d[MAPPED] = if i == 0 { CONSOLE_APP } else { APP_COUNT+1 }
+            d[install_record(APP_COUNT+1)+1] = USE_DISPLAY | USE_FRAMES
+            state[5] = foreground_spec(d[MAPPED], d[..]).screen
+            if i == 2 { page[67] = 16 | (122 << 9) }
+            if i == 3 { page[65] = VECTOR_LAYER | (3 << 24) }
+            assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+            assert(d[PUBLISHED] == (if i == 1 { 3u32 } else { 0u32 }))
+        }
     }
 }
 
@@ -224,13 +287,19 @@ test "the field layer accepts up to 128 samples" {
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
     state[5] = app_spec(FLUX_APP).screen
     d[MAPPED] = FLUX_APP
-    for n in [48u32, 49, 128, 129] {
-        page[64] = n+1
-        page[65] = FIELD_LAYER | (n << 24)
-        assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-        assert(d[PUBLISHED] == (if n <= 128 { n+1 } else { 0u32 }))
+    provide { SpaceHw.Mock } {
+        for n in [48u32, 49, 128, 129] {
+            page[64] = n+1
+            page[65] = FIELD_LAYER | (n << 24)
+            assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+            assert(d[PUBLISHED] == (if n <= 128 { n+1 } else { 0u32 }))
+        }
     }
 }
 
@@ -240,13 +309,19 @@ test "mixed layers bound both parts and reject an incomplete field" {
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
-    for header in [0xa0a00060u32, 0xa0a00061, 0xa1a00060, 0x5fa00060, 0x01a00000] {
-        state[5] = app_spec(FLUX_APP).screen
-        d[MAPPED] = FLUX_APP
-        page[64] = (header >> 24)+1
-        page[65] = header
-        assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-        assert(d[PUBLISHED] == (if header == 0xa0a00060 { 161u32 } else { 0u32 }))
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    provide { SpaceHw.Mock } {
+        for header in [0xa0a00060u32, 0xa0a00061, 0xa1a00060, 0x5fa00060, 0x01a00000] {
+            state[5] = app_spec(FLUX_APP).screen
+            d[MAPPED] = FLUX_APP
+            page[64] = (header >> 24)+1
+            page[65] = header
+            assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+            assert(d[PUBLISHED] == (if header == 0xa0a00060 { 161u32 } else { 0u32 }))
+        }
     }
 }
 
@@ -258,19 +333,25 @@ test "a mid-frame exit survives Home and distinguishes timeouts from user traps"
     let page = [0u32; 320]
     let cache = [0u32; 1]
     let light = [0u32; 10]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
     log[0] = 1
     log[DECK_LOG+MAPPED] = FLUX_APP
     log[DECK_LOG+APP_RESULT] = ACCEPTED
-    for i in 0u32..2 {
-        state[5] = app_spec(FLUX_APP).screen | GRID_CONTACT
-        state[8] = 555+i
-        log[DECK_LOG+PANEL_RUN] = 8
-        let result = if i == 0 { 0u32 } else { 4u32 }
-        assert(app_result(mut log[DECK_LOG..], page[..], result, mut state[..], [], mut cache[..], mut light[..]) == 1)
-        assert(state[5] == 0 && log[DECK_LOG+APP_RESULT] == ACCEPTED)
-        assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425079c0, 0x100001, 0) == 16)
-        assert(tx[0] == i+1 && tx[1] == app_spec(FLUX_APP).tag && tx[2] == 555+i)
-        assert(tx[3] == (if i == 0 { 13u32 } else { 4u32 }))
+    provide { SpaceHw.Mock } {
+        for i in 0u32..2 {
+            state[5] = app_spec(FLUX_APP).screen | GRID_CONTACT
+            state[8] = 555+i
+            log[DECK_LOG+PANEL_RUN] = 8
+            let result = if i == 0 { 0u32 } else { 4u32 }
+            assert(app_result_with(mut log[DECK_LOG..], page[..], result, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+            assert(state[5] == 0 && log[DECK_LOG+APP_RESULT] == ACCEPTED)
+            assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425079c0, 0x100001, 0) == 16)
+            assert(tx[0] == i+1 && tx[1] == app_spec(FLUX_APP).tag && tx[2] == 555+i)
+            assert(tx[3] == (if i == 0 { 13u32 } else { 4u32 }))
+        }
     }
 }
 
@@ -280,17 +361,23 @@ test "full panel density needs fullscreen and frames and caps the sample count" 
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
     let slot = APP_COUNT+1
     let both = USE_FRAMES | USE_FULLSCREEN
-    for grants in [USE_FRAMES, USE_FULLSCREEN, both] {
-        d[install_record(slot)+1] = USE_DISPLAY | grants
-        for n in [192u32, 193] {
-            d[MAPPED] = slot
-            state[5] = slot << 4
-            page[64] = n+1
-            page[65] = SCREEN_FIELD | (n << 24)
-            assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
-            assert(d[PUBLISHED] == (if grants == both && n == 192 { n+1 } else { 0u32 }))
+    provide { SpaceHw.Mock } {
+        for grants in [USE_FRAMES, USE_FULLSCREEN, both] {
+            d[install_record(slot)+1] = USE_DISPLAY | grants
+            for n in [192u32, 193] {
+                d[MAPPED] = slot
+                state[5] = slot << 4
+                page[64] = n+1
+                page[65] = SCREEN_FIELD | (n << 24)
+                assert(app_result_with(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..], mut spaces[..], mut pool[..]) == 1)
+                assert(d[PUBLISHED] == (if grants == both && n == 192 { n+1 } else { 0u32 }))
+            }
         }
     }
 }

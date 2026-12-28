@@ -14,11 +14,11 @@ test "standalone packages cannot claim a system tag, a device service or malform
         assert(install_slot(image[..], d[..]) == 0)
     }
     image = sample_install()
-    for denied in [USE_BACKLIGHT, USE_SYSTEMINFO, USE_TELEMETRY, USE_MULTITOUCH, 1024u32] {
+    for denied in [USE_BACKLIGHT, USE_SYSTEMINFO, USE_TELEMETRY, USE_MULTITOUCH, 2048u32, 4u32 << ARENA_SHIFT] {
         image[7] = USE_DISPLAY | denied
         assert(install_slot(image[..], d[..]) == 0)
     }
-    image[7] = USE_DISPLAY | USE_INPUT | USE_MULTITOUCH | USE_FULLSCREEN | USE_MOTION
+    image[7] = USE_DISPLAY | USE_INPUT | USE_MULTITOUCH | USE_FULLSCREEN | USE_MOTION | USE_ARENA | (4 << ARENA_SHIFT)
     assert(install_slot(image[..], d[..]) == slot)
     image[7] = USE_INPUT
     assert(install_slot(image[..], d[..]) == 0)
@@ -32,11 +32,15 @@ test "standalone packages cannot claim a system tag, a device service or malform
     assert(install_slot(image[..], d[..]) == 0)
 }
 
-test "a failed update leaves the tile, grants and saved code together" {
+test "a failed update leaves the tile, grants, resident space and saved code together" {
+    let layout = test_page_layout()
+    let pool = [0u32; 892]
+    phys_init(mut pool[..])
+    let spaces = [0u32; 100]
+    space_init(mut spaces[..])
     let slot_words = (APP_BYTES/4).to_u64()
     let log = empty_log()
     let state = [0u32; 17]
-    let stage = Vec.filled(slot_words, 0u32)
     let words = (APP_COUNT+INSTALL_LIMIT).to_u64() * slot_words
     let saved = Vec.filled(words, 0u32)
     let page = [0u32; 320]
@@ -44,23 +48,28 @@ test "a failed update leaves the tile, grants and saved code together" {
     let image = sample_install()
     let upload = [0u32, 1, 92, packet_crc(0, image[..], 92)]
     let first = DECK_LOG+INSTALLED
-    assert(load_app(upload[..], image[..], mut stage.items.slice_mut(0, slot_words), mut log[..], mut state[..], 1, 0) == 1)
-    assert(log[first] == 0 && state[HOME_EXTRAS] == 0)
-    page[64] = 1
-    page[65] = 16 | (82 << 9) | (65 << 24)
-    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage.view_of(),
-        mut saved.items.slice_mut(0, words), mut light[..]) == 1)
-    assert(state[5] == 0 && state[HOME_EXTRAS] == 1 && log[first] == image[6])
-    image[7] = USE_DISPLAY
-    image[8] = 42
-    image[9] = 0x2057454e
-    upload[3] = packet_crc(0, image[..], 92)
-    assert(load_app(upload[..], image[..], mut stage.items.slice_mut(0, slot_words), mut log[..], mut state[..], 1, 0) == 1)
-    page[REQUEST] = 1
-    assert(app_result(mut log[DECK_LOG..], page[..], 1, mut state[..], stage.view_of(),
-        mut saved.items.slice_mut(0, words), mut light[..]) == (1 | REVERT))
-    assert(log[first+1] == 3 && log[first+2] == 0x204b4e49 && saved[APP_COUNT*(APP_BYTES/4)+8] == 0xe12fff1e)
-    assert(log[DECK_LOG+HOME_REVISION] == 1 && log[DECK_LOG+APP_RESULT] == DENIED)
+    provide { SpaceHw.Mock } {
+        assert(load_app_with(upload[..], image[..], mut log[..], mut state[..], 1, 0, mut spaces[..], mut pool[..], layout[..]) == 1)
+        assert(log[first] == 0 && state[HOME_EXTRAS] == 0)
+        page[64] = 1
+        page[65] = 16 | (82 << 9) | (65 << 24)
+        assert(app_result_with(mut log[DECK_LOG..], page[..], 1, mut state[..], image[..],
+            mut saved.items.slice_mut(0, words), mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(state[5] == 0 && state[HOME_EXTRAS] == 1 && log[first] == image[6])
+        assert(space_resident(spaces[..], APP_COUNT))
+        let used_after_install = pool[1]
+        image[7] = USE_DISPLAY
+        image[8] = 42
+        image[9] = 0x2057454e
+        upload[3] = packet_crc(0, image[..], 92)
+        assert(load_app_with(upload[..], image[..], mut log[..], mut state[..], 1, 0, mut spaces[..], mut pool[..], layout[..]) == 1)
+        page[REQUEST] = 1
+        assert(app_result_with(mut log[DECK_LOG..], page[..], 1, mut state[..], image[..],
+            mut saved.items.slice_mut(0, words), mut light[..], mut spaces[..], mut pool[..]) == 1)
+        assert(log[first+1] == 3 && log[first+2] == 0x204b4e49 && saved[APP_COUNT*(APP_BYTES/4)+8] == 0xe12fff1e)
+        assert(log[DECK_LOG+HOME_REVISION] == 1 && log[DECK_LOG+APP_RESULT] == DENIED)
+        assert(space_resident(spaces[..], APP_COUNT) && !space_resident(spaces[..], TRIAL_SLOT) && pool[1] == used_after_install)
+    }
 }
 
 test "full slots refuse new tags and removal leaves the other tile in place" {
@@ -75,7 +84,7 @@ test "full slots refuse new tags and removal leaves the other tile in place" {
     log[REMOTE+4] = SYSTEM
     assert(remove_install(mut log[..], 0x324b4e49) == 0xffffffff)
     log[REMOTE+4] = 0
-    assert(remove_install(mut log[..], 0x324b4e49) == 0)
+    assert(remove_install(mut log[..], 0x324b4e49) == (0xa0000 | APP_COUNT))
     assert(log[DECK_LOG+INSTALL_MASK] == 2 && install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+1)
     image[6] = 0x314b4e49
     assert(install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+2)

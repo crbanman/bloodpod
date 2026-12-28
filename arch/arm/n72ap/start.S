@@ -67,26 +67,20 @@ check_sctlr:
     str r2, [r0], #4
     cmp r0, r1
     blo 1b
-    .macro build_map root, swapped
-    mov r0, #\swapped
-    push {r0, lr}
-    ldr r0, =\root
+    ldr r0, =page_tables
     ldr r1, =table_words
     ldr r2, =page_layout
     ldr r3, =layout_words
     bl build_pages
-    add sp, sp, #8
     cmp r0, #0
     beq bad_mapping
-    .endm
-    build_map page_tables, 0
-    build_map alt_tables, 1
 
     @ TTBR0 covers the whole address space. Domain 0 is a client so
     @ AP and XN apply even to privileged accesses.
     mov r1, #0
     mcr p15, 0, r1, c7, c10, 4     @ drain table writes
     mcr p15, 0, r1, c13, c0, 0     @ no FCSE relocation
+    mcr p15, 0, r1, c13, c0, 1     @ CONTEXTIDR = 0 (kernel/probe ASID)
     mcr p15, 0, r1, c2, c0, 2      @ TTBCR.N = 0
     ldr r0, =page_tables
     mcr p15, 0, r0, c2, c0, 0
@@ -114,6 +108,9 @@ write_control:
     ldr r0, =phys_pool
     ldr r1, =phys_words
     bl phys_init
+    ldr r0, =space_table
+    ldr r1, =space_words
+    bl space_init
     bl irq_init
     ldr r4, =0x3c7000b4  @ Timer F count, configured by U-Boot
     ldr r8, [r4]
@@ -230,14 +227,20 @@ poll_power:
     mov r5, r0
     tst r5, #2
     bne restart
-    ldr r0, =event_state
-    ldr r1, =STATE_WORDS
-    ldr r2, =deck_state
-    ldr r3, =DECK_WORDS
-    ldr r10, =user_stack
-    ldr r11, =user_stack_words
+    ldr r10, =active_space
+    mov r11, #8
+    push {r10, r11}
+    ldr r10, =page_layout
+    ldr r11, =layout_words
+    push {r10, r11}
+    ldr r10, =phys_pool
+    ldr r11, =phys_words
+    push {r10, r11}
+    ldr r10, =space_table
+    ldr r11, =space_words
     push {r10, r11}
     ldr r10, =diagnostics
+    ldr r2, =deck_state
     sub r11, r2, r10
     lsr r11, r11, #2           @ Read-only prefix excludes mutable Deck state
     push {r10, r11}
@@ -247,61 +250,80 @@ poll_power:
     ldr r10, =app_bundle
     ldr r11, =bundle_words
     push {r10, r11}
-    ldr r10, =app_staging
-    ldr r11, =app_words
-    push {r10, r11}
-    ldr r10, =touch_state
-    mov r11, #TOUCH_WORDS
-    push {r10, r11}
-    ldr r10, =user_data
-    ldr r11, =user_words
+    and r0, r5, #1
     ldr r12, =user_report
     ldr r12, [r12]
-    and r0, r5, #1
     push {r0, r12}             @ Dirty flag and probe state
-    ldr r0, =event_state
     ldr r12, =timer_stats
     ldr r12, [r12]
-    push {r8, r12}
-    push {r10-r11}
+    push {r8, r12}             @ now and timer mode
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
     bl app_turn
     add sp, sp, #72
     and r1, r0, #1
     orr r5, r5, r1
-    tst r0, #8
-    bne revert_app
-    tst r0, #16               @ Foreground changed, image staged by Blood
-    beq 1f
-    bl app_flip
-    mov r0, #2
-1:
-    lsrs r0, r0, #1
+    lsrs r6, r0, #1
     beq after_app
+    cmp r6, #1
+    bne run_app_slice
+    ldr r10, =active_space
+    ldr r11, [r10, #16]        @ arena_base
+    ldr r12, [r10, #20]        @ arena_bytes
+    push {r8, r11, r12, lr}    @ now, arena_base, arena_bytes, pad
+    ldr r0, =diagnostics
+    ldr r2, =deck_state
+    sub r1, r2, r0
+    lsr r1, r1, #2
+    push {r0, r1}              @ log prefix
+    ldr r0, =touch_state
+    mov r1, #TOUCH_WORDS
+    push {r0, r1}              @ touch slice
+    ldr r0, =deck_state
+    ldr r1, =DECK_WORDS
+    push {r0, r1}              @ deck state
+    ldr r0, [r10, #8]          @ app data_phys
+    ldr r1, =user_words
+    ldr r2, =event_state
+    ldr r3, =STATE_WORDS
+    bl app_snapshot
+    add sp, sp, #40
+run_app_slice:
+    ldr r10, =active_space
+    mov r0, r6                 @ 1=fresh, 2=resume
+    ldr r1, [r10, #12]         @ abi_words
+    ldr r2, [r10, #0]          @ l1_phys
+    ldr r3, [r10, #4]          @ asid
     bl app_slice
-    ldr r2, =user_data
-    mov r3, #320
+    ldr r10, =phys_pool
+    ldr r11, =phys_words
+    push {r10, r11, r12}       @ pool + alignment pad
+    ldr r10, =space_table
+    ldr r11, =space_words
+    push {r10, r11}
     ldr r10, =backlight_state
     ldr r11, =LIGHT_WORDS
-    push {r10, r11, lr}
+    push {r10, r11}
     ldr r10, =app_overrides
     ldr r11, =override_words
     push {r10, r11}
+    ldr r12, =active_space
+    ldr r10, [r12, #24]        @ code_phys
+    ldr r11, [r12, #28]        @ code_words
+    push {r10, r11}
     ldr r10, =event_state
     ldr r11, =STATE_WORDS
-    ldr r12, =app_slot
-    ldr r1, =app_words
-    push {r1}
-    push {r0, r10-r12}
+    push {r0, r10, r11}        @ result + state slice
+    ldr r2, [r12, #8]          @ data_phys
+    mov r3, #320
     ldr r0, =deck_state
     ldr r1, =DECK_WORDS
     bl app_result
-    add sp, sp, #40
+    add sp, sp, #56
     and r1, r0, #1
     orr r5, r5, r1
-    tst r0, #8
-    beq after_app
-revert_app:
-    bl app_flip
 after_app:
     bl files_turn
     orr r5, r5, r0

@@ -39,20 +39,21 @@ user_active:
     .space 4
 
 .section .text.user_slice, "ax"
-@ The foreground app owns its scratch page across updates. Blood clears it on
-@ launch. Initialize a fresh call for each event, or resume a timer slice.
+@ Enter a resident app's isolated address space (r0=mode: 1 fresh / 2 resume,
+@ r1=abi_words, r2=l1_phys, r3=asid). Switches TTBR0 + CONTEXTIDR per ARM1176 TRM 6.5.2.
 .global app_slice
 .type app_slice, %function
 app_slice:
     mrs r12, cpsr
     push {r4-r12, lr}
+    mov r4, r2                 @ l1_phys
+    mov r5, r3                 @ asid
     cmp r0, #2
-    beq resume_dashboard
+    beq switch_app_space
     ldr r0, =user_context
-    ldr r1, =user_data
-    ldr r2, =app_slot
-    ldr r2, [r2, #20]         @ Validated word count, ABI 1 or 2
-    stmia r0!, {r1,r2}
+    mov r2, r1                 @ abi_words -> user r1
+    ldr r1, =user_data         @ user_data VA -> user r0
+    stmia r0!, {r1, r2}
     mov r2, #0
     mov r3, #11
 1:
@@ -62,9 +63,16 @@ app_slice:
     ldr r1, =user_stack_top
     ldr r2, =app_return
     ldr r3, =app_main
-    mov r4, #0x150
-    stm r0, {r1-r4}
-resume_dashboard:
+    mov r6, #0x150
+    stm r0, {r1-r3, r6}
+switch_app_space:
+    mov r0, #0
+    mcr p15, 0, r0, c13, c0, 1 @ CONTEXTIDR = 0 (kernel ASID)
+    mcr p15, 0, r0, c7, c5, 4  @ ISB
+    mcr p15, 0, r4, c2, c0, 0  @ TTBR0 = app l1_phys
+    mcr p15, 0, r0, c7, c5, 4  @ ISB
+    mcr p15, 0, r5, c13, c0, 1 @ CONTEXTIDR = app asid
+    mcr p15, 0, r0, c7, c5, 4  @ ISB
     mov r1, #2
     b enter_user
 
@@ -175,8 +183,15 @@ return_to_kernel:
     mov r1, #0
     str r1, [r0]
     cmp r3, #2
-    moveq r0, r2
-    popeq {r4-r12, pc}
+    bne slice_done
+    @ Restore base kernel map and ASID 0 without flushing caches or other ASIDs.
+    mcr p15, 0, r1, c13, c0, 1
+    mcr p15, 0, r1, c7, c5, 4
+    ldr r0, =page_tables
+    mcr p15, 0, r0, c2, c0, 0
+    mcr p15, 0, r1, c7, c5, 4
+    mov r0, r2
+    pop {r4-r12, pc}
 slice_done:
     ldr r0, =timer_stats
     ldr r0, [r0]
@@ -197,24 +212,90 @@ slice_done:
 .section .bundle, "a"
 .incbin "build/apps.bundle"
 
-@ The two immutable maps differ only in the physical backing of the
-@ app and staging windows. IRQs are masked and user mode is stopped.
-.section .text.app_flip, "ax"
-.global app_flip
-app_flip:
-    mrc p15, 0, r0, c2, c0, 0
-    ldr r1, =page_tables
-    cmp r0, r1
-    ldreq r1, =alt_tables
-    mov r0, #0
-    mcr p15, 0, r0, c7, c10, 4
-    @ Drop cached app literals before their frames become uncached
-    @ staging RAM. Preserve dirty stack and app data across the switch.
-    mcr p15, 0, r0, c7, c14, 0
-    mcr p15, 0, r0, c7, c10, 4
-    mcr p15, 0, r1, c2, c0, 0
-    mcr p15, 0, r0, c8, c7, 0
-    mcr p15, 0, r0, c7, c5, 0
-    mcr p15, 0, r0, c7, c10, 4
-    mcr p15, 0, r0, c7, c5, 4
+@ ARM1176 cache, TLB and bulk memory primitives for per-app address spaces.
+.section .text.mmu, "ax"
+.global n72_ram_read, n72_ram_write
+.type n72_ram_read, %function
+n72_ram_read:
+    ldr r0, [r0]
     bx lr
+.type n72_ram_write, %function
+n72_ram_write:
+    str r1, [r0]
+    bx lr
+
+.global n72_clean_range
+.type n72_clean_range, %function
+n72_clean_range:
+    cmp r1, #0
+    bxeq lr
+    add r1, r0, r1
+    bic r0, r0, #31
+1:
+    mcr p15, 0, r0, c7, c10, 1 @ Clean D-cache line by MVA
+    add r0, r0, #32
+    cmp r0, r1
+    blo 1b
+    mov r0, #0
+    mcr p15, 0, r0, c7, c10, 4 @ DSB
+    bx lr
+
+.global n72_flush_asid
+.type n72_flush_asid, %function
+n72_flush_asid:
+    mov r1, #0
+    mcr p15, 0, r1, c7, c10, 4 @ DSB
+    mcr p15, 0, r1, c7, c5, 0  @ Invalidate I-cache
+    and r0, r0, #255
+    mcr p15, 0, r0, c8, c7, 2  @ Invalidate unified TLB entries for ASID
+    mcr p15, 0, r1, c7, c10, 4 @ DSB
+    mcr p15, 0, r1, c7, c5, 4  @ ISB
+    bx lr
+
+.global n72_zero_words
+.type n72_zero_words, %function
+n72_zero_words:
+    push {r4-r9, lr}
+    mov r2, #0
+    mov r3, #0
+    mov r4, #0
+    mov r5, #0
+    mov r6, #0
+    mov r7, #0
+    mov r8, #0
+    mov r9, #0
+1:
+    cmp r1, #8
+    blo 2f
+    stmia r0!, {r2-r9}
+    sub r1, r1, #8
+    b 1b
+2:
+    cmp r1, #0
+    beq 3f
+    str r2, [r0], #4
+    sub r1, r1, #1
+    b 2b
+3:
+    pop {r4-r9, pc}
+
+.global n72_copy_words
+.type n72_copy_words, %function
+n72_copy_words:
+    push {r4-r10, lr}
+1:
+    cmp r2, #8
+    blo 2f
+    ldmia r1!, {r3-r10}
+    stmia r0!, {r3-r10}
+    sub r2, r2, #8
+    b 1b
+2:
+    cmp r2, #0
+    beq 3f
+    ldr r3, [r1], #4
+    str r3, [r0], #4
+    sub r2, r2, #1
+    b 2b
+3:
+    pop {r4-r10, pc}
