@@ -152,6 +152,124 @@ def put(fd, info, data):
     return result
 
 
+class ArenaUpload(NamedTuple):
+    state: int
+    slot: int
+    capacity: int
+    target: int
+    received: int
+    crc: int
+    done_gen: int
+
+
+def arena_status_info(fd):
+    try:
+        raw = control(fd, 0x62, 0x4250, 0, 32)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            sys.exit("The running kernel does not support direct Arena uploads.")
+        raise
+    magic, *fields = struct.unpack("<4s7I", raw)
+    if magic != b"BPU1":
+        sys.exit("Invalid BloodPod Arena upload report")
+    return ArenaUpload(*fields)
+
+
+def arena_status(fd):
+    status(fd)
+    info = arena_status_info(fd)
+    names = ("idle", "active", "ok", "crc_err", "aborted")
+    label = names[info.state] if info.state < len(names) else f"unknown({info.state})"
+    print(f"arena-upload state={label} slot={info.slot + 1} cap={info.capacity:,} "
+          f"recv={info.received:,}/{info.target:,} crc={info.crc:08X} gen={info.done_gen}")
+
+
+def arena_put_bytes(fd, data, *, slot=0, offset=0, quiet=False):
+    if offset < 0 or offset % 4 != 0:
+        sys.exit("Arena offset must be a non-negative multiple of 4")
+    if len(data) == 0:
+        sys.exit("Arena upload payload cannot be empty")
+    if len(data) % 4 != 0:
+        data = data + bytes(4 - (len(data) % 4))
+    status(fd)
+    fcntl.ioctl(fd, 0x8004550f, bytearray(4))
+    control(fd, 0x62, 0x4250, 1, 0)
+    chunk = 32768 if transfer_chunk(fd) > 60 else 64
+    crc = zlib.crc32(data)
+    t0 = time.monotonic()
+    bulk_out(fd, struct.pack("<5I", 0x41445042, slot, offset, len(data), crc))
+    info = arena_status_info(fd)
+    if info.state != 1 or info.target != len(data) or info.received != 0:
+        sys.exit(f"Arena upload refused (state={info.state}, cap={info.capacity:,}, need={offset + len(data):,})")
+    pos = 0
+    total = len(data)
+    next_report = 1024 * 1024
+    while pos < total:
+        end = min(pos + chunk, total)
+        bulk_out(fd, data[pos:end])
+        pos = end
+        if not quiet and total >= 2 * 1024 * 1024 and pos >= next_report:
+            dt = max(time.monotonic() - t0, 1e-6)
+            print(f"\r  {pos / 1048576:.1f}/{total / 1048576:.1f} MiB ({pos / 1048576 / dt:.2f} MiB/s)...",
+                  end="", file=sys.stderr, flush=True)
+            next_report += 1024 * 1024
+    if not quiet and total >= 2 * 1024 * 1024:
+        print("", file=sys.stderr)
+    done = arena_status_info(fd)
+    if done.state != 2 or done.received != total or done.crc != crc:
+        sys.exit(f"Arena upload failed (state={done.state}, recv={done.received}/{total}, "
+                 f"crc={done.crc:08X} != {crc:08X})")
+    dt = max(time.monotonic() - t0, 1e-6)
+    if not quiet:
+        print(f"Uploaded {total:,} bytes to slot {done.slot + 1} arena+{offset} in {dt:.2f}s "
+              f"({total / 1048576 / dt:.2f} MiB/s)  CRC32 {crc:08X}")
+    return done
+
+
+def arena_put_file(fd, path, *, slot=0, offset=0):
+    data = Path(path).read_bytes()
+    return arena_put_bytes(fd, data, slot=slot, offset=offset)
+
+
+def llm_load_model(fd, path, *, slot=0):
+    data = Path(path).read_bytes()
+    if len(data) < 144 or data[:4] != b"BPLM":
+        sys.exit(f"{path} is not a BPLM model")
+    # Clear magic word first, stream body at +4, then publish magic word atomically.
+    arena_put_bytes(fd, bytes(4), slot=slot, offset=0, quiet=True)
+    arena_put_bytes(fd, data[4:], slot=slot, offset=4)
+    arena_put_bytes(fd, data[:4], slot=slot, offset=0, quiet=True)
+    print(f"Published BPLM model ({len(data):,} bytes) atomically into TINY LLM Arena")
+
+
+def llm_send_prompt(fd, options):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import export_llm
+    info = arena_status_info(fd)
+    cap = info.capacity
+    if cap == 0:
+        # Query resident spaces to find the active LLM Arena capacity.
+        slot_cap = 0
+        for page_idx, sz in ((2, 56), (3, 16)):
+            raw = control(fd, 0x79, 0x4250, page_idx, sz)
+            for i in range(0, sz, 8):
+                w0, w1 = struct.unpack_from("<2I", raw, i)
+                mib = w1 >> 16
+                if (w0 >> 31) and mib >= 16:
+                    slot_cap = mib * 1024 * 1024
+        cap = slot_cap
+    if cap < 4096:
+        sys.exit("No active LLM Arena found (open TINY LLM on the iPod first)")
+    seq = int(time.time() * 1000) & 0x7fffffff or 1
+    tok_path = Path(options.tokenizer) if options.tokenizer else None
+    pkt = export_llm.pack_prompt_mailbox(
+        Path(options.model), options.prompt, seq=seq,
+        temp=options.temp, max_gen=options.max_tokens, tokenizer_path=tok_path,
+    )
+    arena_put_bytes(fd, pkt, slot=options.slot, offset=cap - 4096, quiet=True)
+    print(f"Sent prompt ({len(options.prompt)} chars, temp={options.temp}, max_tokens={options.max_tokens}) to TINY LLM")
+
+
 APP_LIMIT = 256 * 1024
 
 
@@ -160,10 +278,10 @@ def registered_apps():
 
 
 def valid_install(tag, grants, label):
-    arena_bits = grants & 0x003f0000
-    base = grants & ~0x003f0000
+    arena_bits = grants & 0x007f0000
+    base = grants & ~0x007f0000
     return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0x3fc7
-            and (not arena_bits or base & 0x400)
+            and (not arena_bits or (base & 0x400 and (arena_bits >> 16) <= 82))
             and (not base & 0x800 or (base & 0x140) == 0x140)
             and (not base & 0x1000 or (base & 0x42) == 0x42)
             and (not base & 0x2000 or (base & 0x540) == 0x540)
@@ -1331,6 +1449,21 @@ def arguments(argv=None):
         if name == "rename":
             sub.add_argument("new_name", type=ram_name)
     commands.add_parser("transfer", help="show RAM buffer and upload progress")
+    commands.add_parser("arena-status", help="show direct high-speed Arena stream status")
+    aput = commands.add_parser("arena-put", help="stream a file directly into a resident app Arena")
+    aput.add_argument("path", help="local file to upload")
+    aput.add_argument("--slot", type=bounded(0, 15), default=0, help="1-based app slot (0 = active foreground app)")
+    aput.add_argument("--offset", type=int, default=0, help="4-byte aligned byte offset in Arena")
+    llml = commands.add_parser("llm-load", help="stream a BPLM model into the active TINY LLM Arena")
+    llml.add_argument("model", help="path to .bplm model file")
+    llml.add_argument("--slot", type=bounded(0, 15), default=0, help="1-based app slot (0 = active foreground app)")
+    llmp = commands.add_parser("llm-prompt", help="send a tokenized prompt into the running TINY LLM Arena mailbox")
+    llmp.add_argument("model", help="path to .bplm model file (for vocab/chat template)")
+    llmp.add_argument("prompt", help="prompt text to run on the iPod")
+    llmp.add_argument("--tokenizer", help="optional tokenizer.json or tokenizer.bin for exact BPE")
+    llmp.add_argument("--temp", type=float, default=0.0, help="sampling temperature (0.0 = greedy)")
+    llmp.add_argument("--max-tokens", type=bounded(1, 200), default=96)
+    llmp.add_argument("--slot", type=bounded(0, 15), default=0)
     commands.add_parser("put", help="upload or resume into RAM").add_argument("path", help="file or - for stdin")
     commands.add_parser("get", help="download verified RAM data").add_argument("path", help="file or - for stdout")
     commands.add_parser("screen", help="print the current screen and restart prompt state")
@@ -1444,6 +1577,14 @@ def main():
             ram_files(handle, options)
         elif command in ("transfer", "put", "get"):
             transfer(handle, options)
+        elif command == "arena-status":
+            arena_status(handle)
+        elif command == "arena-put":
+            arena_put_file(handle, options.path, slot=options.slot, offset=options.offset)
+        elif command == "llm-load":
+            llm_load_model(handle, options.model, slot=options.slot)
+        elif command == "llm-prompt":
+            llm_send_prompt(handle, options)
         elif command in ("play", "audio"):
             audio(handle, options)
         elif command == "display":

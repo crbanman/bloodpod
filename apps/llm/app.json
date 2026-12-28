@@ -1,0 +1,8 @@
+{
+  "label": "TINY LLM",
+  "tag": "LLM1",
+  "needs": ["Display", "Input", "Frames", "Fullscreen", "Arena", "Surface"],
+  "arena_mib": 82,
+  "opt": "O2",
+  "arena_slice": true
+}

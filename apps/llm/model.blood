@@ -1,0 +1,1044 @@
+// Pure-Blood quantized Transformer inference engine (BPLM v1).
+// Supports Q4_32 and Q4_64 symmetric block quantization, RMSNorm, interleaved
+// and NeoX split-half RoPE, Grouped-Query Attention (GQA) with Q8 KV cache,
+// SwiGLU FFN, tied or separate lm_head, top-k temperature/greedy sampling,
+// and incremental slice-bounded execution within BloodPod's 8 ms SLICE_LIMIT.
+
+pub const BPLM_MAGIC: u32 = 0x4d4c5042 // "BPLM"
+pub const BPLM_VERSION: u32 = 1
+pub const FLAG_TIED_EMB: u32 = 1
+pub const FLAG_CHAT_MODE: u32 = 2
+pub const FLAG_ROPE_NEOX: u32 = 4
+
+pub const H_MAGIC: u32 = 0
+pub const H_VERSION: u32 = 1
+pub const H_DIM: u32 = 2
+pub const H_HIDDEN: u32 = 3
+pub const H_LAYERS: u32 = 4
+pub const H_HEADS: u32 = 5
+pub const H_KV_HEADS: u32 = 6
+pub const H_VOCAB: u32 = 7
+pub const H_SEQ_LEN: u32 = 8
+pub const H_GROUP_SIZE: u32 = 9
+pub const H_FLAGS: u32 = 10
+pub const H_RMS_EPS: u32 = 11
+pub const H_BOS: u32 = 12
+pub const H_EOS: u32 = 13
+pub const H_EOT: u32 = 14
+pub const H_PROMPT_CNT: u32 = 15
+pub const H_OFF_ROPE: u32 = 16
+pub const H_OFF_PROMPTS: u32 = 17
+pub const H_OFF_VOCAB: u32 = 18
+pub const H_OFF_NORMS: u32 = 19
+pub const H_OFF_TOK_EMB: u32 = 20
+pub const H_OFF_WQ: u32 = 21
+pub const H_OFF_WK: u32 = 22
+pub const H_OFF_WV: u32 = 23
+pub const H_OFF_WO: u32 = 24
+pub const H_OFF_W1: u32 = 25
+pub const H_OFF_W3: u32 = 26
+pub const H_OFF_W2: u32 = 27
+pub const H_OFF_LM_HEAD: u32 = 28
+pub const H_TOTAL_WORDS: u32 = 29
+pub const H_CHAT_PREFIX: u32 = 30
+pub const H_CHAT_SUFFIX: u32 = 31
+pub const H_NAME0: u32 = 32
+pub const HEADER_WORDS: u32 = 36
+
+pub const FB_WIDTH: u32 = 320
+pub const FB_HEIGHT: u32 = 480
+pub const FB_WORDS: u32 = FB_WIDTH * FB_HEIGHT
+pub const MAILBOX_WORDS: u32 = 1024
+pub const MAILBOX_MAGIC: u32 = 0x504d5250 // "PRMP"
+
+// Quantized activation scratch in page[4096..6400] (disjoint from arena for noalias).
+pub const PG_XQ: u32 = 4096
+pub const PG_X_SCALE: u32 = 6144
+pub const PG_X_BIAS: u32 = 6272
+
+// State machine stages for incremental slice execution.
+pub const STAGE_IDLE: u32 = 0
+pub const STAGE_EMBED: u32 = 1
+pub const STAGE_ATTN_NORM: u32 = 2
+pub const STAGE_QKV: u32 = 3
+pub const STAGE_ATTN: u32 = 4
+pub const STAGE_WO: u32 = 5
+pub const STAGE_FFN_UP: u32 = 6
+pub const STAGE_FFN_DOWN: u32 = 7
+pub const STAGE_LOGITS: u32 = 8
+pub const STAGE_SAMPLE: u32 = 9
+pub const STAGE_FFN_ACT: u32 = 10
+
+// State slots in page[320..352].
+pub const ST_STAGE: u32 = 320
+pub const ST_LAYER: u32 = 321
+pub const ST_SUB: u32 = 322
+pub const ST_ROW: u32 = 323
+pub const ST_POS: u32 = 324
+pub const ST_TOKEN: u32 = 325
+pub const ST_PROMPT_LEN: u32 = 326
+pub const ST_MAX_GEN: u32 = 327
+pub const ST_GEN_COUNT: u32 = 328
+pub const ST_TEMP_BITS: u32 = 329
+pub const ST_RNG: u32 = 330
+pub const ST_START_US: u32 = 331
+pub const ST_GEN_US: u32 = 332
+pub const ST_TOK_X10: u32 = 333
+pub const ST_MODEL_OK: u32 = 334
+pub const ST_MBOX_SEQ: u32 = 335
+pub const ST_DIRTY: u32 = 336
+pub const ST_SCROLL: u32 = 337
+pub const ST_KBD_OPEN: u32 = 338
+pub const ST_TOUCH_DOWN: u32 = 339
+pub const ST_OUT_LEN: u32 = 340
+pub const ST_INPUT_LEN: u32 = 341
+pub const ST_MODEL_SIG: u32 = 342
+pub const ST_GEN_START_US: u32 = 344
+pub const ST_BODY_BAND: u32 = 345
+pub const ST_SHIFT: u32 = 346
+
+// Parsed model layout slots in page[352..400] (scalar words keep export frame-free on ARMv6).
+pub const M_VALID: u32 = 352
+pub const M_DIM: u32 = 353
+pub const M_HIDDEN: u32 = 354
+pub const M_LAYERS: u32 = 355
+pub const M_HEADS: u32 = 356
+pub const M_KV_HEADS: u32 = 357
+pub const M_HEAD_DIM: u32 = 358
+pub const M_KV_DIM: u32 = 359
+pub const M_VOCAB: u32 = 360
+pub const M_SEQ_LEN: u32 = 361
+pub const M_GS: u32 = 362
+pub const M_FLAGS: u32 = 363
+pub const M_EPS_BITS: u32 = 364
+pub const M_BOS: u32 = 365
+pub const M_EOS: u32 = 366
+pub const M_EOT: u32 = 367
+pub const M_PROMPT_CNT: u32 = 368
+pub const M_OFF_ROPE: u32 = 369
+pub const M_OFF_PROMPTS: u32 = 370
+pub const M_OFF_VOCAB: u32 = 371
+pub const M_OFF_NORMS: u32 = 372
+pub const M_OFF_TOK_EMB: u32 = 373
+pub const M_OFF_WQ: u32 = 374
+pub const M_OFF_WK: u32 = 375
+pub const M_OFF_WV: u32 = 376
+pub const M_OFF_WO: u32 = 377
+pub const M_OFF_W1: u32 = 378
+pub const M_OFF_W3: u32 = 379
+pub const M_OFF_W2: u32 = 380
+pub const M_OFF_LM_HEAD: u32 = 381
+pub const M_TOTAL_WORDS: u32 = 382
+pub const M_CHAT_PREFIX: u32 = 383
+pub const M_CHAT_SUFFIX: u32 = 384
+pub const M_SC_X: u32 = 385
+pub const M_SC_XB: u32 = 386
+pub const M_SC_XB2: u32 = 387
+pub const M_SC_Q: u32 = 388
+pub const M_SC_K: u32 = 389
+pub const M_SC_V: u32 = 390
+pub const M_SC_HB: u32 = 391
+pub const M_SC_HB2: u32 = 392
+pub const M_SC_ATT: u32 = 393
+pub const M_SC_LOGITS: u32 = 394
+pub const M_SC_K_CACHE: u32 = 395
+pub const M_SC_V_CACHE: u32 = 396
+pub const M_KV_HEAD_W: u32 = 397
+pub const M_ARENA_USED: u32 = 398
+pub const M_KV_MUL: u32 = 399
+
+// Prompt tokens buffer in page[512..640] (up to 128 tokens).
+pub const PG_PROMPT_TOKS: u32 = 512
+pub const MAX_PROMPT_TOKS: u32 = 128
+
+// Output transcript bytes packed in page[640..1664] (up to 4096 ASCII bytes).
+pub const PG_OUT_TEXT: u32 = 640
+pub const MAX_OUT_BYTES: u32 = 4096
+
+// On-screen keyboard input buffer packed in page[1664..1728] (up to 240 ASCII bytes).
+pub const PG_IN_TEXT: u32 = 1664
+pub const MAX_IN_BYTES: u32 = 240
+
+pub fn q4_row_words(cols: u32, gs: u32) -> u32 {
+    let shift = if gs == 64 { 6u32 } else { 5u32 }
+    (cols >> shift) * (1 + (gs >> 3))
+}
+
+pub fn fb_word_offset(arena_words: u32) -> u32 {
+    if arena_words <= FB_WORDS + MAILBOX_WORDS { return 0 }
+    arena_words - MAILBOX_WORDS - FB_WORDS
+}
+
+pub fn mailbox_word_offset(arena_words: u32) -> u32 {
+    if arena_words <= MAILBOX_WORDS { return 0 }
+    arena_words - MAILBOX_WORDS
+}
+
+pub fn parse_model_into(mut page: [u32], arena: [u32], reserve_fb: bool) -> bool {
+    page[M_VALID] = 0
+    let aw = arena.len.to_u32()
+    if aw < HEADER_WORDS + 64 { return false }
+    if arena[H_MAGIC] != BPLM_MAGIC || arena[H_VERSION] != BPLM_VERSION { return false }
+    let dim = arena[H_DIM]
+    let hidden = arena[H_HIDDEN]
+    let layers = arena[H_LAYERS]
+    let heads = arena[H_HEADS]
+    let kv_heads = arena[H_KV_HEADS]
+    let vocab = arena[H_VOCAB]
+    let seq_len = arena[H_SEQ_LEN]
+    let gs = arena[H_GROUP_SIZE]
+    if dim == 0 || dim > 1024 || hidden == 0 || hidden > 2048 ||
+        layers == 0 || layers > 36 || heads == 0 || kv_heads == 0 ||
+        umod_u32(heads, kv_heads) != 0 || umod_u32(dim, heads) != 0 ||
+        vocab == 0 || vocab > 65536 || seq_len == 0 || seq_len > 256 ||
+        (gs != 32 && gs != 64) || (dim & (gs - 1)) != 0 || (hidden & (gs - 1)) != 0 {
+        return false
+    }
+    let head_dim = udiv_u32(dim, heads)
+    if head_dim < 4 || (head_dim & 3) != 0 { return false }
+    let kv_dim = kv_heads * head_dim
+    let total_words = arena[H_TOTAL_WORDS]
+    if total_words < HEADER_WORDS || total_words >= aw { return false }
+
+    let off_rope = arena[H_OFF_ROPE]
+    let off_prompts = arena[H_OFF_PROMPTS]
+    let off_vocab = arena[H_OFF_VOCAB]
+    let off_norms = arena[H_OFF_NORMS]
+    let off_tok_emb = arena[H_OFF_TOK_EMB]
+    let off_wq = arena[H_OFF_WQ]
+    let off_wk = arena[H_OFF_WK]
+    let off_wv = arena[H_OFF_WV]
+    let off_wo = arena[H_OFF_WO]
+    let off_w1 = arena[H_OFF_W1]
+    let off_w3 = arena[H_OFF_W3]
+    let off_w2 = arena[H_OFF_W2]
+    let off_lm_head = arena[H_OFF_LM_HEAD]
+
+    let emb_words = vocab * q4_row_words(dim, gs)
+    let wq_words = layers * dim * q4_row_words(dim, gs)
+    let wk_words = layers * kv_dim * q4_row_words(dim, gs)
+    let w1_words = layers * hidden * q4_row_words(dim, gs)
+    let w2_words = layers * dim * q4_row_words(hidden, gs)
+    let norm_words = (2 * layers + 1) * dim
+    if off_rope + (head_dim >> 1) > total_words ||
+        off_vocab + vocab > total_words ||
+        off_norms + norm_words > total_words ||
+        off_tok_emb + emb_words > total_words ||
+        off_wq + wq_words > total_words ||
+        off_wk + wk_words > total_words ||
+        off_wv + wk_words > total_words ||
+        off_wo + wq_words > total_words ||
+        off_w1 + w1_words > total_words ||
+        off_w3 + w1_words > total_words ||
+        off_w2 + w2_words > total_words ||
+        off_lm_head + emb_words > total_words {
+        return false
+    }
+
+    let kv_head_words = 1 + (head_dim >> 2)
+    let kv_total = layers * seq_len * kv_heads * kv_head_words
+    let cur = (total_words + 3) & 0xfffffffc
+    let sc_x = cur; cur += dim
+    let sc_xb = cur; cur += dim
+    let sc_xb2 = cur; cur += dim
+    let sc_q = cur; cur += dim
+    let sc_k = cur; cur += kv_dim
+    let sc_v = cur; cur += kv_dim
+    let sc_hb = cur; cur += hidden
+    let sc_hb2 = cur; cur += hidden
+    let sc_att = cur; cur += seq_len
+    let sc_logits = cur; cur += vocab
+    let sc_k_cache = cur; cur += kv_total
+    let sc_v_cache = cur; cur += kv_total
+
+    let limit = if reserve_fb { fb_word_offset(aw) } else { aw }
+    if cur > limit { return false }
+
+    page[M_VALID] = 1
+    page[M_DIM] = dim
+    page[M_HIDDEN] = hidden
+    page[M_LAYERS] = layers
+    page[M_HEADS] = heads
+    page[M_KV_HEADS] = kv_heads
+    page[M_HEAD_DIM] = head_dim
+    page[M_KV_DIM] = kv_dim
+    page[M_VOCAB] = vocab
+    page[M_SEQ_LEN] = seq_len
+    page[M_GS] = gs
+    page[M_FLAGS] = arena[H_FLAGS]
+    page[M_EPS_BITS] = arena[H_RMS_EPS]
+    page[M_BOS] = arena[H_BOS]
+    page[M_EOS] = arena[H_EOS]
+    page[M_EOT] = arena[H_EOT]
+    page[M_PROMPT_CNT] = arena[H_PROMPT_CNT]
+    page[M_OFF_ROPE] = off_rope
+    page[M_OFF_PROMPTS] = off_prompts
+    page[M_OFF_VOCAB] = off_vocab
+    page[M_OFF_NORMS] = off_norms
+    page[M_OFF_TOK_EMB] = off_tok_emb
+    page[M_OFF_WQ] = off_wq
+    page[M_OFF_WK] = off_wk
+    page[M_OFF_WV] = off_wv
+    page[M_OFF_WO] = off_wo
+    page[M_OFF_W1] = off_w1
+    page[M_OFF_W3] = off_w3
+    page[M_OFF_W2] = off_w2
+    page[M_OFF_LM_HEAD] = off_lm_head
+    page[M_TOTAL_WORDS] = total_words
+    page[M_CHAT_PREFIX] = arena[H_CHAT_PREFIX]
+    page[M_CHAT_SUFFIX] = arena[H_CHAT_SUFFIX]
+    page[M_SC_X] = sc_x
+    page[M_SC_XB] = sc_xb
+    page[M_SC_XB2] = sc_xb2
+    page[M_SC_Q] = sc_q
+    page[M_SC_K] = sc_k
+    page[M_SC_V] = sc_v
+    page[M_SC_HB] = sc_hb
+    page[M_SC_HB2] = sc_hb2
+    page[M_SC_ATT] = sc_att
+    page[M_SC_LOGITS] = sc_logits
+    page[M_SC_K_CACHE] = sc_k_cache
+    page[M_SC_V_CACHE] = sc_v_cache
+    page[M_KV_HEAD_W] = kv_head_words
+    page[M_ARENA_USED] = cur
+    page[M_KV_MUL] = udiv_u32(heads, kv_heads)
+    true
+}
+
+// Quantize f32 activation vector arena[x_w..x_w+cols] into Q8 groups in page[PG_XQ..].
+// Precomputes x_bias[g] = 8 * sum(xq) so Q4 nibble dot products need zero -8 subtracts.
+@overflow(wrap)
+pub fn quantize_x(mut page: [u32], arena: [u32], x_w: u32, cols: u32, gs: u32) {
+    let shift = if gs == 64 { 6u32 } else { 5u32 }
+    let ng = cols >> shift
+    for g in 0u32..ng {
+        let base = g << shift
+        let max_a = 0.0f32
+        for i in 0u32..gs {
+            let v = f32_load(arena, x_w + base + i).abs()
+            if v > max_a { max_a = v }
+        }
+        let scale = max_a * (1.0f32 / 127.0f32)
+        let inv = if max_a > 0.0f32 { 127.0f32 / max_a } else { 0.0f32 }
+        page[PG_X_SCALE + g] = scale.to_bits()
+        let gsum = 0i32
+        for i in 0u32..gs {
+            let f = f32_load(arena, x_w + base + i) * inv
+            let q = if f >= 0.0f32 { (f + 0.5f32).to_i32() } else { (f - 0.5f32).to_i32() }
+            if q > 127 { q = 127 }
+            if q < -127 { q = -127 }
+            page[PG_XQ + base + i] = q.to_u32()
+            gsum += q
+        }
+        page[PG_X_BIAS + g] = (gsum << 3).to_u32()
+    }
+}
+
+// High-speed pure-Blood Q4_32 / Q4_64 integer dot-product matvec over [row_start..row_end).
+@overflow(wrap)
+pub fn matvec_q4_rows(
+    page: [u32], mut arena: [u32], out_w: u32, w_base: u32,
+    cols: u32, gs: u32, row_start: u32, row_end: u32,
+) {
+    let shift = if gs == 64 { 6u32 } else { 5u32 }
+    let ng = cols >> shift
+    let pack_words = gs >> 3
+    let row_stride = ng * (1 + pack_words)
+    let r = row_start
+    while r < row_end {
+        let wp = w_base + r * row_stride
+        let sum = 0.0f32
+        let g = 0u32
+        let xp = PG_XQ
+        while g < ng {
+            let w_scale = f32_load(arena, wp)
+            let x_scale = std.f32.from_bits(page[PG_X_SCALE + g])
+            let x_bias = page[PG_X_BIAS + g].to_i32()
+            wp += 1
+            let acc = 0i32
+            if pack_words == 4 {
+                // Q4_32: touch highest word first so LLVM hoists bounds checks out of the block.
+                let w3 = arena[wp + 3]
+                let w0 = arena[wp]
+                let w1 = arena[wp + 1]
+                let w2 = arena[wp + 2]
+                let p31 = page[xp + 31].to_i32()
+                acc += (w0 & 15).to_i32() * page[xp].to_i32()
+                    + ((w0 >> 4) & 15).to_i32() * page[xp + 1].to_i32()
+                    + ((w0 >> 8) & 15).to_i32() * page[xp + 2].to_i32()
+                    + ((w0 >> 12) & 15).to_i32() * page[xp + 3].to_i32()
+                    + ((w0 >> 16) & 15).to_i32() * page[xp + 4].to_i32()
+                    + ((w0 >> 20) & 15).to_i32() * page[xp + 5].to_i32()
+                    + ((w0 >> 24) & 15).to_i32() * page[xp + 6].to_i32()
+                    + (w0 >> 28).to_i32() * page[xp + 7].to_i32()
+                acc += (w1 & 15).to_i32() * page[xp + 8].to_i32()
+                    + ((w1 >> 4) & 15).to_i32() * page[xp + 9].to_i32()
+                    + ((w1 >> 8) & 15).to_i32() * page[xp + 10].to_i32()
+                    + ((w1 >> 12) & 15).to_i32() * page[xp + 11].to_i32()
+                    + ((w1 >> 16) & 15).to_i32() * page[xp + 12].to_i32()
+                    + ((w1 >> 20) & 15).to_i32() * page[xp + 13].to_i32()
+                    + ((w1 >> 24) & 15).to_i32() * page[xp + 14].to_i32()
+                    + (w1 >> 28).to_i32() * page[xp + 15].to_i32()
+                acc += (w2 & 15).to_i32() * page[xp + 16].to_i32()
+                    + ((w2 >> 4) & 15).to_i32() * page[xp + 17].to_i32()
+                    + ((w2 >> 8) & 15).to_i32() * page[xp + 18].to_i32()
+                    + ((w2 >> 12) & 15).to_i32() * page[xp + 19].to_i32()
+                    + ((w2 >> 16) & 15).to_i32() * page[xp + 20].to_i32()
+                    + ((w2 >> 20) & 15).to_i32() * page[xp + 21].to_i32()
+                    + ((w2 >> 24) & 15).to_i32() * page[xp + 22].to_i32()
+                    + (w2 >> 28).to_i32() * page[xp + 23].to_i32()
+                acc += (w3 & 15).to_i32() * page[xp + 24].to_i32()
+                    + ((w3 >> 4) & 15).to_i32() * page[xp + 25].to_i32()
+                    + ((w3 >> 8) & 15).to_i32() * page[xp + 26].to_i32()
+                    + ((w3 >> 12) & 15).to_i32() * page[xp + 27].to_i32()
+                    + ((w3 >> 16) & 15).to_i32() * page[xp + 28].to_i32()
+                    + ((w3 >> 20) & 15).to_i32() * page[xp + 29].to_i32()
+                    + ((w3 >> 24) & 15).to_i32() * page[xp + 30].to_i32()
+                    + (w3 >> 28).to_i32() * p31
+                xp += 32
+                wp += 4
+            } else {
+                // Q4_64: two sequential 32-weight halves (fits in ARM1176's 12 registers without spilling).
+                let _ = arena[wp + 7]
+                let _ = page[xp + 63]
+                for _ in 0u32..2 {
+                    let w3 = arena[wp + 3]
+                    let w0 = arena[wp]
+                    let w1 = arena[wp + 1]
+                    let w2 = arena[wp + 2]
+                    acc += (w0 & 15).to_i32() * page[xp].to_i32()
+                        + ((w0 >> 4) & 15).to_i32() * page[xp + 1].to_i32()
+                        + ((w0 >> 8) & 15).to_i32() * page[xp + 2].to_i32()
+                        + ((w0 >> 12) & 15).to_i32() * page[xp + 3].to_i32()
+                        + ((w0 >> 16) & 15).to_i32() * page[xp + 4].to_i32()
+                        + ((w0 >> 20) & 15).to_i32() * page[xp + 5].to_i32()
+                        + ((w0 >> 24) & 15).to_i32() * page[xp + 6].to_i32()
+                        + (w0 >> 28).to_i32() * page[xp + 7].to_i32()
+                    acc += (w1 & 15).to_i32() * page[xp + 8].to_i32()
+                        + ((w1 >> 4) & 15).to_i32() * page[xp + 9].to_i32()
+                        + ((w1 >> 8) & 15).to_i32() * page[xp + 10].to_i32()
+                        + ((w1 >> 12) & 15).to_i32() * page[xp + 11].to_i32()
+                        + ((w1 >> 16) & 15).to_i32() * page[xp + 12].to_i32()
+                        + ((w1 >> 20) & 15).to_i32() * page[xp + 13].to_i32()
+                        + ((w1 >> 24) & 15).to_i32() * page[xp + 14].to_i32()
+                        + (w1 >> 28).to_i32() * page[xp + 15].to_i32()
+                    acc += (w2 & 15).to_i32() * page[xp + 16].to_i32()
+                        + ((w2 >> 4) & 15).to_i32() * page[xp + 17].to_i32()
+                        + ((w2 >> 8) & 15).to_i32() * page[xp + 18].to_i32()
+                        + ((w2 >> 12) & 15).to_i32() * page[xp + 19].to_i32()
+                        + ((w2 >> 16) & 15).to_i32() * page[xp + 20].to_i32()
+                        + ((w2 >> 20) & 15).to_i32() * page[xp + 21].to_i32()
+                        + ((w2 >> 24) & 15).to_i32() * page[xp + 22].to_i32()
+                        + (w2 >> 28).to_i32() * page[xp + 23].to_i32()
+                    acc += (w3 & 15).to_i32() * page[xp + 24].to_i32()
+                        + ((w3 >> 4) & 15).to_i32() * page[xp + 25].to_i32()
+                        + ((w3 >> 8) & 15).to_i32() * page[xp + 26].to_i32()
+                        + ((w3 >> 12) & 15).to_i32() * page[xp + 27].to_i32()
+                        + ((w3 >> 16) & 15).to_i32() * page[xp + 28].to_i32()
+                        + ((w3 >> 20) & 15).to_i32() * page[xp + 29].to_i32()
+                        + ((w3 >> 24) & 15).to_i32() * page[xp + 30].to_i32()
+                        + (w3 >> 28).to_i32() * page[xp + 31].to_i32()
+                    xp += 32
+                    wp += 4
+                }
+            }
+            sum += (acc - x_bias).to_f32() * (w_scale * x_scale)
+            g += 1
+        }
+        f32_store(mut arena, out_w + r, sum)
+        r += 1
+    }
+}
+
+@overflow(wrap)
+pub fn dequant_row(mut arena: [u32], out_w: u32, w_base: u32, row: u32, cols: u32, gs: u32) {
+    let shift = if gs == 64 { 6u32 } else { 5u32 }
+    let ng = cols >> shift
+    let pack_words = gs >> 3
+    let wp = w_base + row * ng * (1 + pack_words)
+    let op = out_w
+    for _ in 0u32..ng {
+        let scale = f32_load(arena, wp)
+        wp += 1
+        for k in 0u32..pack_words {
+            let w = arena[wp + k]
+            f32_store(mut arena, op, ((w & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 1, (((w >> 4) & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 2, (((w >> 8) & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 3, (((w >> 12) & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 4, (((w >> 16) & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 5, (((w >> 20) & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 6, (((w >> 24) & 15).to_i32() - 8).to_f32() * scale)
+            f32_store(mut arena, op + 7, ((w >> 28).to_i32() - 8).to_f32() * scale)
+            op += 8
+        }
+        wp += pack_words
+    }
+}
+
+@overflow(wrap)
+priv fn kv_store_q8(mut arena: [u32], dst_w: u32, src_w: u32, head_dim: u32) {
+    let max_a = 0.0f32
+    for i in 0u32..head_dim {
+        let v = f32_load(arena, src_w + i).abs()
+        if v > max_a { max_a = v }
+    }
+    let scale = max_a * (1.0f32 / 127.0f32)
+    let inv = if max_a > 0.0f32 { 127.0f32 / max_a } else { 0.0f32 }
+    f32_store(mut arena, dst_w, scale)
+    let words = head_dim >> 2
+    for w in 0u32..words {
+        let base = src_w + (w << 2)
+        let packed = 0u32
+        for b in 0u32..4 {
+            let f = f32_load(arena, base + b) * inv
+            let q = if f >= 0.0f32 { (f + 0.5f32).to_i32() } else { (f - 0.5f32).to_i32() }
+            if q > 127 { q = 127 }
+            if q < -127 { q = -127 }
+            packed |= (q.to_u32() & 255) << (b << 3)
+        }
+        arena[dst_w + 1 + w] = packed
+    }
+}
+
+@overflow(wrap)
+priv fn kv_dot_q8(arena: [u32], q_w: u32, k_w: u32, head_dim: u32) -> f32 {
+    let scale = f32_load(arena, k_w)
+    let sum = 0.0f32
+    let words = head_dim >> 2
+    for w in 0u32..words {
+        let p = arena[k_w + 1 + w]
+        let base = q_w + (w << 2)
+        let b0 = ((p << 24).to_i32() >> 24).to_f32()
+        let b1 = ((p << 16).to_i32() >> 24).to_f32()
+        let b2 = ((p << 8).to_i32() >> 24).to_f32()
+        let b3 = (p.to_i32() >> 24).to_f32()
+        sum += f32_load(arena, base) * b0
+            + f32_load(arena, base + 1) * b1
+            + f32_load(arena, base + 2) * b2
+            + f32_load(arena, base + 3) * b3
+    }
+    sum * scale
+}
+
+@overflow(wrap)
+priv fn kv_accum_q8(mut arena: [u32], out_w: u32, v_w: u32, head_dim: u32, weight: f32) {
+    let scale = f32_load(arena, v_w) * weight
+    let words = head_dim >> 2
+    for w in 0u32..words {
+        let p = arena[v_w + 1 + w]
+        let base = out_w + (w << 2)
+        let b0 = ((p << 24).to_i32() >> 24).to_f32()
+        let b1 = ((p << 16).to_i32() >> 24).to_f32()
+        let b2 = ((p << 8).to_i32() >> 24).to_f32()
+        let b3 = (p.to_i32() >> 24).to_f32()
+        f32_store(mut arena, base, f32_load(arena, base) + b0 * scale)
+        f32_store(mut arena, base + 1, f32_load(arena, base + 1) + b1 * scale)
+        f32_store(mut arena, base + 2, f32_load(arena, base + 2) + b2 * scale)
+        f32_store(mut arena, base + 3, f32_load(arena, base + 3) + b3 * scale)
+    }
+}
+
+priv fn apply_rope(page: [u32], mut arena: [u32], pos: u32) {
+    let head_dim = page[M_HEAD_DIM]
+    let half = head_dim >> 1
+    let neox = (page[M_FLAGS] & FLAG_ROPE_NEOX) != 0
+    let pos_f = pos.to_f32()
+    let off_rope = page[M_OFF_ROPE]
+    let heads = page[M_HEADS]
+    let kv_heads = page[M_KV_HEADS]
+    let sc_q = page[M_SC_Q]
+    let sc_k = page[M_SC_K]
+    for i in 0u32..half {
+        let freq = f32_load(arena, off_rope + i)
+        let (fci, fcr) = sincos_fast(pos_f * freq)
+        for h in 0u32..heads {
+            let h_off = sc_q + h * head_dim
+            let i0 = if neox { h_off + i } else { h_off + (i << 1) }
+            let i1 = if neox { h_off + i + half } else { h_off + (i << 1) + 1 }
+            let v0 = f32_load(arena, i0)
+            let v1 = f32_load(arena, i1)
+            f32_store(mut arena, i0, v0 * fcr - v1 * fci)
+            f32_store(mut arena, i1, v0 * fci + v1 * fcr)
+        }
+        for h in 0u32..kv_heads {
+            let h_off = sc_k + h * head_dim
+            let i0 = if neox { h_off + i } else { h_off + (i << 1) }
+            let i1 = if neox { h_off + i + half } else { h_off + (i << 1) + 1 }
+            let v0 = f32_load(arena, i0)
+            let v1 = f32_load(arena, i1)
+            f32_store(mut arena, i0, v0 * fcr - v1 * fci)
+            f32_store(mut arena, i1, v0 * fci + v1 * fcr)
+        }
+    }
+}
+
+priv fn run_attention_heads(page: [u32], mut arena: [u32], layer: u32, pos: u32, h_start: u32, h_end: u32) {
+    let kv_heads = page[M_KV_HEADS]
+    let head_dim = page[M_HEAD_DIM]
+    let seq_len = page[M_SEQ_LEN]
+    let kv_hw = page[M_KV_HEAD_W]
+    let kv_mul = page[M_KV_MUL]
+    let sc_q = page[M_SC_Q]
+    let sc_k = page[M_SC_K]
+    let sc_v = page[M_SC_V]
+    let sc_xb = page[M_SC_XB]
+    let sc_att = page[M_SC_ATT]
+
+    let pos_kv_stride = kv_heads * kv_hw
+    let layer_kv_stride = seq_len * pos_kv_stride
+    let k_layer = page[M_SC_K_CACHE] + layer * layer_kv_stride
+    let v_layer = page[M_SC_V_CACHE] + layer * layer_kv_stride
+
+    if h_start == 0 {
+        apply_rope(page, mut arena, pos)
+        for kh in 0u32..kv_heads {
+            let dst_off = pos * pos_kv_stride + kh * kv_hw
+            kv_store_q8(mut arena, k_layer + dst_off, sc_k + kh * head_dim, head_dim)
+            kv_store_q8(mut arena, v_layer + dst_off, sc_v + kh * head_dim, head_dim)
+        }
+    }
+
+    let inv_sqrt = 1.0f32 / head_dim.to_f32().sqrt()
+    for h in h_start..h_end {
+        let q_w = sc_q + h * head_dim
+        let kh = udiv_u32(h, kv_mul)
+        let kh_off = kh * kv_hw
+        for t in 0u32..(pos + 1) {
+            let k_w = k_layer + t * pos_kv_stride + kh_off
+            let score = kv_dot_q8(arena, q_w, k_w, head_dim) * inv_sqrt
+            f32_store(mut arena, sc_att + t, score)
+        }
+        softmax_arena(mut arena, sc_att, pos + 1)
+        let out_w = sc_xb + h * head_dim
+        for d in 0u32..head_dim { arena[out_w + d] = 0 }
+        for t in 0u32..(pos + 1) {
+            let a = f32_load(arena, sc_att + t)
+            let v_w = v_layer + t * pos_kv_stride + kh_off
+            kv_accum_q8(mut arena, out_w, v_w, head_dim, a)
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn sample_logits(arena: [u32], logits_w: u32, vocab: u32, temp: f32, rng_in: u32) -> (u32, u32) {
+    if temp <= 0.05f32 {
+        let best_i = 0u32
+        let best_v = f32_load(arena, logits_w)
+        for i in 1u32..vocab {
+            let v = f32_load(arena, logits_w + i)
+            if v > best_v {
+                best_v = v
+                best_i = i
+            }
+        }
+        return (best_i, rng_in)
+    }
+    let k = if vocab < 32 { vocab } else { 32u32 }
+    let top_i = [0u32; 32]
+    let top_v = [-1.0e30f32; 32]
+    let min_pos = 0u32
+    let min_val = -1.0e30f32
+    for i in 0u32..vocab {
+        let v = f32_load(arena, logits_w + i)
+        if v > min_val {
+            top_i[min_pos] = i
+            top_v[min_pos] = v
+            let np = 0u32
+            let nv = top_v[0]
+            for j in 1u32..k {
+                if top_v[j] < nv {
+                    nv = top_v[j]
+                    np = j
+                }
+            }
+            min_pos = np
+            min_val = nv
+        }
+    }
+    let max_v = top_v[0]
+    for j in 1u32..k {
+        if top_v[j] > max_v { max_v = top_v[j] }
+    }
+    let inv_t = 1.0f32 / temp
+    let sum = 0.0f32
+    let probs = [0.0f32; 32]
+    for j in 0u32..k {
+        let p = expf_fast((top_v[j] - max_v) * inv_t)
+        probs[j] = p
+        sum += p
+    }
+    let rng = xorshift32(rng_in)
+    let r = (rng & 0x00ffffff).to_f32() * (1.0f32 / 16777216.0f32) * sum
+    let cdf = 0.0f32
+    for j in 0u32..k {
+        cdf += probs[j]
+        if r <= cdf { return (top_i[j], rng) }
+    }
+    (top_i[0], rng)
+}
+
+pub fn vocab_byte(arena: [u32], str_base_w: u32, byte_idx: u32) -> u8 {
+    let w = arena[str_base_w + (byte_idx >> 2)]
+    ((w >> ((byte_idx & 3) << 3)) & 255).to_u8()
+}
+
+pub fn text_get(page: [u32], base_w: u32, idx: u32) -> u8 {
+    let w = page[base_w + (idx >> 2)]
+    ((w >> ((idx & 3) << 3)) & 255).to_u8()
+}
+
+pub fn text_set(mut page: [u32], base_w: u32, idx: u32, ch: u8) {
+    let wi = base_w + (idx >> 2)
+    let sh = (idx & 3) << 3
+    page[wi] = (page[wi] & (0xffffffff ^ (255u32 << sh))) | (ch.to_u32() << sh)
+}
+
+pub fn append_out_byte(mut page: [u32], ch: u8) {
+    let len = page[ST_OUT_LEN]
+    if len >= MAX_OUT_BYTES { return }
+    text_set(mut page, PG_OUT_TEXT, len, ch)
+    page[ST_OUT_LEN] = len + 1
+}
+
+pub fn append_token_text(mut page: [u32], arena: [u32], tok: u32) {
+    let vocab = page[M_VOCAB]
+    if tok >= vocab { return }
+    let off_vocab = page[M_OFF_VOCAB]
+    let entry = arena[off_vocab + tok]
+    let byte_off = entry >> 8
+    let byte_len = entry & 255
+    let pool_w = off_vocab + vocab
+    for i in 0u32..byte_len {
+        let ch = vocab_byte(arena, pool_w, byte_off + i)
+        if ch == 10 || (ch >= 32 && ch <= 126) {
+            append_out_byte(mut page, ch)
+        }
+    }
+}
+
+pub fn encode_text_greedy(
+    mut page: [u32], arena: [u32], text_base_w: u32, text_len: u32,
+) -> u32 {
+    let n = 0u32
+    let vocab = page[M_VOCAB]
+    let off_vocab = page[M_OFF_VOCAB]
+    let total_words = page[M_TOTAL_WORDS]
+    let pool_w = off_vocab + vocab
+    let chat_prefix = page[M_CHAT_PREFIX]
+    if chat_prefix != 0 && chat_prefix < total_words {
+        let pcnt = arena[chat_prefix]
+        for i in 0u32..pcnt {
+            if n < MAX_PROMPT_TOKS {
+                page[PG_PROMPT_TOKS + n] = arena[chat_prefix + 1 + i]
+                n += 1
+            }
+        }
+    } else if page[M_BOS] < vocab {
+        page[PG_PROMPT_TOKS] = page[M_BOS]
+        n = 1
+    }
+    let pos = 0u32
+    while pos < text_len && n < MAX_PROMPT_TOKS - 16 {
+        let best_tok = 0xffffffffu32
+        let best_len = 0u32
+        let first = text_get(page, text_base_w, pos)
+        for t in 0u32..vocab {
+            let entry = arena[off_vocab + t]
+            let tlen = entry & 255
+            if tlen <= best_len || pos + tlen > text_len { continue }
+            let toff = entry >> 8
+            if vocab_byte(arena, pool_w, toff) != first { continue }
+            let ok = for k in 1u32..tlen {
+                if vocab_byte(arena, pool_w, toff + k) != text_get(page, text_base_w, pos + k) {
+                    break false
+                }
+            } else { true }
+            if ok {
+                best_tok = t
+                best_len = tlen
+            }
+        }
+        if best_len > 0 {
+            page[PG_PROMPT_TOKS + n] = best_tok
+            n += 1
+            pos += best_len
+        } else {
+            pos += 1
+        }
+    }
+    let chat_suffix = page[M_CHAT_SUFFIX]
+    if chat_suffix != 0 && chat_suffix < total_words {
+        let scnt = arena[chat_suffix]
+        for i in 0u32..scnt {
+            if n < MAX_PROMPT_TOKS {
+                page[PG_PROMPT_TOKS + n] = arena[chat_suffix + 1 + i]
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+pub fn start_generation(mut page: [u32], n_toks: u32, max_gen: u32, now_us: u32) {
+    if n_toks == 0 { return }
+    page[ST_PROMPT_LEN] = n_toks
+    page[ST_MAX_GEN] = max_gen
+    page[ST_GEN_COUNT] = 0
+    page[ST_POS] = 0
+    page[ST_TOKEN] = page[PG_PROMPT_TOKS]
+    page[ST_LAYER] = 0
+    page[ST_SUB] = 0
+    page[ST_ROW] = 0
+    page[ST_STAGE] = STAGE_EMBED
+    page[ST_START_US] = now_us
+    page[ST_GEN_START_US] = now_us
+    page[ST_GEN_US] = 0
+    page[ST_TOK_X10] = 0
+    page[ST_BODY_BAND] = 0
+    page[ST_DIRTY] = DIRTY_ALL
+}
+
+@overflow(wrap)
+pub fn llm_step_slice(
+    mut page: [u32], mut arena: [u32], weight_budget: u32, now_us: u32,
+) -> bool {
+    let dim = page[M_DIM]
+    let hidden = page[M_HIDDEN]
+    let layers = page[M_LAYERS]
+    let kv_dim = page[M_KV_DIM]
+    let vocab = page[M_VOCAB]
+    let seq_len = page[M_SEQ_LEN]
+    let gs = page[M_GS]
+    let eps = std.f32.from_bits(page[M_EPS_BITS])
+    let budget = weight_budget
+    let emitted = false
+    while budget > 0 && page[ST_STAGE] != STAGE_IDLE {
+        let stage = page[ST_STAGE]
+        let layer = page[ST_LAYER]
+        let pos = page[ST_POS]
+        if stage == STAGE_EMBED {
+            let tok = page[ST_TOKEN]
+            if tok >= vocab {
+                page[ST_STAGE] = STAGE_IDLE
+                return true
+            }
+            dequant_row(mut arena, page[M_SC_X], page[M_OFF_TOK_EMB], tok, dim, gs)
+            page[ST_LAYER] = 0
+            page[ST_STAGE] = STAGE_ATTN_NORM
+            if budget > dim { budget -= dim } else { budget = 0 }
+        } else if stage == STAGE_ATTN_NORM {
+            let nw = page[M_OFF_NORMS] + layer * dim
+            rmsnorm(mut arena, page[M_SC_XB], page[M_SC_X], nw, dim, eps)
+            quantize_x(mut page, arena, page[M_SC_XB], dim, gs)
+            page[ST_SUB] = 0
+            page[ST_ROW] = 0
+            page[ST_STAGE] = STAGE_QKV
+            if budget > dim * 4 { budget -= dim * 4 } else { budget = 0 }
+        } else if stage == STAGE_QKV {
+            let sub = page[ST_SUB]
+            let row = page[ST_ROW]
+            let total_rows = if sub == 0 { dim } else { kv_dim }
+            let out_w = if sub == 0 { page[M_SC_Q] } else if sub == 1 { page[M_SC_K] } else { page[M_SC_V] }
+            let w_base = if sub == 0 {
+                page[M_OFF_WQ] + layer * dim * q4_row_words(dim, gs)
+            } else if sub == 1 {
+                page[M_OFF_WK] + layer * kv_dim * q4_row_words(dim, gs)
+            } else {
+                page[M_OFF_WV] + layer * kv_dim * q4_row_words(dim, gs)
+            }
+            let max_r = udiv_u32(budget, dim)
+            let do_r = if max_r == 0 { 1u32 } else { max_r }
+            let rem = total_rows - row
+            if do_r > rem { do_r = rem }
+            matvec_q4_rows(page, mut arena, out_w, w_base, dim, gs, row, row + do_r)
+            let cost = do_r * dim
+            if budget > cost { budget -= cost } else { budget = 0 }
+            let next_row = row + do_r
+            if next_row >= total_rows {
+                if sub < 2 {
+                    page[ST_SUB] = sub + 1
+                    page[ST_ROW] = 0
+                } else {
+                    page[ST_SUB] = 0
+                    page[ST_STAGE] = STAGE_ATTN
+                    return false
+                }
+            } else {
+                page[ST_ROW] = next_row
+            }
+        } else if stage == STAGE_ATTN {
+            let heads = page[M_HEADS]
+            let h0 = page[ST_SUB]
+            let step_h = if pos > 48 { 1u32 } else { 3u32 }
+            let h1 = if h0 + step_h > heads { heads } else { h0 + step_h }
+            run_attention_heads(page, mut arena, layer, pos, h0, h1)
+            if h1 >= heads {
+                quantize_x(mut page, arena, page[M_SC_XB], dim, gs)
+                page[ST_ROW] = 0
+                page[ST_STAGE] = STAGE_WO
+            } else {
+                page[ST_SUB] = h1
+            }
+            return false
+        } else if stage == STAGE_WO {
+            let row = page[ST_ROW]
+            let w_base = page[M_OFF_WO] + layer * dim * q4_row_words(dim, gs)
+            let max_r = udiv_u32(budget, dim)
+            let do_r = if max_r == 0 { 1u32 } else { max_r }
+            let rem = dim - row
+            if do_r > rem { do_r = rem }
+            matvec_q4_rows(page, mut arena, page[M_SC_XB2], w_base, dim, gs, row, row + do_r)
+            let cost = do_r * dim
+            if budget > cost { budget -= cost } else { budget = 0 }
+            let next_row = row + do_r
+            if next_row >= dim {
+                let sc_x = page[M_SC_X]
+                let sc_xb2 = page[M_SC_XB2]
+                for i in 0u32..dim {
+                    f32_store(mut arena, sc_x + i, f32_load(arena, sc_x + i) + f32_load(arena, sc_xb2 + i))
+                }
+                let nw = page[M_OFF_NORMS] + (layers + layer) * dim
+                rmsnorm(mut arena, page[M_SC_XB], sc_x, nw, dim, eps)
+                quantize_x(mut page, arena, page[M_SC_XB], dim, gs)
+                page[ST_SUB] = 0
+                page[ST_ROW] = 0
+                page[ST_STAGE] = STAGE_FFN_UP
+            } else {
+                page[ST_ROW] = next_row
+            }
+        } else if stage == STAGE_FFN_UP {
+            let sub = page[ST_SUB]
+            let row = page[ST_ROW]
+            let out_w = if sub == 0 { page[M_SC_HB] } else { page[M_SC_HB2] }
+            let w_base = if sub == 0 {
+                page[M_OFF_W1] + layer * hidden * q4_row_words(dim, gs)
+            } else {
+                page[M_OFF_W3] + layer * hidden * q4_row_words(dim, gs)
+            }
+            let max_r = udiv_u32(budget, dim)
+            let do_r = if max_r == 0 { 1u32 } else { max_r }
+            let rem = hidden - row
+            if do_r > rem { do_r = rem }
+            matvec_q4_rows(page, mut arena, out_w, w_base, dim, gs, row, row + do_r)
+            let cost = do_r * dim
+            if budget > cost { budget -= cost } else { budget = 0 }
+            let next_row = row + do_r
+            if next_row >= hidden {
+                if sub == 0 {
+                    page[ST_SUB] = 1
+                    page[ST_ROW] = 0
+                } else {
+                    page[ST_ROW] = 0
+                    page[ST_STAGE] = STAGE_FFN_ACT
+                    return false
+                }
+            } else {
+                page[ST_ROW] = next_row
+            }
+        } else if stage == STAGE_FFN_ACT {
+            let sc_hb = page[M_SC_HB]
+            let sc_hb2 = page[M_SC_HB2]
+            let row = page[ST_ROW]
+            let end = if row + 512 > hidden { hidden } else { row + 512 }
+            for i in row..end {
+                let g = silu_fast(f32_load(arena, sc_hb + i))
+                f32_store(mut arena, sc_hb + i, g * f32_load(arena, sc_hb2 + i))
+            }
+            if end >= hidden {
+                quantize_x(mut page, arena, sc_hb, hidden, gs)
+                page[ST_ROW] = 0
+                page[ST_STAGE] = STAGE_FFN_DOWN
+            } else {
+                page[ST_ROW] = end
+            }
+            return false
+        } else if stage == STAGE_FFN_DOWN {
+            let row = page[ST_ROW]
+            let w_base = page[M_OFF_W2] + layer * dim * q4_row_words(hidden, gs)
+            let max_r = udiv_u32(budget, hidden)
+            let do_r = if max_r == 0 { 1u32 } else { max_r }
+            let rem = dim - row
+            if do_r > rem { do_r = rem }
+            matvec_q4_rows(page, mut arena, page[M_SC_XB], w_base, hidden, gs, row, row + do_r)
+            let cost = do_r * hidden
+            if budget > cost { budget -= cost } else { budget = 0 }
+            let next_row = row + do_r
+            if next_row >= dim {
+                let sc_x = page[M_SC_X]
+                let sc_xb = page[M_SC_XB]
+                for i in 0u32..dim {
+                    f32_store(mut arena, sc_x + i, f32_load(arena, sc_x + i) + f32_load(arena, sc_xb + i))
+                }
+                let next_layer = layer + 1
+                if next_layer < layers {
+                    page[ST_LAYER] = next_layer
+                    page[ST_STAGE] = STAGE_ATTN_NORM
+                } else if pos + 1 < page[ST_PROMPT_LEN] {
+                    let next_pos = pos + 1
+                    if next_pos >= seq_len {
+                        page[ST_STAGE] = STAGE_IDLE
+                        return true
+                    }
+                    page[ST_POS] = next_pos
+                    page[ST_TOKEN] = page[PG_PROMPT_TOKS + next_pos]
+                    page[ST_STAGE] = STAGE_EMBED
+                    page[ST_DIRTY] = 1
+                } else {
+                    if page[ST_GEN_COUNT] == 0 { page[ST_GEN_START_US] = now_us }
+                    let nw = page[M_OFF_NORMS] + 2 * layers * dim
+                    rmsnorm(mut arena, sc_xb, sc_x, nw, dim, eps)
+                    quantize_x(mut page, arena, sc_xb, dim, gs)
+                    page[ST_ROW] = 0
+                    page[ST_STAGE] = STAGE_LOGITS
+                }
+            } else {
+                page[ST_ROW] = next_row
+            }
+        } else if stage == STAGE_LOGITS {
+            let row = page[ST_ROW]
+            let max_r = udiv_u32(budget, dim)
+            let do_r = if max_r == 0 { 1u32 } else { max_r }
+            let rem = vocab - row
+            if do_r > rem { do_r = rem }
+            matvec_q4_rows(page, mut arena, page[M_SC_LOGITS], page[M_OFF_LM_HEAD], dim, gs, row, row + do_r)
+            let cost = do_r * dim
+            if budget > cost { budget -= cost } else { budget = 0 }
+            let next_row = row + do_r
+            if next_row >= vocab {
+                page[ST_STAGE] = STAGE_SAMPLE
+                return false
+            } else {
+                page[ST_ROW] = next_row
+            }
+        } else if stage == STAGE_SAMPLE {
+            let temp = std.f32.from_bits(page[ST_TEMP_BITS])
+            let (next_tok, next_rng) = sample_logits(arena, page[M_SC_LOGITS], vocab, temp, page[ST_RNG])
+            page[ST_RNG] = next_rng
+            let gen_count = page[ST_GEN_COUNT] + 1
+            page[ST_GEN_COUNT] = gen_count
+            let elapsed = now_us - page[ST_GEN_START_US]
+            page[ST_GEN_US] = elapsed
+            let elapsed_ms = elapsed / 1000
+            if elapsed_ms > 0 {
+                page[ST_TOK_X10] = udiv_u32(gen_count * 10000, elapsed_ms)
+            }
+            emitted = true
+            page[ST_DIRTY] = 1
+            let stop = next_tok == page[M_EOS] || next_tok == page[M_EOT] ||
+                gen_count >= page[ST_MAX_GEN] || pos + 1 >= seq_len
+            if !stop {
+                append_token_text(mut page, arena, next_tok)
+                page[ST_POS] = pos + 1
+                page[ST_TOKEN] = next_tok
+                page[ST_STAGE] = STAGE_EMBED
+            } else {
+                page[ST_STAGE] = STAGE_IDLE
+            }
+            return true
+        } else {
+            page[ST_STAGE] = STAGE_IDLE
+        }
+    }
+    emitted
+}

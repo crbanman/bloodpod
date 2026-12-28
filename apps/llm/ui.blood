@@ -1,0 +1,585 @@
+// Native 320x480 Arena surface UI renderer for TINY LLM:
+// 5x7 full ASCII bitmap font, word-wrapped streaming transcript, live layer
+// progress bar, preset prompt dock, and full interactive multitouch QWERTY keyboard.
+
+priv const C_BG: u32 = 0x000a0e17
+priv const C_HEADER: u32 = 0x00121a2d
+priv const C_RULE: u32 = 0x00263656
+priv const C_CYAN: u32 = 0x0058d5ff
+priv const C_GREEN: u32 = 0x004ee68a
+priv const C_GOLD: u32 = 0x00f5c451
+priv const C_RED: u32 = 0x00ff6472
+priv const C_TEXT: u32 = 0x00ecf2ff
+priv const C_MUTED: u32 = 0x007b8ea8
+priv const C_BTN: u32 = 0x0018233a
+priv const C_BTN_HI: u32 = 0x00233558
+priv const C_BTN_SEND: u32 = 0x00174a34
+priv const C_BTN_STOP: u32 = 0x004f1c26
+priv const C_KEY: u32 = 0x001c2842
+priv const C_INPUT_BG: u32 = 0x00101726
+
+// 5x7 ASCII font (same bit convention as kernel/console.blood: 8 rows, low 5 bits).
+priv fn font_bits(ch: u8) -> u64 {
+    match ch {
+        ' ' => 0,
+        '!' => 0x0404040404000400,
+        '"' => 0x0a0a0a0000000000,
+        '#' => 0x0a0a1f0a1f0a0a00,
+        '$' => 0x040f140e051e0400,
+        '%' => 0x1919020408131300,
+        '&' => 0x0c12140c15120d00,
+        39 => 0x0404080000000000,
+        '(' => 0x0204080808040200,
+        ')' => 0x0804020202040800,
+        '*' => 0x0004150e15040000,
+        '+' => 0x0004041f04040000,
+        ',' => 0x00000000000c0408,
+        '-' => 0x0000001f00000000,
+        '.' => 0x00000000000c0c00,
+        '/' => 0x0101020408101000,
+        '0' => 0x0e11131519110e00,
+        '1' => 0x040c040404040e00,
+        '2' => 0x0e11010204081f00,
+        '3' => 0x1e01010e01011e00,
+        '4' => 0x02060a121f020200,
+        '5' => 0x1f10101e01011e00,
+        '6' => 0x0e10101e11110e00,
+        '7' => 0x1f01020408080800,
+        '8' => 0x0e11110e11110e00,
+        '9' => 0x0e11110f01010e00,
+        ':' => 0x000c0c000c0c0000,
+        ';' => 0x000c0c00000c0408,
+        '<' => 0x0204081008040200,
+        '=' => 0x00001f001f000000,
+        '>' => 0x0804020102040800,
+        '?' => 0x0e11010204000400,
+        '@' => 0x0e11151716100e00,
+        'A' => 0x0e11111f11111100,
+        'B' => 0x1e11111e11111e00,
+        'C' => 0x0f10101010100f00,
+        'D' => 0x1e11111111111e00,
+        'E' => 0x1f10101e10101f00,
+        'F' => 0x1f10101e10101000,
+        'G' => 0x0f10101711110f00,
+        'H' => 0x1111111f11111100,
+        'I' => 0x0e04040404040e00,
+        'J' => 0x0702020202120c00,
+        'K' => 0x1112141814121100,
+        'L' => 0x1010101010101f00,
+        'M' => 0x111b151511111100,
+        'N' => 0x1119151311111100,
+        'O' => 0x0e11111111110e00,
+        'P' => 0x1e11111e10101000,
+        'Q' => 0x0e11111115120d00,
+        'R' => 0x1e11111e14121100,
+        'S' => 0x0f10100e01011e00,
+        'T' => 0x1f04040404040400,
+        'U' => 0x1111111111110e00,
+        'V' => 0x11111111110a0400,
+        'W' => 0x1111111515150a00,
+        'X' => 0x11110a040a111100,
+        'Y' => 0x11110a0404040400,
+        'Z' => 0x1f01020408101f00,
+        '[' => 0x0e08080808080e00,
+        92 => 0x1010080402020100,
+        ']' => 0x0e02020202020e00,
+        '^' => 0x040a110000000000,
+        '_' => 0x000000000000001f,
+        96 => 0x0804020000000000,
+        'a' => 0x00000e010f110f00,
+        'b' => 0x1010161911111e00,
+        'c' => 0x00000e1110110e00,
+        'd' => 0x01010d1311110f00,
+        'e' => 0x00000e111f100e00,
+        'f' => 0x0609081c08080800,
+        'g' => 0x00000f11110f010e,
+        'h' => 0x1010161911111100,
+        'i' => 0x04000c0404040e00,
+        'j' => 0x020006020202120c,
+        'k' => 0x1010121418141200,
+        'l' => 0x0c04040404040300,
+        'm' => 0x00001a1515151500,
+        'n' => 0x0000161911111100,
+        'o' => 0x00000e1111110e00,
+        'p' => 0x00001e11111e1010,
+        'q' => 0x00000f11110f0101,
+        'r' => 0x0000161910101000,
+        's' => 0x00000f100e011e00,
+        't' => 0x08081e0808090600,
+        'u' => 0x0000111111130d00,
+        'v' => 0x00001111110a0400,
+        'w' => 0x0000111115150a00,
+        'x' => 0x0000110a040a1100,
+        'y' => 0x00001111110f010e,
+        'z' => 0x00001f0204081f00,
+        '{' => 0x0604040804040600,
+        '|' => 0x0404040404040400,
+        '}' => 0x0c04040204040c00,
+        '~' => 0x0000081502000000,
+        _ => 0x0e11010204000400,
+    }
+}
+
+@overflow(wrap)
+priv fn fb_rect(mut arena: [u32], fb: u32, x: u32, y: u32, w: u32, h: u32, color: u32) {
+    if x >= FB_WIDTH || y >= FB_HEIGHT || w == 0 || h == 0 { return }
+    let cw = if x + w > FB_WIDTH { FB_WIDTH - x } else { w }
+    let ch = if y + h > FB_HEIGHT { FB_HEIGHT - y } else { h }
+    let row = fb + y * FB_WIDTH + x
+    for _ in 0u32..ch {
+        let i = 0u32
+        while i + 8 <= cw {
+            arena[row + i + 7] = color
+            arena[row + i] = color
+            arena[row + i + 1] = color
+            arena[row + i + 2] = color
+            arena[row + i + 3] = color
+            arena[row + i + 4] = color
+            arena[row + i + 5] = color
+            arena[row + i + 6] = color
+            i += 8
+        }
+        while i < cw {
+            arena[row + i] = color
+            i += 1
+        }
+        row += FB_WIDTH
+    }
+}
+
+@overflow(wrap)
+priv fn fb_char(mut arena: [u32], fb: u32, x: u32, y: u32, ch: u8, color: u32) {
+    if x + 5 > FB_WIDTH || y + 8 > FB_HEIGHT { return }
+    let bits = font_bits(ch)
+    if bits == 0 { return }
+    let pos = fb + y * FB_WIDTH + x
+    for _ in 0u32..8 {
+        let row_bits = (bits >> 56).to_u32()
+        if row_bits != 0 {
+            if row_bits & 16 != 0 { arena[pos] = color }
+            if row_bits & 8 != 0 { arena[pos + 1] = color }
+            if row_bits & 4 != 0 { arena[pos + 2] = color }
+            if row_bits & 2 != 0 { arena[pos + 3] = color }
+            if row_bits & 1 != 0 { arena[pos + 4] = color }
+        }
+        pos += FB_WIDTH
+        bits <<= 8
+    }
+}
+
+priv fn fb_str8(mut arena: [u32], fb: u32, x: u32, y: u32, text: [u8; 8], color: u32) -> u32 {
+    let cx = x
+    for i in 0u32..8 {
+        if text[i] == 0 { break }
+        if cx + 6 > FB_WIDTH { break }
+        fb_char(mut arena, fb, cx, y, text[i], color)
+        cx += 6
+    }
+    cx
+}
+
+priv fn fb_str36(mut arena: [u32], fb: u32, x: u32, y: u32, text: [u8; 36], color: u32) -> u32 {
+    let cx = x
+    for i in 0u32..36 {
+        if text[i] == 0 { break }
+        if cx + 6 > FB_WIDTH { break }
+        fb_char(mut arena, fb, cx, y, text[i], color)
+        cx += 6
+    }
+    cx
+}
+
+priv fn fb_u32(mut arena: [u32], fb: u32, x: u32, y: u32, val: u32, color: u32) -> u32 {
+    let buf = [0u8; 10]
+    let n = 0u32
+    let v = val
+    if v == 0 {
+        fb_char(mut arena, fb, x, y, '0', color)
+        return x + 6
+    }
+    while v > 0 && n < 10 {
+        buf[n] = (48u32 + (v % 10)).to_u8()
+        v /= 10
+        n += 1
+    }
+    let cx = x
+    while n > 0 {
+        n -= 1
+        fb_char(mut arena, fb, cx, y, buf[n], color)
+        cx += 6
+    }
+    cx
+}
+
+priv fn fb_tenths(mut arena: [u32], fb: u32, x: u32, y: u32, val_x10: u32, color: u32) -> u32 {
+    let cx = fb_u32(mut arena, fb, x, y, val_x10 / 10, color)
+    fb_char(mut arena, fb, cx, y, '.', color)
+    fb_u32(mut arena, fb, cx + 6, y, val_x10 % 10, color)
+}
+
+pub const DIRTY_HEADER: u32 = 1
+pub const DIRTY_BODY: u32 = 2
+pub const DIRTY_DOCK: u32 = 4
+pub const DIRTY_ALL: u32 = 7
+
+priv fn fb_border(mut arena: [u32], fb: u32, x: u32, y: u32, w: u32, h: u32, color: u32) {
+    fb_rect(mut arena, fb, x, y, w, 1, color)
+    if h > 1 { fb_rect(mut arena, fb, x, y + h - 1, w, 1, color) }
+    if h > 2 {
+        fb_rect(mut arena, fb, x, y + 1, 1, h - 2, color)
+        if w > 1 { fb_rect(mut arena, fb, x + w - 1, y + 1, 1, h - 2, color) }
+    }
+}
+
+priv fn fb_button(
+    mut arena: [u32], fb: u32, x: u32, y: u32, w: u32, h: u32,
+    fill: u32, border: u32, label: [u8; 8], ink: u32,
+) {
+    fb_border(mut arena, fb, x, y, w, h, border)
+    if w > 2 && h > 2 { fb_rect(mut arena, fb, x + 1, y + 1, w - 2, h - 2, fill) }
+    let len = 0u32
+    while len < 8 && label[len] != 0 { len += 1 }
+    let tw = len * 6
+    let lx = if w > tw { x + (w - tw) / 2 } else { x + 2 }
+    let ly = if h > 8 { y + (h - 8) / 2 } else { y + 1 }
+    let _ = fb_str8(mut arena, fb, lx, ly, label, ink)
+}
+
+// Render a preset prompt label stored as 3 packed ASCII words in arena[word_off..+3].
+priv fn fb_preset_button(
+    mut arena: [u32], fb: u32, x: u32, y: u32, w: u32, h: u32,
+    word_off: u32, fill: u32,
+) {
+    fb_border(mut arena, fb, x, y, w, h, C_RULE)
+    fb_rect(mut arena, fb, x + 1, y + 1, w - 2, h - 2, fill)
+    let buf: [u8; 12] = [32; 12]
+    let len = 0u32
+    for i in 0u32..12 {
+        let ch = ((arena[word_off + (i >> 2)] >> ((i & 3) << 3)) & 255).to_u8()
+        if ch >= 32 && ch <= 126 {
+            buf[i] = ch
+            if ch != ' ' { len = i + 1 }
+        }
+    }
+    if len == 0 { return }
+    let tw = len * 6
+    let lx = if w > tw { x + (w - tw) / 2 } else { x + 4 }
+    let ly = y + (h - 8) / 2
+    for i in 0u32..len {
+        fb_char(mut arena, fb, lx + i * 6, ly, buf[i], C_TEXT)
+    }
+}
+
+priv fn draw_progress_bar(mut arena: [u32], fb: u32, page: [u32]) {
+    fb_rect(mut arena, fb, 0, 44, FB_WIDTH, 3, C_RULE)
+    if page[ST_STAGE] == STAGE_IDLE || page[M_VALID] == 0 { return }
+    let layers = page[M_LAYERS]
+    let vocab = page[M_VOCAB]
+    let total_units = layers + 2
+    let cur = if page[ST_STAGE] == STAGE_LOGITS {
+        let frac = if vocab > 0 { udiv_u32(page[ST_ROW] * 100, vocab) } else { 0u32 }
+        layers * 100 + 100 + frac
+    } else {
+        page[ST_LAYER] * 100 + (page[ST_STAGE] * 12)
+    }
+    let max_u = total_units * 100
+    let fill_w = if max_u > 0 { udiv_u32(cur * FB_WIDTH, max_u) } else { 0u32 }
+    if fill_w > FB_WIDTH { fill_w = FB_WIDTH }
+    let color = if page[ST_POS] + 1 < page[ST_PROMPT_LEN] { C_GOLD } else { C_GREEN }
+    if fill_w > 0 { fb_rect(mut arena, fb, 0, 44, fill_w, 3, color) }
+}
+
+priv fn draw_header(mut arena: [u32], fb: u32, page: [u32], arena_mib: u32) {
+    fb_rect(mut arena, fb, 0, 0, FB_WIDTH, 44, C_HEADER)
+    if page[M_VALID] != 0 {
+        // Model name (16 ASCII chars at header[H_NAME0..+4]).
+        for i in 0u32..16 {
+            let ch = ((arena[H_NAME0 + (i >> 2)] >> ((i & 3) << 3)) & 255).to_u8()
+            if ch >= 32 && ch <= 126 { fb_char(mut arena, fb, 8 + i * 6, 7, ch, C_CYAN) }
+        }
+        let used_mib = (page[M_ARENA_USED] + 262143) >> 18
+        let cx = fb_str8(mut arena, fb, 212, 7, b"RAM \x00\x00\x00\x00", C_MUTED)
+        cx = fb_u32(mut arena, fb, cx, 7, used_mib, C_GOLD)
+        fb_char(mut arena, fb, cx, 7, '/', C_MUTED)
+        let _ = fb_u32(mut arena, fb, cx + 6, 7, arena_mib, C_MUTED)
+
+        // Line 2: live status, tok/s, context pos, temperature.
+        let running = page[ST_STAGE] != STAGE_IDLE
+        let st_col = if running { C_GREEN } else { C_MUTED }
+        let x2 = 8u32
+        if running && page[ST_POS] + 1 < page[ST_PROMPT_LEN] {
+            x2 = fb_str8(mut arena, fb, x2, 25, b"PREFILL ", C_GOLD)
+            x2 = fb_u32(mut arena, fb, x2, 25, page[ST_POS] + 1, C_GOLD)
+            fb_char(mut arena, fb, x2, 25, '/', C_MUTED)
+            x2 = fb_u32(mut arena, fb, x2 + 6, 25, page[ST_PROMPT_LEN], C_MUTED)
+        } else {
+            x2 = fb_str8(mut arena, fb, x2, 25, b"TOK \x00\x00\x00\x00", C_MUTED)
+            x2 = fb_u32(mut arena, fb, x2, 25, page[ST_GEN_COUNT], st_col)
+            x2 = fb_tenths(mut arena, fb, x2 + 8, 25, page[ST_TOK_X10], C_GREEN)
+            x2 = fb_str8(mut arena, fb, x2, 25, b"/S\x00\x00\x00\x00\x00\x00", C_MUTED)
+        }
+        let px = fb_str8(mut arena, fb, 180, 25, b"L\x00\x00\x00\x00\x00\x00\x00", C_MUTED)
+        px = fb_u32(mut arena, fb, px, 25, page[ST_LAYER], C_TEXT)
+        fb_char(mut arena, fb, px, 25, '/', C_MUTED)
+        let _ = fb_u32(mut arena, fb, px + 6, 25, page[M_LAYERS], C_MUTED)
+
+        let temp = std.f32.from_bits(page[ST_TEMP_BITS])
+        if temp <= 0.05f32 {
+            let _ = fb_str8(mut arena, fb, 258, 25, b"GREEDY\x00\x00", C_GOLD)
+        } else {
+            let _ = fb_str8(mut arena, fb, 266, 25, b"T=0.6\x00\x00\x00", C_CYAN)
+        }
+    } else {
+        let _ = fb_str36(mut arena, fb, 8, 7, b"BLOODPOD TINY LLM\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", C_CYAN)
+        let cx = fb_str8(mut arena, fb, 224, 7, b"ARENA \x00\x00", C_MUTED)
+        cx = fb_u32(mut arena, fb, cx, 7, arena_mib, C_GOLD)
+        fb_char(mut arena, fb, cx, 7, 'M', C_GOLD)
+        let _ = fb_str36(mut arena, fb, 8, 25, b"WAITING FOR BPLM MODEL OVER USB\x00\x00\x00\x00\x00", C_MUTED)
+    }
+    draw_progress_bar(mut arena, fb, page)
+}
+
+// Draw one 68-row band of the transcript (band 0..4) so every slice stays under ~1.5 ms.
+priv fn draw_transcript_band(
+    mut arena: [u32], fb: u32, page: [u32], top_y: u32, bottom_y: u32, band: u32,
+) -> bool {
+    let band_h = 68u32
+    let y0 = top_y + band * band_h
+    if y0 >= bottom_y { return true }
+    let y1 = if y0 + band_h > bottom_y { bottom_y } else { y0 + band_h }
+    fb_rect(mut arena, fb, 0, y0, FB_WIDTH, y1 - y0, C_BG)
+    let out_len = page[ST_OUT_LEN]
+    let max_cols = 49u32
+    let line_h = 12u32
+    let max_lines = (bottom_y - top_y - 6) / line_h
+    if out_len == 0 {
+        if band == 0 {
+            let _ = fb_str36(mut arena, fb, 12, top_y + 12, b"Tap a preset below, press TYPE for  ", C_MUTED)
+            let _ = fb_str36(mut arena, fb, 12, top_y + 28, b"the touch keyboard, or run on host: ", C_MUTED)
+            let _ = fb_str36(mut arena, fb, 12, top_y + 48, b"bloodpod.py llm-prompt \"...\"\x00\x00\x00\x00\x00\x00\x00\x00", C_CYAN)
+        }
+        return y1 >= bottom_y
+    }
+    let starts = [0u32; 160]
+    let ends = [0u32; 160]
+    let is_prompt = [0u8; 160]
+    let n_lines = 0u32
+    let i = 0u32
+    let prompt_mode = false
+    while i < out_len && n_lines < 160 {
+        let ch0 = text_get(page, PG_OUT_TEXT, i)
+        if ch0 == '>' { prompt_mode = true }
+        let ls = i
+        let col = 0u32
+        let last_sp = 0xffffffffu32
+        while i < out_len && col < max_cols {
+            let c = text_get(page, PG_OUT_TEXT, i)
+            if c == 10 {
+                i += 1
+                break
+            }
+            if c == ' ' { last_sp = i }
+            i += 1
+            col += 1
+        }
+        let le = i
+        if le > ls && text_get(page, PG_OUT_TEXT, le - 1) == 10 {
+            le -= 1
+            if col == 0 { prompt_mode = false }
+        } else if i < out_len && col >= max_cols && last_sp != 0xffffffffu32 && last_sp > ls {
+            le = last_sp
+            i = last_sp + 1
+        }
+        starts[n_lines] = ls
+        ends[n_lines] = le
+        is_prompt[n_lines] = if prompt_mode { 1u8 } else { 0u8 }
+        if le < i && text_get(page, PG_OUT_TEXT, le) == 10 { prompt_mode = false }
+        n_lines += 1
+    }
+    let first = if n_lines > max_lines { n_lines - max_lines } else { 0u32 }
+    let y = top_y + 4
+    for ln in first..n_lines {
+        if y + 8 > y0 && y < y1 {
+            let color = if is_prompt[ln] != 0 { C_CYAN } else { C_TEXT }
+            let cx = 10u32
+            for k in starts[ln]..ends[ln] {
+                let c = text_get(page, PG_OUT_TEXT, k)
+                if c >= 32 && c <= 126 { fb_char(mut arena, fb, cx, y, c, color) }
+                cx += 6
+            }
+            if ln + 1 == n_lines && page[ST_STAGE] != STAGE_IDLE && cx + 6 <= FB_WIDTH - 4 {
+                fb_rect(mut arena, fb, cx + 1, y, 5, 8, C_GREEN)
+            }
+        }
+        y += line_h
+    }
+    y1 >= bottom_y
+}
+
+priv fn draw_empty_card_band(mut arena: [u32], fb: u32, arena_mib: u32, band: u32) -> bool {
+    let top_y = 47u32
+    let band_h = 74u32
+    let y0 = top_y + band * band_h
+    if y0 >= FB_HEIGHT { return true }
+    let y1 = if y0 + band_h > FB_HEIGHT { FB_HEIGHT } else { y0 + band_h }
+    fb_rect(mut arena, fb, 0, y0, FB_WIDTH, y1 - y0, C_BG)
+    if y1 >= FB_HEIGHT {
+        fb_border(mut arena, fb, 14, 74, 292, 232, C_RULE)
+        fb_rect(mut arena, fb, 15, 75, 290, 230, C_HEADER)
+        let _ = fb_str36(mut arena, fb, 32, 96, b"BARE-METAL TRANSFORMER LLM\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", C_CYAN)
+        let _ = fb_str36(mut arena, fb, 32, 118, b"ARM1176JZF-S + VFP11 (Q4 GQA)\x00\x00\x00\x00\x00\x00\x00", C_TEXT)
+        let cx = fb_str36(mut arena, fb, 32, 140, b"Private Arena: \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", C_MUTED)
+        cx = fb_u32(mut arena, fb, cx, 140, arena_mib, C_GOLD)
+        let _ = fb_str36(mut arena, fb, cx, 140, b" MiB ready\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", C_GOLD)
+        let _ = fb_str36(mut arena, fb, 32, 174, b"Stream a BPLM model over USB:\x00\x00\x00\x00\x00\x00\x00", C_MUTED)
+        let _ = fb_str36(mut arena, fb, 32, 194, b"python3 tools/bloodpod.py\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", C_GREEN)
+        let _ = fb_str36(mut arena, fb, 32, 210, b"  llm-load model.bplm\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", C_GREEN)
+        let _ = fb_str36(mut arena, fb, 32, 244, b"Supports stories15M (10M) and\x00\x00\x00\x00\x00\x00\x00", C_MUTED)
+        let _ = fb_str36(mut arena, fb, 32, 260, b"SmolLM2-135M-Instruct (73M)!\x00\x00\x00\x00\x00\x00\x00\x00", C_MUTED)
+        let _ = fb_str36(mut arena, fb, 32, 282, b"Zero Linux. Zero iOS. Pure Blood.\x00\x00\x00", C_CYAN)
+        return true
+    }
+    false
+}
+
+priv fn preset_record_off(arena: [u32], page: [u32], idx: u32) -> u32 {
+    if page[M_VALID] == 0 || idx >= page[M_PROMPT_CNT] || page[M_OFF_PROMPTS] == 0 { return 0 }
+    let off = page[M_OFF_PROMPTS]
+    let total_words = page[M_TOTAL_WORDS]
+    for _ in 0u32..idx {
+        if off + 4 >= total_words { return 0 }
+        let ntok = arena[off + 3]
+        off += 4 + ntok
+    }
+    if off + 4 > total_words { 0 } else { off }
+}
+
+priv fn draw_dock(mut arena: [u32], fb: u32, page: [u32]) {
+    fb_rect(mut arena, fb, 0, 380, FB_WIDTH, 100, C_HEADER)
+    fb_rect(mut arena, fb, 0, 380, FB_WIDTH, 1, C_RULE)
+    let p0 = preset_record_off(arena, page, 0)
+    let p1 = preset_record_off(arena, page, 1)
+    if p0 != 0 {
+        fb_preset_button(mut arena, fb, 8, 388, 148, 38, p0, C_BTN)
+    } else {
+        fb_button(mut arena, fb, 8, 388, 148, 38, C_BTN, C_RULE, b"PROMPT 1", C_MUTED)
+    }
+    if p1 != 0 {
+        fb_preset_button(mut arena, fb, 164, 388, 148, 38, p1, C_BTN)
+    } else {
+        fb_button(mut arena, fb, 164, 388, 148, 38, C_BTN, C_RULE, b"PROMPT 2", C_MUTED)
+    }
+    fb_button(mut arena, fb, 8, 434, 72, 38, C_BTN_HI, C_CYAN, b"TYPE\x00\x00\x00\x00", C_CYAN)
+    let temp = std.f32.from_bits(page[ST_TEMP_BITS])
+    if temp <= 0.05f32 {
+        fb_button(mut arena, fb, 86, 434, 72, 38, C_BTN, C_RULE, b"GREEDY\x00\x00", C_GOLD)
+    } else {
+        fb_button(mut arena, fb, 86, 434, 72, 38, C_BTN, C_RULE, b"T=0.6\x00\x00\x00", C_CYAN)
+    }
+    if page[ST_STAGE] != STAGE_IDLE {
+        fb_button(mut arena, fb, 164, 434, 72, 38, C_BTN_STOP, C_RED, b"STOP\x00\x00\x00\x00", C_RED)
+    } else {
+        let p2 = preset_record_off(arena, page, 2)
+        if p2 != 0 {
+            fb_preset_button(mut arena, fb, 164, 434, 72, 38, p2, C_BTN)
+        } else {
+            fb_button(mut arena, fb, 164, 434, 72, 38, C_BTN, C_RULE, b"RUN\x00\x00\x00\x00\x00", C_GREEN)
+        }
+    }
+    fb_button(mut arena, fb, 242, 434, 70, 38, C_BTN, C_RULE, b"CLR\x00\x00\x00\x00\x00", C_TEXT)
+}
+
+priv fn draw_keyboard(mut arena: [u32], fb: u32, page: [u32]) {
+    // Input preview bar at y=250..278.
+    fb_rect(mut arena, fb, 0, 250, FB_WIDTH, 28, C_INPUT_BG)
+    fb_rect(mut arena, fb, 0, 250, FB_WIDTH, 1, C_CYAN)
+    fb_rect(mut arena, fb, 0, 277, FB_WIDTH, 1, C_RULE)
+    fb_char(mut arena, fb, 8, 260, '>', C_CYAN)
+    let in_len = page[ST_INPUT_LEN]
+    let start = if in_len > 46 { in_len - 46 } else { 0u32 }
+    let cx = 20u32
+    for i in start..in_len {
+        fb_char(mut arena, fb, cx, 260, text_get(page, PG_IN_TEXT, i), C_TEXT)
+        cx += 6
+    }
+    if cx + 6 <= FB_WIDTH - 4 { fb_rect(mut arena, fb, cx + 1, 260, 5, 8, C_GOLD) }
+
+    // Keyboard background at y=278..480.
+    fb_rect(mut arena, fb, 0, 278, FB_WIDTH, 202, C_HEADER)
+    let shift = page[ST_SHIFT] != 0
+    let r0 = if shift { b"QWERTYUIOP" } else { b"qwertyuiop" }
+    let r1 = if shift { b"ASDFGHJKL" } else { b"asdfghjkl" }
+    let r2 = if shift { b"ZXCVBNM" } else { b"zxcvbnm" }
+
+    for i in 0u32..10 {
+        let kx = 2 + i * 32
+        fb_border(mut arena, fb, kx, 282, 28, 42, C_RULE)
+        fb_rect(mut arena, fb, kx + 1, 283, 26, 40, C_KEY)
+        fb_char(mut arena, fb, kx + 11, 299, r0[i], C_TEXT)
+    }
+    for i in 0u32..9 {
+        let kx = 18 + i * 32
+        fb_border(mut arena, fb, kx, 330, 28, 42, C_RULE)
+        fb_rect(mut arena, fb, kx + 1, 331, 26, 40, C_KEY)
+        fb_char(mut arena, fb, kx + 11, 347, r1[i], C_TEXT)
+    }
+    let sh_fill = if shift { C_BTN_HI } else { C_BTN }
+    fb_button(mut arena, fb, 2, 378, 42, 42, sh_fill, C_RULE, b"SH\x00\x00\x00\x00\x00\x00", if shift { C_CYAN } else { C_TEXT })
+    for i in 0u32..7 {
+        let kx = 48 + i * 32
+        fb_border(mut arena, fb, kx, 378, 28, 42, C_RULE)
+        fb_rect(mut arena, fb, kx + 1, 379, 26, 40, C_KEY)
+        fb_char(mut arena, fb, kx + 11, 395, r2[i], C_TEXT)
+    }
+    fb_button(mut arena, fb, 274, 378, 44, 42, C_BTN_STOP, C_RULE, b"DEL\x00\x00\x00\x00\x00", C_RED)
+
+    fb_button(mut arena, fb, 4, 428, 62, 44, C_BTN, C_RULE, b"HIDE\x00\x00\x00\x00", C_MUTED)
+    fb_button(mut arena, fb, 70, 428, 124, 44, C_KEY, C_RULE, b"SPACE\x00\x00\x00", C_TEXT)
+    fb_button(mut arena, fb, 198, 428, 36, 44, C_KEY, C_RULE, b"?\x00\x00\x00\x00\x00\x00\x00", C_TEXT)
+    fb_button(mut arena, fb, 238, 428, 78, 44, C_BTN_SEND, C_GREEN, b"SEND\x00\x00\x00\x00", C_GREEN)
+}
+
+// Render one small band per slice so framebuffer writes stay well under 2 ms.
+pub fn render_ui_step(mut arena: [u32], mut page: [u32], arena_mib: u32) {
+    let fb = fb_word_offset(arena.len.to_u32())
+    if fb == 0 { return }
+    let dirty = page[ST_DIRTY]
+    if (dirty & DIRTY_HEADER) != 0 {
+        draw_header(mut arena, fb, page, arena_mib)
+        page[ST_DIRTY] = dirty & (0xffffffff ^ DIRTY_HEADER)
+        return
+    }
+    if (dirty & DIRTY_DOCK) != 0 {
+        if page[M_VALID] == 0 {
+            let done = draw_empty_card_band(mut arena, fb, arena_mib, page[ST_BODY_BAND])
+            if done {
+                page[ST_BODY_BAND] = 0
+                page[ST_DIRTY] = 0
+            } else {
+                page[ST_BODY_BAND] += 1
+            }
+        } else if page[ST_KBD_OPEN] != 0 {
+            draw_keyboard(mut arena, fb, page)
+            page[ST_DIRTY] = dirty & (0xffffffff ^ DIRTY_DOCK)
+        } else {
+            draw_dock(mut arena, fb, page)
+            page[ST_DIRTY] = dirty & (0xffffffff ^ DIRTY_DOCK)
+        }
+        return
+    }
+    if (dirty & DIRTY_BODY) != 0 {
+        if page[M_VALID] != 0 {
+            let bot = if page[ST_KBD_OPEN] != 0 { 250u32 } else { 380u32 }
+            let done = draw_transcript_band(mut arena, fb, page, 47, bot, page[ST_BODY_BAND])
+            if done {
+                page[ST_BODY_BAND] = 0
+                page[ST_DIRTY] = dirty & (0xffffffff ^ DIRTY_BODY)
+            } else {
+                page[ST_BODY_BAND] += 1
+            }
+        } else {
+            page[ST_BODY_BAND] = 0
+            page[ST_DIRTY] = dirty & (0xffffffff ^ DIRTY_BODY)
+        }
+    }
+}

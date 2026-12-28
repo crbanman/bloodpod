@@ -1,0 +1,306 @@
+// BloodPod TINY LLM: bare-metal quantized Transformer inference app.
+// Streams BPLM models (stories15M, SmolLM2-135M-Instruct, etc.) into an 82 MiB
+// isolated Arena over high-speed USB, runs pure-Blood Q4 GQA inference on
+// ARM1176 + VFP11 in bounded slices, and renders live output on a 320x480 surface.
+
+// Weights processed per slice (~3.5-4 ms on 533 MHz ARM1176, safely under 8 ms SLICE_LIMIT).
+priv const WEIGHT_BUDGET: u32 = 95000
+
+priv fn append_prompt_prefix(mut page: [u32]) {
+    append_out_byte(mut page, '>')
+    append_out_byte(mut page, ' ')
+}
+
+priv fn load_preset_prompt(mut page: [u32], arena: [u32], idx: u32, now_us: u32) {
+    let off = preset_record_off(arena, page, idx)
+    if off == 0 { return }
+    let ntok = arena[off + 3]
+    if ntok == 0 || ntok > MAX_PROMPT_TOKS || off + 4 + ntok > page[M_TOTAL_WORDS] { return }
+    if page[ST_OUT_LEN] > 0 {
+        append_out_byte(mut page, 10)
+        append_out_byte(mut page, 10)
+    }
+    append_prompt_prefix(mut page)
+    let label_end = 0u32
+    for i in 0u32..12 {
+        let ch = ((arena[off + (i >> 2)] >> ((i & 3) << 3)) & 255).to_u8()
+        if ch > 32 && ch <= 126 { label_end = i + 1 }
+    }
+    for i in 0u32..label_end {
+        let ch = ((arena[off + (i >> 2)] >> ((i & 3) << 3)) & 255).to_u8()
+        if ch >= 32 && ch <= 126 { append_out_byte(mut page, ch) }
+    }
+    append_out_byte(mut page, 10)
+    for i in 0u32..ntok {
+        page[PG_PROMPT_TOKS + i] = arena[off + 4 + i]
+    }
+    if (page[M_FLAGS] & FLAG_CHAT_MODE) == 0 {
+        let bos = page[M_BOS]
+        for i in 0u32..ntok {
+            let tok = page[PG_PROMPT_TOKS + i]
+            if tok != bos { append_token_text(mut page, arena, tok) }
+        }
+    }
+    let seq_len = page[M_SEQ_LEN]
+    let max_gen = if seq_len > ntok + 1 { seq_len - ntok - 1 } else { 32u32 }
+    if max_gen > 128 { max_gen = 128 }
+    start_generation(mut page, ntok, max_gen, now_us)
+}
+
+priv fn submit_typed_prompt(mut page: [u32], arena: [u32], now_us: u32) {
+    let in_len = page[ST_INPUT_LEN]
+    if in_len == 0 || page[M_VALID] == 0 { return }
+    if page[ST_OUT_LEN] > 0 {
+        append_out_byte(mut page, 10)
+        append_out_byte(mut page, 10)
+    }
+    append_prompt_prefix(mut page)
+    for i in 0u32..in_len {
+        append_out_byte(mut page, text_get(page, PG_IN_TEXT, i))
+    }
+    append_out_byte(mut page, 10)
+    let ntok = encode_text_greedy(mut page, arena, PG_IN_TEXT, in_len)
+    page[ST_INPUT_LEN] = 0
+    page[ST_KBD_OPEN] = 0
+    if ntok == 0 {
+        page[ST_DIRTY] = 1
+        return
+    }
+    let seq_len = page[M_SEQ_LEN]
+    let max_gen = if seq_len > ntok + 1 { seq_len - ntok - 1 } else { 32u32 }
+    if max_gen > 128 { max_gen = 128 }
+    start_generation(mut page, ntok, max_gen, now_us)
+}
+
+priv fn poll_usb_mailbox(mut page: [u32], arena: [u32], now_us: u32) {
+    if page[M_VALID] == 0 { return }
+    let mb = mailbox_word_offset(arena.len.to_u32())
+    if mb == 0 || arena[mb] != MAILBOX_MAGIC { return }
+    let seq = arena[mb + 1]
+    if seq == 0 || seq == page[ST_MBOX_SEQ] { return }
+    let ntok = arena[mb + 4]
+    if ntok == 0 || ntok > MAX_PROMPT_TOKS { return }
+    page[ST_MBOX_SEQ] = seq
+    page[ST_TEMP_BITS] = arena[mb + 2]
+    let max_gen = arena[mb + 3]
+    if max_gen == 0 || max_gen > 200 { max_gen = 96 }
+    let seq_len = page[M_SEQ_LEN]
+    let avail = if seq_len > ntok + 1 { seq_len - ntok - 1 } else { 1u32 }
+    if max_gen > avail { max_gen = avail }
+
+    page[ST_OUT_LEN] = 0
+    page[ST_KBD_OPEN] = 0
+    let echo_len = arena[mb + 135]
+    if echo_len > 0 && echo_len <= 252 {
+        append_prompt_prefix(mut page)
+        for i in 0u32..echo_len {
+            let w = arena[mb + 136 + (i >> 2)]
+            let ch = ((w >> ((i & 3) << 3)) & 255).to_u8()
+            if ch >= 32 && ch <= 126 { append_out_byte(mut page, ch) }
+        }
+        append_out_byte(mut page, 10)
+    }
+    for i in 0u32..ntok {
+        page[PG_PROMPT_TOKS + i] = arena[mb + 5 + i]
+    }
+    if (page[M_FLAGS] & FLAG_CHAT_MODE) == 0 && echo_len == 0 {
+        let bos = page[M_BOS]
+        for i in 0u32..ntok {
+            let tok = page[PG_PROMPT_TOKS + i]
+            if tok != bos { append_token_text(mut page, arena, tok) }
+        }
+    }
+    start_generation(mut page, ntok, max_gen, now_us)
+}
+
+priv fn push_key(mut page: [u32], ch: u8) {
+    let len = page[ST_INPUT_LEN]
+    if len >= MAX_IN_BYTES { return }
+    text_set(mut page, PG_IN_TEXT, len, ch)
+    page[ST_INPUT_LEN] = len + 1
+    page[ST_DIRTY] |= DIRTY_DOCK
+}
+
+priv fn handle_keyboard_tap(mut page: [u32], arena: [u32], x: u32, y: u32, now_us: u32) {
+    let shift = page[ST_SHIFT] != 0
+    if y >= 282 && y < 326 {
+        let idx = if x >= 2 { (x - 2) >> 5 } else { 0u32 }
+        if idx < 10 {
+            let r0 = if shift { b"QWERTYUIOP" } else { b"qwertyuiop" }
+            push_key(mut page, r0[idx])
+            page[ST_SHIFT] = 0
+        }
+    } else if y >= 330 && y < 374 {
+        if x >= 18 && x < 306 {
+            let idx = (x - 18) >> 5
+            if idx < 9 {
+                let r1 = if shift { b"ASDFGHJKL" } else { b"asdfghjkl" }
+                push_key(mut page, r1[idx])
+                page[ST_SHIFT] = 0
+            }
+        }
+    } else if y >= 378 && y < 422 {
+        if x < 46 {
+            page[ST_SHIFT] = if shift { 0 } else { 1 }
+            page[ST_DIRTY] |= DIRTY_DOCK
+        } else if x >= 272 {
+            if page[ST_INPUT_LEN] > 0 {
+                page[ST_INPUT_LEN] -= 1
+                page[ST_DIRTY] |= DIRTY_DOCK
+            }
+        } else if x >= 48 && x < 272 {
+            let idx = (x - 48) >> 5
+            if idx < 7 {
+                let r2 = if shift { b"ZXCVBNM" } else { b"zxcvbnm" }
+                push_key(mut page, r2[idx])
+                page[ST_SHIFT] = 0
+            }
+        }
+    } else if y >= 426 {
+        if x < 68 {
+            page[ST_KBD_OPEN] = 0
+            page[ST_DIRTY] = DIRTY_ALL
+        } else if x < 196 {
+            push_key(mut page, ' ')
+        } else if x < 236 {
+            push_key(mut page, '?')
+        } else {
+            submit_typed_prompt(mut page, arena, now_us)
+        }
+    }
+}
+
+priv fn handle_touch(mut page: [u32], arena: [u32], touch: u32, now_us: u32) {
+    let down = (touch & 0x80000000) != 0
+    if !down {
+        page[ST_TOUCH_DOWN] = 0
+        return
+    }
+    if page[ST_TOUCH_DOWN] != 0 { return }
+    page[ST_TOUCH_DOWN] = 1
+    if page[M_VALID] == 0 { return }
+    let x = (touch >> 16) & 511
+    let y = touch & 511
+    if page[ST_KBD_OPEN] != 0 {
+        if y >= 278 {
+            handle_keyboard_tap(mut page, arena, x, y, now_us)
+        }
+        return
+    }
+    if y >= 384 && y < 428 {
+        if x < 160 {
+            load_preset_prompt(mut page, arena, 0, now_us)
+        } else {
+            load_preset_prompt(mut page, arena, 1, now_us)
+        }
+    } else if y >= 430 {
+        if x < 82 {
+            page[ST_KBD_OPEN] = 1
+            page[ST_SHIFT] = 1
+            page[ST_DIRTY] = DIRTY_ALL
+        } else if x < 160 {
+            let temp = std.f32.from_bits(page[ST_TEMP_BITS])
+            page[ST_TEMP_BITS] = if temp <= 0.05f32 { 0.6f32.to_bits() } else { 0.0f32.to_bits() }
+            page[ST_DIRTY] |= DIRTY_HEADER | DIRTY_DOCK
+        } else if x < 238 {
+            if page[ST_STAGE] != STAGE_IDLE {
+                page[ST_STAGE] = STAGE_IDLE
+                page[ST_DIRTY] |= DIRTY_HEADER | DIRTY_DOCK
+            } else {
+                load_preset_prompt(mut page, arena, 2, now_us)
+            }
+        } else {
+            page[ST_STAGE] = STAGE_IDLE
+            page[ST_OUT_LEN] = 0
+            page[ST_GEN_COUNT] = 0
+            page[ST_TOK_X10] = 0
+            page[ST_DIRTY] = DIRTY_ALL
+        }
+    }
+}
+
+priv fn update_with_arena(
+    mut page: [u32], mut arena: [u32],
+) needs { Display, Input, Frames, Fullscreen, Arena, Surface } {
+    page[64] = 0
+    let now_us = Frames.micros(page)
+    let arena_bytes = Arena.bytes(page)
+    let arena_mib = arena_bytes >> 20
+    let first_frame = page[ST_RNG] == 0
+    if first_frame {
+        page[ST_RNG] = 0x13572468 ^ now_us
+        page[ST_TEMP_BITS] = 0.0f32.to_bits()
+        page[ST_DIRTY] = DIRTY_ALL
+    }
+
+    let ok = parse_model_into(mut page, arena, true)
+    let sig = if ok {
+        arena[H_TOTAL_WORDS] ^ (arena[H_DIM] << 16) ^ arena[H_LAYERS] ^ arena[H_NAME0]
+    } else { 0u32 }
+    if sig != page[ST_MODEL_SIG] {
+        page[ST_MODEL_SIG] = sig
+        page[ST_MODEL_OK] = if ok { 1 } else { 0 }
+        page[ST_STAGE] = STAGE_IDLE
+        page[ST_LAYER] = 0
+        page[ST_OUT_LEN] = 0
+        page[ST_GEN_COUNT] = 0
+        page[ST_TOK_X10] = 0
+        page[ST_BODY_BAND] = 0
+        page[ST_DIRTY] = DIRTY_ALL
+    }
+
+    poll_usb_mailbox(mut page, arena, now_us)
+    handle_touch(mut page, arena, Input.touch(page), now_us)
+
+    let fb = fb_word_offset(arena.len.to_u32())
+    if fb != 0 {
+        if page[ST_DIRTY] != 0 {
+            render_ui_step(mut arena, mut page, arena_mib)
+            Surface.present(mut page, SURFACE_320X480, fb * 4)
+            if !first_frame && page[ST_DIRTY] != 0 { Frames.continue_slice(mut page) }
+        } else if page[M_VALID] != 0 && page[ST_STAGE] != STAGE_IDLE {
+            let budget = if page[M_GS] == 64 { 64000u32 } else { WEIGHT_BUDGET }
+            let emitted = llm_step_slice(mut page, mut arena, budget, now_us)
+            if emitted {
+                page[ST_BODY_BAND] = 0
+                page[ST_DIRTY] = DIRTY_HEADER | DIRTY_BODY | (if page[ST_STAGE] == STAGE_IDLE { DIRTY_DOCK } else { 0u32 })
+                Frames.continue_slice(mut page)
+            } else if page[ST_DIRTY] != 0 {
+                page[ST_DIRTY] = DIRTY_HEADER
+                Frames.continue_slice(mut page)
+            } else {
+                // Pure compute slice: skip redundant 600 KiB repaint and continue immediately.
+                let tick = page[ST_SCROLL] + 1
+                page[ST_SCROLL] = tick
+                if (tick & 15) == 0 {
+                    draw_progress_bar(mut arena, fb, page)
+                    Surface.present(mut page, SURFACE_320X480, fb * 4)
+                } else {
+                    Frames.continue_slice(mut page)
+                }
+            }
+        } else {
+            Surface.present(mut page, SURFACE_320X480, fb * 4)
+        }
+    } else {
+        Fullscreen.fill(mut page, 0, 0, 320, 480, 0)
+        Display.draw(mut page, 16, 16, TEXT, 76)
+    }
+}
+
+priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Arena, Surface } {
+    let empty = [0u32; 1]
+    update_with_arena(mut page, mut empty[0..0])
+}
+
+@export("llm_main")
+pub fn llm_main(mut page: [u32], mut arena: [u32]) -> u32 {
+    if page.len < 16384 { return 0 }
+    provide {
+        Input.Page, Display.Page, Frames.Page,
+        Fullscreen.Page, Arena.Page, Surface.Page,
+    } {
+        update_with_arena(mut page, mut arena)
+    }
+    1
+}

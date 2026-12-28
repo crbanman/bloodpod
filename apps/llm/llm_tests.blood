@@ -1,0 +1,285 @@
+// Host unit tests for TINY LLM: math primitives, Q4_32/Q4_64 matvec,
+// multi-layer GQA forward pass, incremental slice equivalence, tokenizer and UI.
+
+priv fn quantize_row_q4(mut arena: [u32], dst_w: u32, vals: [f32], gs: u32) {
+    let ng = vals.len.to_u32() / gs
+    let pack = gs >> 3
+    let wp = dst_w
+    for g in 0u32..ng {
+        let base = g * gs
+        let max_a = 0.0f32
+        for i in 0u32..gs {
+            let a = vals[base + i].abs()
+            if a > max_a { max_a = a }
+        }
+        let scale = if max_a > 0.0f32 { max_a / 7.0f32 } else { 0.0f32 }
+        let inv = if max_a > 0.0f32 { 7.0f32 / max_a } else { 0.0f32 }
+        arena[wp] = scale.to_bits()
+        wp += 1
+        for k in 0u32..pack {
+            let word = 0u32
+            for n in 0u32..8 {
+                let f = vals[base + k * 8 + n] * inv
+                let q = if f >= 0.0f32 { (f + 0.5f32).to_i32() } else { (f - 0.5f32).to_i32() }
+                if q > 7 { q = 7 }
+                if q < -7 { q = -7 }
+                word |= ((q + 8).to_u32() & 15) << (n * 4)
+            }
+            arena[wp + k] = word
+        }
+        wp += pack
+    }
+}
+
+test "VFP11 math primitives match reference values accurately" {
+    assert (expf_fast(0.0f32) - 1.0f32).abs() < 1.0e-5f32
+    assert (expf_fast(1.0f32) - 2.7182818f32).abs() < 1.0e-4f32
+    assert (expf_fast(-2.0f32) - 0.13533528f32).abs() < 1.0e-5f32
+    assert expf_fast(-100.0f32) == 0.0f32
+
+    let (s0, c0) = sincos_fast(0.0f32)
+    assert s0.abs() < 1.0e-5f32 && (c0 - 1.0f32).abs() < 1.0e-5f32
+    let (s1, c1) = sincos_fast(1.5707963f32)
+    assert (s1 - 1.0f32).abs() < 1.0e-4f32 && c1.abs() < 1.0e-4f32
+    let (s2, c2) = sincos_fast(3.14159265f32)
+    assert s2.abs() < 1.0e-4f32 && (c2 + 1.0f32).abs() < 1.0e-4f32
+    assert (silu_fast(0.0f32)).abs() < 1.0e-5f32
+    assert (silu_fast(2.0f32) - 1.7615942f32).abs() < 1.0e-4f32
+
+    // RMSNorm & Softmax check.
+    let buf = [0u32; 16]
+    buf[0] = 3.0f32.to_bits()
+    buf[1] = 4.0f32.to_bits()
+    buf[4] = 1.0f32.to_bits()
+    buf[5] = 2.0f32.to_bits()
+    rmsnorm(mut buf[..], 8, 0, 4, 2, 0.0f32)
+    // rms = sqrt((9+16)/2) = sqrt(12.5) = 3.5355339
+    assert (f32_load(buf[..], 8) - 0.8485281f32).abs() < 1.0e-4f32
+    assert (f32_load(buf[..], 9) - 2.2627417f32).abs() < 1.0e-4f32
+
+    buf[12] = 1.0f32.to_bits()
+    buf[13] = 2.0f32.to_bits()
+    buf[14] = 3.0f32.to_bits()
+    softmax_arena(mut buf[..], 12, 3)
+    let p0 = f32_load(buf[..], 12)
+    let p1 = f32_load(buf[..], 13)
+    let p2 = f32_load(buf[..], 14)
+    assert ((p0 + p1 + p2) - 1.0f32).abs() < 1.0e-4f32
+    assert p2 > p1 && p1 > p0
+}
+
+test "Q4_32 and Q4_64 quantized matvec match float dot product reference" {
+    let page = Vec.filled(8192, 0u32)
+    let arena = Vec.filled(2048, 0u32)
+    for gs in [32u32, 64u32] {
+        let cols = 64u32
+        let rows = 4u32
+        let x = [0.0f32; 64]
+        for i in 0u32..cols {
+            x[i] = ((i.to_i32() - 32).to_f32()) * 0.05f32
+            arena[i] = x[i].to_bits()
+        }
+        let w_base = 128u32
+        let out_w = 1024u32
+        let row_w = q4_row_words(cols, gs)
+        let ref_out = [0.0f32; 4]
+        for r in 0u32..rows {
+            let wrow = [0.0f32; 64]
+            let dot = 0.0f32
+            for i in 0u32..cols {
+                let v = (((r * 13 + i * 7) % 15).to_i32() - 7).to_f32() * 0.1f32
+                wrow[i] = v
+                dot += v * x[i]
+            }
+            ref_out[r] = dot
+            quantize_row_q4(mut arena.items.slice_mut(0, 2048), w_base + r * row_w, wrow[..], gs)
+        }
+        quantize_x(mut page.items.slice_mut(0, 8192), arena.view_of(), 0, cols, gs)
+        matvec_q4_rows(page.view_of(), mut arena.items.slice_mut(0, 2048), out_w, w_base, cols, gs, 0, rows)
+        for r in 0u32..rows {
+            let got = f32_load(arena.view_of(), out_w + r)
+            assert (got - ref_out[r]).abs() < 0.15f32
+        }
+    }
+}
+
+priv fn fill_mat_q4(mut a: [u32], start: u32, rows: u32, cols: u32, gs: u32, seed: u32) -> u32 {
+    let rw = q4_row_words(cols, gs)
+    let row_buf = [0.0f32; 64]
+    for r in 0u32..rows {
+        for c in 0u32..cols {
+            let v = (((seed + r * 5 + c * 3) % 13).to_i32() - 6).to_f32() * 0.04f32
+            row_buf[c] = v
+        }
+        quantize_row_q4(mut a, start + r * rw, row_buf[..cols], gs)
+    }
+    start + rows * rw
+}
+
+priv fn build_tiny_model(mut arena: [u32], flags: u32) -> u32 {
+    let dim = 32u32
+    let hidden = 64u32
+    let layers = 2u32
+    let heads = 4u32
+    let kv_heads = 2u32
+    let head_dim = 8u32
+    let kv_dim = 16u32
+    let vocab = 8u32
+    let seq_len = 8u32
+    let gs = 32u32
+
+    let cur = HEADER_WORDS
+    let off_rope = cur
+    for i in 0u32..(head_dim / 2) {
+        arena[cur + i] = (1.0f32 / (1 + i * 4).to_f32()).to_bits()
+    }
+    cur += head_dim / 2
+
+    let off_prompts = cur
+    // 1 preset prompt: label "TEST", 2 tokens [1, 3].
+    arena[cur] = 0x54534554
+    arena[cur + 1] = 0x20202020
+    arena[cur + 2] = 0x20202020
+    arena[cur + 3] = 2
+    arena[cur + 4] = 1
+    arena[cur + 5] = 3
+    cur += 6
+
+    let off_vocab = cur
+    // 8 vocab tokens: "", "", "", "hi", " ", "ai", "!", "ok"
+    let pool_w = off_vocab + vocab
+    let boff = 0u32
+    let put_tok = 3u32
+    arena[off_vocab] = 0
+    arena[off_vocab + 1] = 0
+    arena[off_vocab + 2] = 0
+    // Helper inline writes for tokens 3..7.
+    let raw_bytes = b"hi ai!ok"
+    let lens = [2u32, 1, 2, 1, 2]
+    for idx in 0u32..5 {
+        let slen = lens[idx]
+        arena[off_vocab + put_tok + idx] = (boff << 8) | slen
+        for k in 0u32..slen {
+            let wi = pool_w + ((boff + k) >> 2)
+            let sh = ((boff + k) & 3) << 3
+            arena[wi] |= raw_bytes[boff + k].to_u32() << sh
+        }
+        boff += slen
+    }
+    cur = pool_w + ((boff + 3) >> 2)
+
+    let off_norms = cur
+    for i in 0u32..((2 * layers + 1) * dim) {
+        arena[cur + i] = 1.0f32.to_bits()
+    }
+    cur += (2 * layers + 1) * dim
+
+    let off_tok_emb = cur
+    cur = fill_mat_q4(mut arena, cur, vocab, dim, gs, 1)
+    let off_wq = cur
+    cur = fill_mat_q4(mut arena, cur, layers * dim, dim, gs, 11)
+    let off_wk = cur
+    cur = fill_mat_q4(mut arena, cur, layers * kv_dim, dim, gs, 23)
+    let off_wv = cur
+    cur = fill_mat_q4(mut arena, cur, layers * kv_dim, dim, gs, 37)
+    let off_wo = cur
+    cur = fill_mat_q4(mut arena, cur, layers * dim, dim, gs, 41)
+    let off_w1 = cur
+    cur = fill_mat_q4(mut arena, cur, layers * hidden, dim, gs, 53)
+    let off_w3 = cur
+    cur = fill_mat_q4(mut arena, cur, layers * hidden, dim, gs, 67)
+    let off_w2 = cur
+    cur = fill_mat_q4(mut arena, cur, layers * dim, hidden, gs, 79)
+    let off_lm_head = off_tok_emb
+
+    arena[H_MAGIC] = BPLM_MAGIC
+    arena[H_VERSION] = BPLM_VERSION
+    arena[H_DIM] = dim
+    arena[H_HIDDEN] = hidden
+    arena[H_LAYERS] = layers
+    arena[H_HEADS] = heads
+    arena[H_KV_HEADS] = kv_heads
+    arena[H_VOCAB] = vocab
+    arena[H_SEQ_LEN] = seq_len
+    arena[H_GROUP_SIZE] = gs
+    arena[H_FLAGS] = flags
+    arena[H_RMS_EPS] = 1.0e-5f32.to_bits()
+    arena[H_BOS] = 1
+    arena[H_EOS] = 2
+    arena[H_EOT] = 2
+    arena[H_PROMPT_CNT] = 1
+    arena[H_OFF_ROPE] = off_rope
+    arena[H_OFF_PROMPTS] = off_prompts
+    arena[H_OFF_VOCAB] = off_vocab
+    arena[H_OFF_NORMS] = off_norms
+    arena[H_OFF_TOK_EMB] = off_tok_emb
+    arena[H_OFF_WQ] = off_wq
+    arena[H_OFF_WK] = off_wk
+    arena[H_OFF_WV] = off_wv
+    arena[H_OFF_WO] = off_wo
+    arena[H_OFF_W1] = off_w1
+    arena[H_OFF_W3] = off_w3
+    arena[H_OFF_W2] = off_w2
+    arena[H_OFF_LM_HEAD] = off_lm_head
+    arena[H_TOTAL_WORDS] = cur
+    arena[H_NAME0] = 0x594e4954 // "TINY"
+    arena[H_NAME0 + 1] = 0x4d4c4c20 // " LLM"
+    cur
+}
+
+test "incremental slice stepping matches full-budget GQA forward pass bit-for-bit" {
+    for flags in [FLAG_TIED_EMB, FLAG_TIED_EMB | FLAG_ROPE_NEOX] {
+        let a1 = Vec.filled(16384, 0u32)
+        let a2 = Vec.filled(16384, 0u32)
+        let _ = build_tiny_model(mut a1.items.slice_mut(0, 16384), flags)
+        let _ = build_tiny_model(mut a2.items.slice_mut(0, 16384), flags)
+        let p1 = Vec.filled(8192, 0u32)
+        let p2 = Vec.filled(8192, 0u32)
+        assert parse_model_into(mut p1.items.slice_mut(0, 8192), a1.view_of(), false)
+        assert parse_model_into(mut p2.items.slice_mut(0, 8192), a2.view_of(), false)
+
+        p1[ST_TEMP_BITS] = 0.0f32.to_bits()
+        p2[ST_TEMP_BITS] = 0.0f32.to_bits()
+        p1[PG_PROMPT_TOKS] = 1
+        p1[PG_PROMPT_TOKS + 1] = 3
+        p2[PG_PROMPT_TOKS] = 1
+        p2[PG_PROMPT_TOKS + 1] = 3
+        start_generation(mut p1.items.slice_mut(0, 8192), 2, 3, 1000)
+        start_generation(mut p2.items.slice_mut(0, 8192), 2, 3, 1000)
+
+        let ticks = 0u32
+        while p1[ST_STAGE] != STAGE_IDLE && ticks < 200 {
+            let _ = llm_step_slice(mut p1.items.slice_mut(0, 8192), mut a1.items.slice_mut(0, 16384), 1000000, 1000 + ticks * 10000)
+            ticks += 1
+        }
+        let tiny_ticks = 0u32
+        while p2[ST_STAGE] != STAGE_IDLE && tiny_ticks < 2000 {
+            let _ = llm_step_slice(mut p2.items.slice_mut(0, 8192), mut a2.items.slice_mut(0, 16384), 64, 1000 + tiny_ticks * 100)
+            tiny_ticks += 1
+        }
+        assert p1[ST_STAGE] == STAGE_IDLE && p2[ST_STAGE] == STAGE_IDLE
+        assert p1[ST_GEN_COUNT] == p2[ST_GEN_COUNT] && p1[ST_GEN_COUNT] > 0
+        assert p1[ST_OUT_LEN] == p2[ST_OUT_LEN]
+        let vocab = p1[M_VOCAB]
+        let log1 = p1[M_SC_LOGITS]
+        let log2 = p2[M_SC_LOGITS]
+        for i in 0u32..vocab {
+            assert a1[log1 + i] == a2[log2 + i]
+        }
+    }
+}
+
+test "greedy tokenizer encodes typed ASCII prompts into vocab tokens" {
+    let arena = Vec.filled(16384, 0u32)
+    let _ = build_tiny_model(mut arena.items.slice_mut(0, 16384), FLAG_TIED_EMB)
+    let page = Vec.filled(8192, 0u32)
+    assert parse_model_into(mut page.items.slice_mut(0, 8192), arena.view_of(), false)
+    let s = b"hi ai!"
+    for i in 0u32..s.len.to_u32() {
+        text_set(mut page.items.slice_mut(0, 8192), PG_IN_TEXT, i, s[i])
+    }
+    let n = encode_text_greedy(mut page.items.slice_mut(0, 8192), arena.view_of(), PG_IN_TEXT, s.len.to_u32())
+    assert n == 5
+    assert page[PG_PROMPT_TOKS] == 1 && page[PG_PROMPT_TOKS + 1] == 3
+    assert page[PG_PROMPT_TOKS + 2] == 4 && page[PG_PROMPT_TOKS + 3] == 5 && page[PG_PROMPT_TOKS + 4] == 6
+}

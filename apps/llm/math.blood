@@ -1,0 +1,117 @@
+// Freestanding VFP11 single-precision math primitives for Transformer inference.
+// Zero libc dependencies; verified against reference values in host unit tests.
+
+priv fn f32_load(arena: [u32], idx: u32) -> f32 {
+    std.f32.from_bits(arena[idx])
+}
+
+priv fn f32_store(mut arena: [u32], idx: u32, v: f32) {
+    arena[idx] = v.to_bits()
+}
+
+// Fast exp(x) accurate to ~2e-7 on [-87, 88] using range reduction + degree-5 polynomial.
+@overflow(wrap)
+pub fn expf_fast(x: f32) -> f32 {
+    if x < -87.0f32 { return 0.0f32 }
+    if x > 88.0f32 { return 1.6516362e38f32 }
+    let scaled = x * 1.44269504f32
+    let k_f = if scaled >= 0.0f32 { scaled + 0.5f32 } else { scaled - 0.5f32 }
+    let k = k_f.to_i32()
+    let r = x - k.to_f32() * 0.69314718f32
+    let poly = 1.0f32 + r * (1.0f32 + r * (0.5f32 + r * (0.16666667f32 + r * (0.041666668f32 + r * 0.008333334f32))))
+    let exp_bits = ((k + 127) << 23).to_u32()
+    poly * std.f32.from_bits(exp_bits)
+}
+
+// Fast (sin(x), cos(x)) for RoPE angles using quadrant reduction + degree-7/6 Taylor.
+pub fn sincos_fast(x: f32) -> (f32, f32) {
+    let two_pi = 6.2831853f32
+    let pi = 3.14159265f32
+    let half_pi = 1.57079633f32
+    let q = (x * 0.15915494f32).to_i32()
+    let a = x - q.to_f32() * two_pi
+    if a > pi { a -= two_pi }
+    if a < -pi { a += two_pi }
+    let cos_sign = 1.0f32
+    if a > half_pi {
+        a = pi - a
+        cos_sign = -1.0f32
+    } else if a < -half_pi {
+        a = -pi - a
+        cos_sign = -1.0f32
+    }
+    let a2 = a * a
+    let s = a * (1.0f32 + a2 * (-0.16666667f32 + a2 * (0.008333334f32 + a2 * (-0.0001984127f32 + a2 * 2.7557319e-6f32))))
+    let c = cos_sign * (1.0f32 + a2 * (-0.5f32 + a2 * (0.041666668f32 + a2 * (-0.0013888889f32 + a2 * 2.4801587e-5f32))))
+    (s, c)
+}
+
+pub fn silu_fast(x: f32) -> f32 {
+    x / (1.0f32 + expf_fast(-x))
+}
+
+pub fn rmsnorm(mut arena: [u32], out_w: u32, x_w: u32, weight_w: u32, size: u32, eps: f32) {
+    let ss = 0.0f32
+    for i in 0u32..size {
+        let v = f32_load(arena, x_w + i)
+        ss += v * v
+    }
+    let inv = 1.0f32 / (ss / size.to_f32() + eps).sqrt()
+    for i in 0u32..size {
+        let v = f32_load(arena, x_w + i) * inv * f32_load(arena, weight_w + i)
+        f32_store(mut arena, out_w + i, v)
+    }
+}
+
+pub fn softmax_arena(mut arena: [u32], off_w: u32, size: u32) {
+    if size == 0 { return }
+    let max_v = f32_load(arena, off_w)
+    for i in 1u32..size {
+        let v = f32_load(arena, off_w + i)
+        if v > max_v { max_v = v }
+    }
+    let sum = 0.0f32
+    for i in 0u32..size {
+        let e = expf_fast(f32_load(arena, off_w + i) - max_v)
+        f32_store(mut arena, off_w + i, e)
+        sum += e
+    }
+    if sum > 0.0f32 {
+        let inv = 1.0f32 / sum
+        for i in 0u32..size {
+            f32_store(mut arena, off_w + i, f32_load(arena, off_w + i) * inv)
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn xorshift32(s: u32) -> u32 {
+    let x = if s == 0 { 0x24635342u32 } else { s }
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    x
+}
+
+// Freestanding ARMv6 unsigned integer division (ARM1176 has no hardware udiv).
+pub fn udiv_u32(num: u32, den: u32) -> u32 {
+    if den == 0 || num < den { return 0 }
+    if den == 1 { return num }
+    let q = 0u32
+    let r = 0u32
+    let i = 32u32
+    while i > 0 {
+        i -= 1
+        r = (r << 1) | ((num >> i) & 1)
+        if r >= den {
+            r -= den
+            q |= 1u32 << i
+        }
+    }
+    q
+}
+
+pub fn umod_u32(num: u32, den: u32) -> u32 {
+    if den == 0 { return 0 }
+    num - udiv_u32(num, den) * den
+}

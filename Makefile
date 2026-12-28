@@ -95,7 +95,8 @@ build/%.app: build/arm/casts/sysroot.k2 FORCE | registry
 	mkdir -p build/apps/$*/obj
 	cd apps && BLOOD_CPU=-mfpu=vfp BLOOD_STD_STORE=$(abspath build/arm/casts) ../build/arm/blood --db ../build/arm/$*-apps-store build $* \
 	    --target armv6-none-eabi --cdylib --emit-ir -o ../build/apps/$*/ir
-	cd build/apps/$*/obj && clang $(ARM_APP) -Werror=override-module -Oz -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
+	opt=$$(python3 tools/registry.py opt $*); \
+	cd build/apps/$*/obj && clang $(ARM_APP) -Werror=override-module -$$opt -ffreestanding -ffunction-sections -fdata-sections -c ../ir/*.ll
 	clang $(ARM) -c $(BOARD)/app.S -o build/apps/$*/obj/app.o
 	clang $(ARM) -c $(BOARD)/memset.S -o build/apps/$*/obj/memset.o
 	ld.lld -m armelf --gc-sections $$(python3 tools/registry.py link $*) -T $(BOARD)/app.ld build/apps/$*/obj/*.o -o $@.elf
@@ -167,7 +168,7 @@ define check_frames
 	cd $(1) && sha256sum -c $(abspath tests/frame.sha256) && cmp frame.xrgb restored.xrgb
 endef
 
-smoke: fit build/ink.app build/touch.app build/tilt.app build/surge.app build/suture.app build/arena.app build/fpu.app build/poly.app build/synth.app build/fractal.app
+smoke: fit build/ink.app build/touch.app build/tilt.app build/surge.app build/suture.app build/arena.app build/fpu.app build/poly.app build/synth.app build/fractal.app build/llm.app
 	rm -f build/{contact,timeout,home,user-home,pressed,ready,system,assertion,bounds,undefined,abort,svc-overrun,irq-overrun}.xrgb build/{assertion,bounds,screen}.bin build/screen.xrgb
 	$(call check_frames,build,$(RAW_BOOT) $(IRQ_INPUT),build/bloodpod.elf,-ex 'set $$uboot = 0')
 	cd build && sha256sum -c ../tests/touch.sha256 && cmp frame.xrgb home.xrgb && cmp marker.xrgb user-home.xrgb
