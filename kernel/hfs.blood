@@ -79,41 +79,46 @@ priv fn catalog_name(mut f: [u32], row: u32, d: [u32], key: u32, length: u32) {
 // Seek (parent ID, empty name), the folder thread. A separator with
 // the same ID and a nonempty name is already past that key.
 priv fn catalog_node(mut f: [u32], d: [u32]) -> u32 {
+    catalog_node_at(mut f, d, 0, 4096, 0, false)
+}
+
+priv fn catalog_node_at(mut f: [u32], d: [u32], base: u32, node_sz: u32, blk_shift: u32, allow_ovf: bool) -> u32 {
     let leaf = f[HEIGHT] == 1
     let descriptor = if leaf { 0xff01u32 } else { f[HEIGHT] }
-    let count = be16(d, 10)
-    if be16(d, 8) != descriptor || count == 0 || count > 291 ||
-        f[RECORD] >= count || be16(d, 4094) != 14 { return 41 }
+    let max_recs = if node_sz == 8192 { 585u32 } else { 291u32 }
+    let count = be16(d, base + 10)
+    if be16(d, base + 8) != descriptor || count == 0 || count > max_recs ||
+        f[RECORD] >= count || be16(d, base + node_sz - 2) != 14 { return 41 }
     let child = 0u32
     let last = 0u32
     let start = 14u32
     for i in 0u32..count {
-        let end = be16(d, 4092 - 2*i)
-        if end & 1 != 0 || end > 4094 - 2*count || end < start + 12 { return 42 }
+        let end = be16(d, base + node_sz - 4 - 2*i)
+        if end & 1 != 0 || end > node_sz - 2 - 2*count || end < start + 12 { return 42 }
         let key = start
         start = end
-        let parent = be32(d, key + 2)
-        let length = be16(d, key + 6)
+        let parent = be32(d, base + key + 2)
+        let length = be16(d, base + key + 6)
         let value = key + 8 + 2*length
-        if parent < last || length > 255 || be16(d, key) != 6 + 2*length || value + 4 > end { return 43 }
+        if parent < last || length > 255 || be16(d, base + key) != 6 + 2*length || value + 4 > end { return 43 }
         last = parent
         if !leaf {
             if parent < f[FOLDER] || (parent == f[FOLDER] && length == 0) {
-                child = be32(d, value)
+                child = be32(d, base + value)
             }
             continue
         }
         if i < f[RECORD] || parent < f[FOLDER] { continue }
         if parent > f[FOLDER] { f[FS_STAGE] = 0; return 0 }
-        let kind = be16(d, value)
+        let kind = be16(d, base + value)
         if length == 0 && (kind == 3 || kind == 4) { continue }
         if length == 0 || (kind != 1 && kind != 2) ||
             (kind == 1 && value + 88 > end) || (kind == 2 && value + 248 > end) { return 44 }
-        let id = be32(d, value + 8)
+        let id = be32(d, base + value + 8)
         if id < 16 || id == f[FOLDER] { return 44 }
         // Skip hidden names before counting rows or placing bookmarks.
         // HFS+ also reserves a NUL-prefixed directory for hard links.
-        let first = be16(d, key + 8)
+        let first = be16(d, base + key + 8)
         if first == 0 || first == 46 { continue }
         if f[ROWS] == PAGE_ROWS {
             f[NEXT_NODE] = f[NODE]
@@ -123,12 +128,17 @@ priv fn catalog_node(mut f: [u32], d: [u32]) -> u32 {
         }
         let row = LIST + ROW_WORDS*f[ROWS]
         f[row] = if kind == 1 { id } else { 0 }
-        if kind == 2 { catalog_fork(mut f, f[ROWS], d, value) }
-        catalog_name(mut f, row, d, key, length)
+        if kind == 2 {
+            catalog_fork_ext(mut f, f[ROWS], d, base + value, id, blk_shift, allow_ovf)
+            set_row_kind(mut f, f[ROWS], row_kind_from_name(d, base + key, length))
+        } else {
+            set_row_kind(mut f, f[ROWS], KIND_NORMAL)
+        }
+        catalog_name(mut f, row, d, base + key, length)
         f[ROWS] += 1
     }
     if leaf {
-        child = be32(d, 0)
+        child = be32(d, base)
         if child == 0 { f[FS_STAGE] = 0; return 0 }
         // Bound malformed chains even when every record is skipped.
         f[LEAVES] += 1

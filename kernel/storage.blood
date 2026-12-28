@@ -127,3 +127,62 @@ priv fn flash_access(mut tx: [u32], mut work: [u32], base: u32, code: u32, page:
     tx[3] = Board.read(gate)
     if tx[3] & FMSS_GATES != before & FMSS_GATES { tx[0] = 13 }
 }
+
+// Probe FMSS once, then execute up to `burst` double-verified page reads and
+// file steps before restoring the FMSS clock gates. Retries transient read_pair
+// comparison mismatches (code 22) up to 3 times per page.
+priv fn flash_burst_files(
+    mut tx: [u32], mut work: [u32], base: u32, code: u32, burst: u32,
+    mut f: [u32], mut s: [u32], mut ext: [u32], mut h: [u32],
+    spaces: [u32], mut xfer: [u32], mut banks: [u32], mut state: [u32],
+) -> u32 needs { Board, SpaceHw } {
+    let gate = CLOCK + 0x48
+    let before = Board.read(gate)
+    tx[2] = before
+    let err = 0u32
+    if before & FMSS_GATES != FMSS_GATES {
+        tx[0] = 1
+        err = 1
+    } else {
+        Board.write(gate, before & (0xffffffff ^ FMSS_GATES))
+        if Board.read(gate) & FMSS_GATES != 0 {
+            tx[0] = 2
+            err = 2
+        } else {
+            let probe = flash_probe(mut tx)
+            let known = probe == 0 && intel_pair(tx)
+            if probe != 0 {
+                tx[0] = probe
+                err = probe
+            } else if !known {
+                tx[0] = 15
+                err = 15
+            } else {
+                for _ in 0u32..burst {
+                    let target = s[PHYSICAL]
+                    let r = 0u32
+                    for _ in 0u32..3 {
+                        for i in 4..8 { tx[i] = 0 }
+                        tx[1] = target >> 20
+                        tx[4] = target & 0xfffff
+                        r = read_pair(mut tx, mut work, base, code)
+                        if r != 22 { break }
+                    }
+                    tx[0] = r
+                    err = file_step_ext(
+                        mut f, mut s, mut ext, tx, work, base, mut h, spaces, mut xfer, mut banks, mut state,
+                    )
+                    if err != 0 || f[FS_STAGE] == 0 { break }
+                }
+            }
+            if tx[0] != 3 { Board.write(FMSS + 0xc0c, Board.read(FMSS + 0xc0c)) }
+        }
+        Board.write(gate, Board.read(gate) | FMSS_GATES)
+    }
+    tx[3] = Board.read(gate)
+    if tx[3] & FMSS_GATES != before & FMSS_GATES {
+        tx[0] = 13
+        err = 13
+    }
+    err
+}

@@ -1,0 +1,237 @@
+// Unit tests for read-only HFS+/HFSX Data volume support, 8 KiB B-tree nodes,
+// Extents Overflow B-tree lookups, and YAFTL index page caching.
+
+test "Data volume header accepts mounted journaled volume, 8 KiB blocks and multi-extent catalog" {
+    let f = [0u32; 2688]
+    let ext = [0u32; 3152]
+    let d = [0u32; 1024]
+    put_be32(mut d[..], 1024, 0x48580005) // HFSX v5
+    put_be32(mut d[..], 1028, 0x00002000) // journaled, mounted (not unmounted, not inconsistent)
+    put_be32(mut d[..], 1064, 8192)       // 8 KiB allocation blocks
+    put_be32(mut d[..], 1068, 500)        // 500 alloc blocks = 1000 LBAs
+    // Multi-extent catalog: 2 extents covering 4 alloc blocks = 32 KiB
+    put_be32(mut d[..], 1300, 32768)
+    put_be32(mut d[..], 1308, 4)
+    put_be32(mut d[..], 1312, 10)
+    put_be32(mut d[..], 1316, 2)
+    put_be32(mut d[..], 1320, 40)
+    put_be32(mut d[..], 1324, 2)
+    // Extents overflow file: 1 extent covering 2 alloc blocks = 16 KiB
+    put_be32(mut d[..], 1220, 16384)
+    put_be32(mut d[..], 1228, 2)
+    put_be32(mut d[..], 1232, 80)
+    put_be32(mut d[..], 1236, 2)
+
+    assert(volume_header_ext(mut f[..], mut ext[..], d[..], 174086, 1004, true) == 0)
+    assert(ext[EXT_VOL_START] == 174086 && ext[EXT_BLK_SHIFT] == 1)
+    assert(ext[EXT_CAT_BYTES] == 32768 && ext[EXT_OVF_BYTES] == 16384)
+    // Page 0..3 -> alloc blocks 10, 11 -> LPAs 174086 + 20..23
+    assert(fork_page_lpn(ext[..], EXT_CAT, 0) == 174086 + 20)
+    assert(fork_page_lpn(ext[..], EXT_CAT, 3) == 174086 + 23)
+    // Page 4 -> alloc block 40 -> LBA 174086 + 80
+    assert(fork_page_lpn(ext[..], EXT_CAT, 4) == 174086 + 80)
+
+    // Inconsistent bit (0x800) must still be rejected even on Data.
+    put_be32(mut d[..], 1028, 0x00002800)
+    assert(volume_header_ext(mut f[..], mut ext[..], d[..], 174086, 1004, true) == 38)
+}
+
+test "8 KiB catalog B-tree header and Extents Overflow B-tree resolve blocks past 8 inline extents" {
+    let f = [0u32; 2688]
+    let ext = [0u32; 3152]
+    let base = EXT_NODE_BUF * 4
+    ext[EXT_CAT_BYTES] = 32768
+    // 8 KiB catalog header node (4 nodes total)
+    put_be16(mut ext[..], base + 8, 0x100)
+    put_be16(mut ext[..], base + 10, 3)
+    put_be16(mut ext[..], base + 8190, 14)
+    put_be16(mut ext[..], base + 14, 2)
+    put_be32(mut ext[..], base + 16, 1)
+    put_be16(mut ext[..], base + 32, 8192)
+    put_be16(mut ext[..], base + 34, 516)
+    put_be32(mut ext[..], base + 36, 4)
+    assert(tree_header_in_ext(mut f[..], mut ext[..], 8192) == 0)
+    assert(ext[EXT_CAT_NODE_SZ] == 8192 && f[NODES] == 4 && f[TREE_ROOT] == 1)
+
+    // 4 KiB Extents Overflow header node (depth 1, root 1, 4 nodes)
+    for i in 0u32..2048 { ext[EXT_NODE_BUF + i] = 0 }
+    ext[EXT_OVF_BYTES] = 16384
+    put_be16(mut ext[..], base + 8, 0x100)
+    put_be16(mut ext[..], base + 10, 3)
+    put_be16(mut ext[..], base + 4094, 14)
+    put_be16(mut ext[..], base + 14, 1)
+    put_be32(mut ext[..], base + 16, 1)
+    put_be16(mut ext[..], base + 32, 4096)
+    put_be16(mut ext[..], base + 34, 10)
+    put_be32(mut ext[..], base + 36, 4)
+    assert(ovf_tree_header_in_ext(mut ext[..], 4096) == 0)
+    assert(ext[EXT_OVF_NODES] == 4 && ext[EXT_OVF_ROOT] == 1)
+
+    // Set up a file (slot 0, CNID 77) with 8 inline extents of 1 block each, total 12 blocks.
+    f[SYSTEM_BLOCKS] = 500
+    f[FORKS] = 12 * 4096
+    f[ROW_CNID] = 77
+    f[ROW_BLOCKS] = 12
+    f[ROW_INLINE_BLKS] = 8
+    for i in 0u32..8 {
+        f[FORKS + 1 + 2 * i] = 10 + i
+        f[FORKS + 2 + 2 * i] = 1
+    }
+    ext[EXT_VOL_START] = 1000
+    ext[EXT_VOL_LPNS] = 500
+    ext[EXT_BLK_SHIFT] = 0
+
+    // Inline block 7 hits immediately; block 9 requests overflow lookup.
+    assert(file_lpn_ext(f[..], ext[..], 0, 7 * 4096) == 1017)
+    assert(file_lpn_ext(f[..], ext[..], 0, 9 * 4096) == NEED_OVF)
+
+    // Build leaf node in Extents Overflow B-tree with record (fork=0, cnid=77, startBlock=8) -> (200, 4).
+    for i in 0u32..1024 { ext[EXT_NODE_BUF + i] = 0 }
+    put_be16(mut ext[..], base + 8, 0xff01)
+    put_be16(mut ext[..], base + 10, 1)
+    put_be16(mut ext[..], base + 4094, 14)
+    put_be16(mut ext[..], base + 4092, 90)
+    put_be16(mut ext[..], base + 14, 10) // keyLength = 10
+    put_be16(mut ext[..], base + 16, 0)  // forkType = 0, pad = 0
+    put_be32(mut ext[..], base + 18, 77) // fileID = 77
+    put_be32(mut ext[..], base + 22, 8)  // startBlock = 8
+    put_be32(mut ext[..], base + 26, 200)
+    put_be32(mut ext[..], base + 30, 4)
+
+    ext[EXT_OVF_CNID] = 77
+    ext[EXT_OVF_WANT_BLK] = 9
+    ext[EXT_OVF_CUR_NODE] = 1
+    ext[EXT_OVF_CUR_H] = 1
+    assert(ovf_node_step_in_ext(mut ext[..], 500) == 1)
+    assert(ext[EXT_OVF_WIN_START] == 8 && ext[EXT_OVF_WIN_END] == 12)
+    assert(file_lpn_ext(f[..], ext[..], 0, 9 * 4096) == 1000 + 201)
+}
+
+test "YAFTL index cache skips directory walk on matching range and invalidates on USN change" {
+    let s = [0u32; 832]
+    let ext = [0u32; 3152]
+    let idx = [0u32; 1024]
+    s[CAPACITY] = 10000
+    s[SLOT] = 512
+    s[USN] = 42
+    // Populate a simple VFL identity map in s[POOL..] so queue_vpn succeeds.
+    for i in 0u32..32 { s[POOL + i] = i }
+    idx[7] = 1024 + 5 // virtual page in block 2
+    s[LPN] = 2048 + 7 // range = 2
+    cache_yaftl_index(s[..], mut ext[..], idx[..])
+
+    // Same range & USN -> goes straight to LOGICAL!
+    assert(logical_page_ext(mut s[..], ext[..], 2048 + 7) == 0)
+    assert(s[PHASE] == LOGICAL)
+
+    // Different range -> falls back to DIRECTORY!
+    assert(logical_page_ext(mut s[..], ext[..], 3072 + 1) == 0)
+    assert(s[PHASE] == DIRECTORY)
+
+    // Changed USN -> invalidates cache and falls back to DIRECTORY!
+    s[USN] = 43
+    assert(logical_page_ext(mut s[..], ext[..], 2048 + 7) == 0)
+    assert(s[PHASE] == DIRECTORY)
+}
+
+test "NAND loader detects .app and .bplm suffixes, stages BPA2 and streams BPLM atomically" {
+    // Test UTF-16BE filename suffix detection (including >20 char filenames).
+    let d = [0u32; 64]
+    let name_app = b"llm.app"
+    for i in 0u32..7 { put_be16(mut d[..], 8 + i * 2, name_app[i.to_u64()].to_u32()) }
+    assert(row_kind_from_name(d[..], 0, 7) == KIND_APP)
+
+    let name_bplm = b"smollm2-135m-instruct.BPLM"
+    for i in 0u32..26 { put_be16(mut d[..], 8 + i * 2, name_bplm[i.to_u64()].to_u32()) }
+    assert(row_kind_from_name(d[..], 0, 26) == KIND_BPLM)
+
+    let name_txt = b"notes.txt"
+    for i in 0u32..9 { put_be16(mut d[..], 8 + i * 2, name_txt[i.to_u64()].to_u32()) }
+    assert(row_kind_from_name(d[..], 0, 9) == KIND_NORMAL)
+
+    // Test LOAD_APP staging into spare transfer bank + CRC32 publication.
+    let f = [0u32; 2688]
+    let s = [0u32; 832]
+    let ext = [0u32; 3152]
+    let h = [0u32; 6]
+    let deck = [0u32; 416]
+    let spaces = [0u32; 128]
+    let xfer = [0u32; 9]
+    let banks = Vec.filled(131072, 0u32)
+    let state = [0u32; 17]
+    s[CAPACITY] = 10000
+    s[SLOT] = 512
+    for i in 0u32..32 { s[POOL + i] = i }
+    f[MOUNT] = FS_DATA
+    f[ROWS] = 1
+    f[FORKS] = 4096
+    f[FORKS + 1] = 20
+    f[FORKS + 2] = 1
+    set_row_kind(mut f[..], 0, KIND_APP)
+    ext[EXT_VOL_START] = 100
+    ext[EXT_VOL_LPNS] = 500
+    ext[EXT_BLK_SHIFT] = 0
+
+    assert(nand_start_load(mut f[..], mut s[..], mut ext[..], 1, mut h[..], deck[..], spaces[..], xfer[..], banks.items.slice(0, 131072)) == 1)
+    assert(f[FS_STAGE] == FILE_LOADING && f[LOAD_KIND] == KIND_APP && ext[EXT_LD_BANK] == 65536)
+
+    let page0 = [0u32; 1024]
+    page0[0] = MAGIC_BPA2
+    page0[3] = 4096
+    page0[10] = 0x12345678
+    let expect_crc = packet_crc(0, page0[..], 4096)
+    let mem = std.sync.Mutex.new(Map.new())
+    provide { SpaceHw.Ram(mem) } {
+        assert(nand_load_page_with(
+            mut f[..], mut s[..], mut ext[..], page0[..], 0x300000,
+            mut h[..], spaces[..], mut xfer[..], mut banks.items.slice_mut(0, 131072), mut state[..],
+        ) == 0)
+    }
+    assert(ext[EXT_LD_READY] == 1 && xfer[0] == 65536 && xfer[1] == 1 && xfer[2] == 4096 && xfer[3] == expect_crc)
+    assert(banks.items[65536 + 10] == 0x12345678)
+
+    // Test LOAD_BPLM rejecting missing LLM1 cleanly, then streaming atomically when LLM1 is resident.
+    f[FORKS] = 8192
+    f[FORKS + 1] = 30
+    f[FORKS + 2] = 2
+    set_row_kind(mut f[..], 0, KIND_BPLM)
+    assert(nand_start_load(mut f[..], mut s[..], mut ext[..], 1, mut h[..], deck[..], spaces[..], xfer[..], banks.items.slice(0, 131072)) == 1)
+    assert(f[LOAD_MSG] == 3 && f[FS_STAGE] == 0)
+
+    // Make slot 6 (0-based 5) a resident LLM1 with an 82 MiB Arena at 0x0a800000.
+    deck[install_record(6)] = TAG_LLM1
+    let sp5 = space_base(5)
+    spaces[sp5 + SP_STATE] = 1
+    spaces[sp5 + SP_ASID] = 6
+    spaces[sp5 + SP_GEN] = 9
+    spaces[sp5 + SP_ARENA] = 0x0a800000
+    spaces[sp5 + SP_ARENA_MIB] = 82
+    assert(nand_start_load(mut f[..], mut s[..], mut ext[..], 1, mut h[..], deck[..], spaces[..], xfer[..], banks.items.slice(0, 131072)) == 1)
+    assert(f[FS_STAGE] == FILE_LOADING && f[LOAD_KIND] == KIND_BPLM)
+
+    let m0 = [0u32; 1024]
+    m0[0] = MAGIC_BPLM
+    m0[1] = 0xdeadbeef
+    let m1 = [0u32; 1024]
+    m1[0] = 0xcafebabe
+    provide { SpaceHw.Ram(mem) } {
+        for i in 0u32..1024 { SpaceHw.write(0x300000 + i * 4, m0[i]) }
+        assert(nand_load_page_with(
+            mut f[..], mut s[..], mut ext[..], m0[..], 0x300000,
+            mut h[..], spaces[..], mut xfer[..], mut banks.items.slice_mut(0, 131072), mut state[..],
+        ) == 0)
+        // Magic word 0 must still be 0 while streaming!
+        assert(SpaceHw.read(0x0a800000) == 0 && SpaceHw.read(0x0a800004) == 0xdeadbeef)
+        assert(f[FS_STAGE] == FILE_LOADING && f[LOAD_DONE] == 4096)
+
+        for i in 0u32..1024 { SpaceHw.write(0x300000 + i * 4, m1[i]) }
+        assert(nand_load_page_with(
+            mut f[..], mut s[..], mut ext[..], m1[..], 0x300000,
+            mut h[..], spaces[..], mut xfer[..], mut banks.items.slice_mut(0, 131072), mut state[..],
+        ) == 0)
+        // Atomic magic publish + auto-switch to slot 6 screen (6 << 4 = 96)!
+        assert(SpaceHw.read(0x0a800000) == MAGIC_BPLM && SpaceHw.read(0x0a801000) == 0xcafebabe)
+        assert(f[FS_STAGE] == 0 && f[LOAD_MSG] == 2 && (state[5] & SCREEN) == (6 << 4))
+    }
+    let _ = mem.into_inner()
+}

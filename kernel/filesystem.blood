@@ -13,7 +13,7 @@ priv fn fs_close(mut h: [u32]) { h[FD_VOLUME] = 0 }
 
 priv fn fs_open(mut h: [u32], volume: u32, source: [u32], slot: u32, writable: bool) -> bool {
     fs_close(mut h)
-    if volume == FS_SYSTEM {
+    if volume == FS_SYSTEM || volume == FS_DATA {
         if writable || slot >= source[ROWS] || source[LIST + slot*ROW_WORDS] != 0 { return false }
         h[FD_ENTRY] = FORKS + slot*FORK_WORDS
         h[FD_SIZE] = source[h[FD_ENTRY]]
@@ -40,7 +40,7 @@ priv fn fs_seek(mut h: [u32], offset: u32) -> bool {
 // Resolve a System read without doing I/O in the caller's turn. Only the
 // checked logical-page completion may supply the block to fs_read.
 priv fn system_block(h: [u32], f: [u32]) -> u32 {
-    if h[FD_VOLUME] != FS_SYSTEM || h[FD_POS] >= h[FD_SIZE] { return REJECT }
+    if (h[FD_VOLUME] != FS_SYSTEM && h[FD_VOLUME] != FS_DATA) || h[FD_POS] >= h[FD_SIZE] { return REJECT }
     let block = h[FD_POS]/PAGE
     for i in 0u32..8 {
         let count = f[h[FD_ENTRY]+2+2*i]
@@ -77,7 +77,7 @@ priv fn fs_read(mut h: [u32], source: [u32], mut dst: [u32], offset: u32, count:
     if h[FD_VOLUME] == 0 || offset > dst.len.to_u32()*4 || count > dst.len.to_u32()*4-offset { return REJECT }
     let start = h[FD_POS]
     let size = packet_size(start, h[FD_SIZE], count)
-    if h[FD_VOLUME] == FS_SYSTEM {
+    if h[FD_VOLUME] == FS_SYSTEM || h[FD_VOLUME] == FS_DATA {
         if source.len != PAGE/4 { return REJECT }
         if size > PAGE-start%PAGE { size = PAGE-start%PAGE }
         file_copy(mut dst, offset, source, start%PAGE, size)

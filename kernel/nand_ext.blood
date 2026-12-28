@@ -1,0 +1,632 @@
+// Read-only HFS+/HFSX multi-extent volume state, Extents Overflow B-tree walker,
+// 8 KiB B-tree node assembly buffer, and YAFTL index-page cache for System & Data.
+priv const FS_DATA: u32 = 3
+
+// Extra per-row and loader fields packed into the free tail of file_state (1638..1663).
+priv const ROW_CNID: u32 = 1638        // 6 words: HFS+ fileID (CNID) for visible rows
+priv const ROW_BLOCKS: u32 = 1644      // 6 words: total allocation blocks for visible rows
+priv const ROW_INLINE_BLKS: u32 = 1650 // 6 words: blocks covered by inline extents[8]
+priv const LOAD_KIND: u32 = 1656       // 0 none, 1 .app install, 2 .bplm Arena load
+priv const LOAD_DONE: u32 = 1657       // bytes loaded so far
+priv const LOAD_TOTAL: u32 = 1658      // total bytes to load
+priv const LOAD_MSG: u32 = 1659        // 0 none, 1 app ok, 2 model ok, 3 need llm.app, 4 bad app, 5 bad bplm, 6 busy
+priv const ROW_KINDS: u32 = 1660       // 2 bits per visible row: 0 normal, 1 .app, 2 .bplm
+
+priv const KIND_NORMAL: u32 = 0
+priv const KIND_APP: u32 = 1
+priv const KIND_BPLM: u32 = 2
+priv const TAG_LLM1: u32 = 0x314d4c4c  // "LLM1"
+priv const MAGIC_BPA2: u32 = 0x32415042 // "BPA2"
+priv const MAGIC_BPLM: u32 = 0x4d4c5042 // "BPLM"
+priv const LLM_ARENA_RESERVE: u32 = 655360 // 600 KiB framebuffer + 40 KiB mailbox/slack at top of Arena
+
+// Layout of file_ext (3140 words in kernel BSS).
+priv const EXT_CAT: u32 = 0            // 16 words: catalog inline extents (8 * (start, count))
+priv const EXT_OVF_FILE: u32 = 16      // 16 words: extents overflow file inline extents
+priv const EXT_FILE_OVF: u32 = 32      // 16 words: cached overflow extents for active file
+priv const EXT_VOL_START: u32 = 48     // partition start LBA
+priv const EXT_VOL_LPNS: u32 = 49      // partition LBA count
+priv const EXT_BLK_SHIFT: u32 = 50     // log2(blockSize / 4096): 0 for 4 KiB, 1 for 8 KiB, .. 4 for 64 KiB
+priv const EXT_CAT_BYTES: u32 = 51     // catalog logical byte size
+priv const EXT_CAT_NODE_SZ: u32 = 52   // catalog B-tree node size (4096 or 8192)
+priv const EXT_OVF_BYTES: u32 = 53     // extents overflow logical byte size
+priv const EXT_OVF_NODE_SZ: u32 = 54   // extents overflow B-tree node size (4096 or 8192)
+priv const EXT_OVF_NODES: u32 = 55     // extents overflow total nodes (0 = empty)
+priv const EXT_OVF_ROOT: u32 = 56      // extents overflow root node
+priv const EXT_OVF_DEPTH: u32 = 57     // extents overflow tree depth
+priv const EXT_NODE_HALF: u32 = 58     // 0 = first 4 KiB page, 1 = second 4 KiB page
+priv const EXT_OVF_CNID: u32 = 59      // CNID whose overflow window is cached in EXT_FILE_OVF
+priv const EXT_OVF_WIN_START: u32 = 60 // start alloc block of cached overflow window
+priv const EXT_OVF_WIN_END: u32 = 61   // exclusive end alloc block of cached overflow window
+priv const EXT_OVF_CUR_NODE: u32 = 62  // current node during overflow B-tree search
+priv const EXT_OVF_CUR_H: u32 = 63     // current height during overflow B-tree search
+priv const EXT_OVF_WANT_BLK: u32 = 64  // target alloc block for overflow B-tree search
+priv const EXT_OVF_RETURN: u32 = 65    // FS_STAGE to resume after overflow lookup finishes
+priv const EXT_IDX_VALID: u32 = 66     // 1 if YAFTL index cache is valid
+priv const EXT_IDX_RANGE: u32 = 67     // cached YAFTL range (lpn / 1024)
+priv const EXT_IDX_USN: u32 = 68       // YAFTL USN when index cache was populated
+priv const EXT_IDX_CACHE: u32 = 69     // 1024 words: cached YAFTL index page (4 MiB window)
+priv const EXT_NODE_BUF: u32 = 1093    // 2048 words: 8 KiB B-tree node assembly buffer
+priv const EXT_LD_KIND: u32 = 3141     // 0 none, 1 .app, 2 .bplm
+priv const EXT_LD_SLOT: u32 = 3142     // 0-based space slot for .bplm
+priv const EXT_LD_GEN: u32 = 3143      // expected SP_GEN for .bplm target space
+priv const EXT_LD_PHYS: u32 = 3144     // physical base of target Arena
+priv const EXT_LD_CAP: u32 = 3145      // byte capacity of target Arena
+priv const EXT_LD_BANK: u32 = 3146     // word offset in transfer_banks for .app staging
+priv const EXT_LD_POS: u32 = 3147      // bytes streamed so far
+priv const EXT_LD_TOTAL: u32 = 3148    // total file bytes
+priv const EXT_LD_CRC: u32 = 3149      // running CRC32 for .app
+priv const EXT_LD_READY: u32 = 3150    // 1 when .app is staged in transfer_state and ready for load_app
+priv const EXT_WORDS: u32 = 3152
+
+// Additional FS_STAGE values beyond MAPPING(1)..FILE_READING(5).
+priv const OVF_TREE: u32 = 6           // reading Extents Overflow B-tree header node (node 0)
+priv const OVF_SEARCH: u32 = 7         // walking Extents Overflow B-tree for active file
+priv const FILE_LOADING: u32 = 8       // burst-streaming .app or .bplm from NAND
+
+priv fn ext_reset(mut ext: [u32]) {
+    if ext.len < EXT_WORDS.to_u64() { return }
+    for i in 0u32..EXT_IDX_CACHE { ext[i] = 0 }
+}
+
+priv fn ext_invalidate_ovf(mut ext: [u32]) {
+    if ext.len < EXT_WORDS.to_u64() { return }
+    ext[EXT_OVF_CNID] = 0
+    ext[EXT_OVF_WIN_START] = 0
+    ext[EXT_OVF_WIN_END] = 0
+    for i in 0u32..16 { ext[EXT_FILE_OVF + i] = 0 }
+}
+
+// Parse 8 inline HFSPlusExtentDescriptor pairs from `d` at byte offset `off`.
+// Returns total validated allocation blocks covered, or REJECT on malformed extents.
+priv fn parse_extents(mut dst: [u32], dst_off: u32, d: [u32], off: u32, total_blocks: u32, vol_blocks: u32) -> u32 {
+    let left = total_blocks
+    let covered = 0u32
+    for i in 0u32..8 {
+        let start = be32(d, off + i * 8)
+        let count = be32(d, off + i * 8 + 4)
+        dst[dst_off + i * 2] = start
+        dst[dst_off + i * 2 + 1] = count
+        if count == 0 {
+            if start != 0 { return REJECT }
+            // Remaining descriptors must also be zero.
+            for k in (i + 1)..8 {
+                if be32(d, off + k * 8) != 0 || be32(d, off + k * 8 + 4) != 0 { return REJECT }
+                dst[dst_off + k * 2] = 0
+                dst[dst_off + k * 2 + 1] = 0
+            }
+            break
+        }
+        if count > left || start == 0 || start >= vol_blocks || count > vol_blocks - start {
+            return REJECT
+        }
+        for j in 0u32..i {
+            let os = dst[dst_off + j * 2]
+            let oc = dst[dst_off + j * 2 + 1]
+            if start < os + oc && os < start + count { return REJECT }
+        }
+        left -= count
+        covered += count
+    }
+    covered
+}
+
+// Map a 4 KiB page index inside a fork whose 8 inline extents live at `ext[table_off..]`.
+priv fn fork_page_lpn(ext: [u32], table_off: u32, page_idx: u32) -> u32 {
+    let sh = ext[EXT_BLK_SHIFT] & 7
+    if ext[EXT_BLK_SHIFT] > 4 { return REJECT }
+    let blk = page_idx >> sh
+    let sub = page_idx & ((1u32 << sh) - 1)
+    let rem = blk
+    for i in 0u32..8 {
+        let start = ext[table_off + i * 2]
+        let count = ext[table_off + i * 2 + 1]
+        if count == 0 { break }
+        if rem < count {
+            return ext[EXT_VOL_START] + ((start + rem) << sh) + sub
+        }
+        rem -= count
+    }
+    REJECT
+}
+
+// Parse HFS+/HFSX volume header for System or Data (multi-extent catalog + extents overflow).
+priv fn volume_header_ext(mut f: [u32], mut ext: [u32], d: [u32], vol_start: u32, vol_lpns: u32, is_data: bool) -> u32 {
+    let sig = be32(d, 1024)
+    if sig != 0x48580005 && sig != 0x482b0004 { return 38 }
+    let attr = be32(d, 1028)
+    // System stays strictly unmounted; Data allows mounted/journaled but rejects inconsistent.
+    if is_data {
+        if attr & 0x800 != 0 { return 38 }
+    } else if attr & 0x900 != 0x100 { return 38 }
+
+    let bs = be32(d, 1064)
+    let sh = if bs == 4096 { 0u32 }
+        else if bs == 8192 { 1u32 }
+        else if bs == 16384 { 2u32 }
+        else if bs == 32768 { 3u32 }
+        else if bs == 65536 { 4u32 }
+        else { return 38 }
+    let blocks = be32(d, 1068)
+    if blocks == 0 || blocks > (vol_lpns >> sh) { return 38 }
+    if !is_data && blocks != vol_lpns { return 38 }
+
+    // Catalog file (offset 1296): must fit in its 8 inline extents.
+    let cat_bytes = be32(d, 1300)
+    let cat_blks = be32(d, 1308)
+    if be32(d, 1296) != 0 || cat_bytes < 8192 || (cat_bytes & 4095) != 0 ||
+        cat_blks == 0 || cat_blks > blocks || ((cat_bytes + bs - 1) >> (12 + sh)) > cat_blks { return 39 }
+    let cat_cov = parse_extents(mut ext, EXT_CAT, d, 1312, cat_blks, blocks)
+    if cat_cov != cat_blks { return 39 }
+
+    // Extents overflow file (offset 1216): optional, must fit in its 8 inline extents if non-empty.
+    let ovf_bytes = be32(d, 1220)
+    let ovf_blks = be32(d, 1228)
+    if be32(d, 1216) != 0 { return 39 }
+    for i in 0u32..16 { ext[EXT_OVF_FILE + i] = 0 }
+    if ovf_bytes >= 8192 && (ovf_bytes & 4095) == 0 && ovf_blks > 0 &&
+        ovf_blks <= blocks && ((ovf_bytes + bs - 1) >> (12 + sh)) <= ovf_blks {
+        let ovf_cov = parse_extents(mut ext, EXT_OVF_FILE, d, 1232, ovf_blks, blocks)
+        if ovf_cov == ovf_blks {
+            ext[EXT_OVF_BYTES] = ovf_bytes
+        } else {
+            ext[EXT_OVF_BYTES] = 0
+        }
+    } else {
+        ext[EXT_OVF_BYTES] = 0
+    }
+
+    ext[EXT_VOL_START] = vol_start
+    ext[EXT_VOL_LPNS] = vol_lpns
+    ext[EXT_BLK_SHIFT] = sh
+    ext[EXT_CAT_BYTES] = cat_bytes
+    ext[EXT_CAT_NODE_SZ] = 4096
+    ext[EXT_OVF_NODE_SZ] = 4096
+    ext[EXT_OVF_NODES] = 0
+    ext[EXT_OVF_ROOT] = 0
+    ext[EXT_OVF_DEPTH] = 0
+    ext[EXT_NODE_HALF] = 0
+    ext_invalidate_ovf(mut ext)
+
+    f[SYSTEM_BLOCKS] = blocks
+    f[CATALOG] = ext[EXT_CAT]
+    f[NODES] = cat_bytes >> 12
+    f[FS_STAGE] = TREE
+    f[NODE] = 0
+    0
+}
+
+// Validate a 4 KiB or 8 KiB catalog B-tree header node (node 0) assembled in `ext[EXT_NODE_BUF..]`.
+priv fn tree_header_in_ext(mut f: [u32], mut ext: [u32], node_sz: u32) -> u32 {
+    if node_sz != 4096 && node_sz != 8192 { return 40 }
+    let base = EXT_NODE_BUF * 4
+    let nodes = if node_sz == 8192 { ext[EXT_CAT_BYTES] >> 13 } else { ext[EXT_CAT_BYTES] >> 12 }
+    let depth = be16(ext, base + 14)
+    let root = be32(ext, base + 16)
+    if be16(ext, base + 8) != 0x100 || be16(ext, base + 10) != 3 || be16(ext, base + node_sz - 2) != 14 ||
+        be16(ext, base + 32) != node_sz || be16(ext, base + 34) != 516 || be32(ext, base + 36) != nodes ||
+        depth == 0 || depth > 16 || root == 0 || root >= nodes { return 40 }
+    ext[EXT_CAT_NODE_SZ] = node_sz
+    f[NODES] = nodes
+    f[TREE_ROOT] = root
+    f[TREE_DEPTH] = depth
+    f[HEIGHT] = depth
+    f[NODE] = root
+    0
+}
+
+// Validate a 4 KiB or 8 KiB Extents Overflow B-tree header node (node 0) assembled in `ext[EXT_NODE_BUF..]`.
+priv fn ovf_tree_header_in_ext(mut ext: [u32], node_sz: u32) -> u32 {
+    if node_sz != 4096 && node_sz != 8192 { return 40 }
+    let base = EXT_NODE_BUF * 4
+    let nodes = if node_sz == 8192 { ext[EXT_OVF_BYTES] >> 13 } else { ext[EXT_OVF_BYTES] >> 12 }
+    let depth = be16(ext, base + 14)
+    let root = be32(ext, base + 16)
+    if be16(ext, base + 8) != 0x100 || be16(ext, base + 10) != 3 || be16(ext, base + node_sz - 2) != 14 ||
+        be16(ext, base + 32) != node_sz || be16(ext, base + 34) != 10 || be32(ext, base + 36) != nodes { return 40 }
+    ext[EXT_OVF_NODE_SZ] = node_sz
+    if depth == 0 || root == 0 {
+        // Empty extents overflow B-tree is valid (no fragmented files).
+        ext[EXT_OVF_NODES] = 0
+        ext[EXT_OVF_ROOT] = 0
+        ext[EXT_OVF_DEPTH] = 0
+        return 0
+    }
+    if depth > 16 || root >= nodes { return 40 }
+    ext[EXT_OVF_NODES] = nodes
+    ext[EXT_OVF_ROOT] = root
+    ext[EXT_OVF_DEPTH] = depth
+    0
+}
+
+// Compare HFSPlusExtentKey `(fork, cnid, start)` against `(0, target_cnid, target_blk)`.
+// Returns true if key > target.
+priv fn ovf_key_gt(fork_type: u32, cnid: u32, start: u32, target_cnid: u32, target_blk: u32) -> bool {
+    if fork_type != 0 { return true }
+    if cnid != target_cnid { return cnid > target_cnid }
+    start > target_blk
+}
+
+// Process one assembled Extents Overflow B-tree node (`4096` or `8192` bytes in `ext[EXT_NODE_BUF..]`).
+// Returns: 0 = continue walking (EXT_OVF_CUR_NODE updated),
+//          1 = found & cached in EXT_FILE_OVF,
+//          >= 40 = error.
+priv fn ovf_node_step_in_ext(mut ext: [u32], vol_blocks: u32) -> u32 {
+    let base = EXT_NODE_BUF * 4
+    let node_sz = ext[EXT_OVF_NODE_SZ]
+    let max_recs = if node_sz == 8192 { 585u32 } else { 291u32 }
+    let leaf = ext[EXT_OVF_CUR_H] == 1
+    let descriptor = if leaf { 0xff01u32 } else { ext[EXT_OVF_CUR_H] }
+    let count = be16(ext, base + 10)
+    if be16(ext, base + 8) != descriptor || count == 0 || count > max_recs ||
+        be16(ext, base + node_sz - 2) != 14 { return 41 }
+
+    let target_cnid = ext[EXT_OVF_CNID]
+    let target_blk = ext[EXT_OVF_WANT_BLK]
+    let child = 0u32
+    let match_rec = REJECT
+    let match_start = 0u32
+    let start = 14u32
+
+    for i in 0u32..count {
+        let end = be16(ext, base + node_sz - 4 - 2 * i)
+        if end & 1 != 0 || end > node_sz - 2 - 2 * count || end < start + 16 { return 42 }
+        let key = start
+        start = end
+        if be16(ext, base + key) != 10 { return 43 }
+        let fork_type = (be16(ext, base + key + 2) >> 8) & 255
+        let cnid = be32(ext, base + key + 4)
+        let blk = be32(ext, base + key + 8)
+        if !leaf {
+            if !ovf_key_gt(fork_type, cnid, blk, target_cnid, target_blk) {
+                child = be32(ext, base + key + 12)
+            }
+        } else if fork_type == 0 && cnid == target_cnid && blk <= target_blk {
+            if key + 76 > end { return 44 }
+            match_rec = key
+            match_start = blk
+        }
+    }
+
+    if !leaf {
+        if child == 0 || child >= ext[EXT_OVF_NODES] || child == ext[EXT_OVF_CUR_NODE] { return 45 }
+        ext[EXT_OVF_CUR_H] -= 1
+        ext[EXT_OVF_CUR_NODE] = child
+        return 0
+    }
+
+    if match_rec == REJECT { return 48 }
+    let cov = 0u32
+    for j in 0u32..8 {
+        let es = be32(ext, base + match_rec + 12 + j * 8)
+        let ec = be32(ext, base + match_rec + 16 + j * 8)
+        ext[EXT_FILE_OVF + j * 2] = es
+        ext[EXT_FILE_OVF + j * 2 + 1] = ec
+        if ec == 0 {
+            if es != 0 { return 48 }
+            for k in (j + 1)..8 {
+                ext[EXT_FILE_OVF + k * 2] = 0
+                ext[EXT_FILE_OVF + k * 2 + 1] = 0
+            }
+            break
+        }
+        if es == 0 || es >= vol_blocks || ec > vol_blocks - es { return 48 }
+        cov += ec
+    }
+    if cov == 0 || target_blk < match_start || target_blk - match_start >= cov { return 48 }
+    ext[EXT_OVF_WIN_START] = match_start
+    ext[EXT_OVF_WIN_END] = match_start + cov
+    1
+}
+
+// Resolve an active file's logical 4 KiB page index to a volume LBA using inline extents
+// and (if needed) the cached Extents Overflow window.
+// Returns LBA on hit, REJECT - 1 (0xfffffffe) if overflow B-tree lookup is required,
+// or REJECT (0xffffffff) on bounds error.
+priv const NEED_OVF: u32 = 0xfffffffe
+
+priv fn file_lpn_ext(f: [u32], ext: [u32], slot: u32, byte_pos: u32) -> u32 {
+    let sh = if ext.len >= EXT_WORDS.to_u64() { ext[EXT_BLK_SHIFT] & 7 } else { 0u32 }
+    if ext.len >= EXT_WORDS.to_u64() && ext[EXT_BLK_SHIFT] > 4 { return REJECT }
+    let vol_start = if ext.len >= EXT_WORDS.to_u64() && ext[EXT_VOL_LPNS] != 0 { ext[EXT_VOL_START] } else { 0u32 }
+    let page_idx = byte_pos >> 12
+    let blk = page_idx >> sh
+    let sub = page_idx & ((1u32 << sh) - 1)
+    let fork = FORKS + slot * FORK_WORDS
+    let rem = blk
+    for i in 0u32..8 {
+        let count = f[fork + 2 + 2 * i]
+        if rem < count {
+            return vol_start + ((f[fork + 1 + 2 * i] + rem) << sh) + sub
+        }
+        rem -= count
+    }
+    // Beyond inline extents: check cached overflow window.
+    if ext.len < EXT_WORDS.to_u64() || ext[EXT_OVF_NODES] == 0 { return REJECT }
+    let cnid = f[ROW_CNID + slot]
+    if cnid == 0 || blk >= f[ROW_BLOCKS + slot] { return REJECT }
+    if ext[EXT_OVF_CNID] != cnid || blk < ext[EXT_OVF_WIN_START] || blk >= ext[EXT_OVF_WIN_END] {
+        return NEED_OVF
+    }
+    let orem = blk - ext[EXT_OVF_WIN_START]
+    for i in 0u32..8 {
+        let count = ext[EXT_FILE_OVF + 2 * i + 1]
+        if orem < count {
+            return vol_start + ((ext[EXT_FILE_OVF + 2 * i] + orem) << sh) + sub
+        }
+        orem -= count
+    }
+    REJECT
+}
+
+// YAFTL logical page read with 1024-entry (4 MiB) index page cache.
+priv fn logical_page_ext(mut s: [u32], ext: [u32], lpn: u32) -> u32 {
+    if lpn >= s[CAPACITY] { return 27 }
+    s[LPN] = lpn
+    let range = lpn / PER_INDEX
+    if ext.len >= EXT_WORDS.to_u64() && ext[EXT_IDX_VALID] != 0 &&
+        ext[EXT_IDX_USN] == s[USN] && ext[EXT_IDX_RANGE] == range {
+        return queue_vpn(mut s, LOGICAL, ext[EXT_IDX_CACHE + (lpn % PER_INDEX)])
+    }
+    queue_vpn(mut s, DIRECTORY, s[SLOT] + 4 + lpn / (PER_INDEX * PER_INDEX))
+}
+
+priv fn cache_yaftl_index(s: [u32], mut ext: [u32], data: [u32]) {
+    if ext.len < EXT_WORDS.to_u64() { return }
+    ext[EXT_IDX_VALID] = 1
+    ext[EXT_IDX_USN] = s[USN]
+    ext[EXT_IDX_RANGE] = s[LPN] / PER_INDEX
+    for i in 0u32..PER_INDEX { ext[EXT_IDX_CACHE + i] = data[i] }
+}
+
+// Queue the next 4 KiB page of a catalog or extents-overflow B-tree node (supports 4K and 8K nodes).
+priv fn queue_btree_page(mut s: [u32], mut ext: [u32], table_off: u32, node: u32, node_sz: u32, half: u32) -> u32 {
+    let page_idx = (if node_sz == 8192 { node << 1 } else { node }) + half
+    let lpn = fork_page_lpn(ext, table_off, page_idx)
+    if lpn == REJECT { return 45 }
+    ext[EXT_NODE_HALF] = half
+    logical_page_ext(mut s, ext, lpn)
+}
+
+priv fn ascii_lower(ch: u32) -> u32 {
+    if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+}
+
+priv fn row_kind_from_name(d: [u32], key_off: u32, length: u32) -> u32 {
+    if length >= 5 {
+        let p = key_off + 8 + (length - 4) * 2
+        if be16(d, p) == 46 && ascii_lower(be16(d, p + 2)) == 97 &&
+            ascii_lower(be16(d, p + 4)) == 112 && ascii_lower(be16(d, p + 6)) == 112 {
+            return KIND_APP
+        }
+    }
+    if length >= 6 {
+        let p = key_off + 8 + (length - 5) * 2
+        if be16(d, p) == 46 && ascii_lower(be16(d, p + 2)) == 98 &&
+            ascii_lower(be16(d, p + 4)) == 112 && ascii_lower(be16(d, p + 6)) == 108 &&
+            ascii_lower(be16(d, p + 8)) == 109 {
+            return KIND_BPLM
+        }
+    }
+    KIND_NORMAL
+}
+
+priv fn set_row_kind(mut f: [u32], slot: u32, kind: u32) {
+    let shift = (slot * 2) & 15
+    f[ROW_KINDS] = (f[ROW_KINDS] & (0xffffffff ^ (3u32 << shift))) | ((kind & 3) << shift)
+}
+
+priv fn get_row_kind(f: [u32], slot: u32) -> u32 {
+    (f[ROW_KINDS] >> ((slot * 2) & 15)) & 3
+}
+
+// Locate a resident installed LLM1 slot (returns 1-based slot 6..9, or 0 if not installed/resident).
+priv fn find_llm_slot(deck: [u32], spaces: [u32]) -> u32 {
+    if deck.len < (INSTALLED + INSTALL_LIMIT * RECORD_WORDS).to_u64() || spaces.len < SPACE_WORDS.to_u64() {
+        return 0
+    }
+    for i in 0u32..INSTALL_LIMIT {
+        let slot = APP_COUNT + 1 + i
+        if deck[install_record(slot)] == TAG_LLM1 && space_resident(spaces, slot - 1) {
+            return slot
+        }
+    }
+    0
+}
+
+// Queue the next 4 KiB page for an active NAND load (or enter OVF_SEARCH if crossing extents).
+priv fn nand_queue_load_page(mut f: [u32], mut s: [u32], mut ext: [u32], pos: u32) -> u32 {
+    let slot = f[OPEN_ROW] - 1
+    let lpn = file_lpn_ext(f, ext, slot, pos)
+    if lpn == REJECT { return 48 }
+    if lpn == NEED_OVF {
+        let sh = ext[EXT_BLK_SHIFT] & 7
+        ext[EXT_OVF_CNID] = f[ROW_CNID + slot]
+        ext[EXT_OVF_WANT_BLK] = (pos >> 12) >> sh
+        ext[EXT_OVF_CUR_NODE] = ext[EXT_OVF_ROOT]
+        ext[EXT_OVF_CUR_H] = ext[EXT_OVF_DEPTH]
+        ext[EXT_OVF_RETURN] = FILE_LOADING
+        f[FS_STAGE] = OVF_SEARCH
+        return queue_btree_page(mut s, mut ext, EXT_OVF_FILE, ext[EXT_OVF_CUR_NODE], ext[EXT_OVF_NODE_SZ], 0)
+    }
+    f[FS_STAGE] = FILE_LOADING
+    logical_page_ext(mut s, ext, lpn)
+}
+
+// Attempt to start a NAND load when the user taps a .app or .bplm file on System/Data.
+// Returns: 0 = not a loadable package/model (fall back to normal text/hex preview),
+//          1 = load started or user-facing LOAD_MSG set cleanly,
+//          >= 14 = fatal read error code.
+priv fn nand_start_load(
+    mut f: [u32], mut s: [u32], mut ext: [u32], button: u32, mut h: [u32],
+    deck: [u32], spaces: [u32], xfer: [u32], banks: [u32],
+) -> u32 {
+    if f[MOUNT] == FS_RAM || ext.len < EXT_WORDS.to_u64() { return 0 }
+    let slot = button - 1
+    let kind = get_row_kind(f, slot)
+    if kind == KIND_NORMAL { return 0 }
+    let size = f[FORKS + slot * FORK_WORDS]
+    if size == REJECT || size == 0 || (size & 3) != 0 { return 0 }
+
+    f[LOAD_MSG] = 0
+    ext[EXT_LD_READY] = 0
+    if kind == KIND_APP {
+        if size <= 32 || size > APP_BYTES || xfer.len < 9 || banks.len < (APP_BYTES / 2).to_u64() {
+            f[LOAD_MSG] = 4
+            f[REVISION] = (f[REVISION] + 1) & 0xffff
+            return 1
+        }
+        if xfer[4] != 0 {
+            f[LOAD_MSG] = 6
+            f[REVISION] = (f[REVISION] + 1) & 0xffff
+            return 1
+        }
+        let vol = if f[MOUNT] == FS_DATA { FS_DATA } else { FS_SYSTEM }
+        if !fs_open(mut h, vol, f, slot, false) { return 0 }
+        let half = banks.len.to_u32() >> 1
+        ext[EXT_LD_KIND] = KIND_APP
+        ext[EXT_LD_BANK] = half - xfer[0]
+        ext[EXT_LD_POS] = 0
+        ext[EXT_LD_TOTAL] = size
+        ext[EXT_LD_CRC] = 0
+    } else {
+        let llm_slot = find_llm_slot(deck, spaces)
+        if llm_slot == 0 {
+            f[LOAD_MSG] = 3
+            f[REVISION] = (f[REVISION] + 1) & 0xffff
+            return 1
+        }
+        let sp = space_base(llm_slot - 1)
+        let arena_phys = spaces[sp + SP_ARENA]
+        let arena_cap = spaces[sp + SP_ARENA_MIB] * 0x100000
+        if arena_phys == 0 || arena_cap <= LLM_ARENA_RESERVE || size < 64 ||
+            size > arena_cap - LLM_ARENA_RESERVE {
+            f[LOAD_MSG] = 5
+            f[REVISION] = (f[REVISION] + 1) & 0xffff
+            return 1
+        }
+        let vol = if f[MOUNT] == FS_DATA { FS_DATA } else { FS_SYSTEM }
+        if !fs_open(mut h, vol, f, slot, false) { return 0 }
+        ext[EXT_LD_KIND] = KIND_BPLM
+        ext[EXT_LD_SLOT] = llm_slot - 1
+        ext[EXT_LD_GEN] = spaces[sp + SP_GEN]
+        ext[EXT_LD_PHYS] = arena_phys
+        ext[EXT_LD_CAP] = arena_cap
+        ext[EXT_LD_POS] = 0
+        ext[EXT_LD_TOTAL] = size
+    }
+
+    f[OPEN_ROW] = button
+    f[LOAD_KIND] = kind
+    f[LOAD_DONE] = 0
+    f[LOAD_TOTAL] = size
+    f[REVISION] = (f[REVISION] + 1) & 0xffff
+    let err = nand_queue_load_page(mut f, mut s, mut ext, 0)
+    if err != 0 {
+        fs_close(mut h)
+        f[OPEN_ROW] = 0
+        f[LOAD_KIND] = 0
+        return err
+    }
+    1
+}
+
+// Consume one verified 4 KiB NAND page during FILE_LOADING.
+priv fn nand_load_page_with(
+    mut f: [u32], mut s: [u32], mut ext: [u32], data: [u32], src_phys: u32,
+    mut h: [u32], spaces: [u32], mut xfer: [u32], mut banks: [u32], mut state: [u32],
+) -> u32 needs { SpaceHw } {
+    let kind = ext[EXT_LD_KIND]
+    let pos = ext[EXT_LD_POS]
+    let total = ext[EXT_LD_TOTAL]
+    if pos >= total || data.len < 1024 { return 48 }
+    let rem = total - pos
+    let chunk = if rem < PAGE { rem } else { PAGE }
+    let words = chunk >> 2
+
+    if kind == KIND_APP {
+        if pos == 0 {
+            if data[0] != MAGIC_BPA2 || data[3] != total {
+                fs_close(mut h)
+                f[OPEN_ROW] = 0
+                f[LOAD_KIND] = 0
+                f[LOAD_MSG] = 4
+                f[FS_STAGE] = 0
+                return 0
+            }
+        }
+        let dst = ext[EXT_LD_BANK] + (pos >> 2)
+        if dst.to_u64() + words.to_u64() > banks.len { return 48 }
+        for i in 0u32..words { banks[dst + i] = data[i] }
+        ext[EXT_LD_CRC] = packet_crc(ext[EXT_LD_CRC], data, chunk)
+    } else if kind == KIND_BPLM {
+        let sp_slot = ext[EXT_LD_SLOT]
+        if !space_resident(spaces, sp_slot) || spaces[space_base(sp_slot) + SP_GEN] != ext[EXT_LD_GEN] {
+            fs_close(mut h)
+            f[OPEN_ROW] = 0
+            f[LOAD_KIND] = 0
+            f[LOAD_MSG] = 3
+            f[FS_STAGE] = 0
+            return 0
+        }
+        let phys = ext[EXT_LD_PHYS]
+        if pos == 0 {
+            if data[0] != MAGIC_BPLM {
+                fs_close(mut h)
+                f[OPEN_ROW] = 0
+                f[LOAD_KIND] = 0
+                f[LOAD_MSG] = 5
+                f[FS_STAGE] = 0
+                return 0
+            }
+            // Hold magic at zero until the entire model is streamed into Arena.
+            SpaceHw.write(phys, 0)
+            if words > 1 {
+                SpaceHw.copy_words(phys + 4, src_phys + 4, words - 1)
+            }
+        } else {
+            SpaceHw.copy_words(phys + pos, src_phys, words)
+        }
+    } else {
+        return 48
+    }
+
+    let next_pos = pos + chunk
+    ext[EXT_LD_POS] = next_pos
+    f[LOAD_DONE] = next_pos
+    h[FD_POS] = next_pos
+
+    if next_pos < total {
+        return nand_queue_load_page(mut f, mut s, mut ext, next_pos)
+    }
+
+    // Completed! Finalize and publish cleanly.
+    fs_close(mut h)
+    f[FS_STAGE] = 0
+    f[OPEN_ROW] = 0
+    f[LOAD_KIND] = 0
+
+    if kind == KIND_APP {
+        if xfer.len < 9 || xfer[4] != 0 {
+            f[LOAD_MSG] = 6
+            return 0
+        }
+        let raw_id = (xfer[1] & 0xffff) + 1
+        let id = if raw_id > 0xffff { 1u32 } else { raw_id }
+        xfer[0] = ext[EXT_LD_BANK]
+        xfer[1] = id
+        xfer[2] = total
+        xfer[3] = ext[EXT_LD_CRC]
+        ext[EXT_LD_READY] = 1
+        f[LOAD_MSG] = 1
+        return 0
+    }
+
+    // Atomic BPLM magic publish and switch straight to TINY LLM!
+    SpaceHw.write(ext[EXT_LD_PHYS], MAGIC_BPLM)
+    f[LOAD_MSG] = 2
+    if state.len > 5 {
+        state[5] = (state[5] & (0xffffffff ^ SCREEN)) | ((ext[EXT_LD_SLOT] + 1) << 4)
+    }
+    0
+}

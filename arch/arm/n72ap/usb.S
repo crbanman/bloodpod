@@ -42,6 +42,9 @@ map_state:
 .equ MAP_WORDS, (. - map_state) / 4
 file_map:
     .space MAP_WORDS * 4
+.equ EXT_WORDS, 3152
+file_ext:
+    .space EXT_WORDS * 4
 browser_file:
     .space 6 * 4
 file_result:
@@ -93,6 +96,21 @@ ram_disk:
 .type files_turn, %function
 files_turn:
     push {r4, lr}
+    ldr r2, =transfer_banks
+    ldr r3, =transfer_words
+    push {r2, r3}
+    ldr r2, =transfer_state
+    mov r3, #9
+    push {r2, r3}
+    ldr r2, =space_table
+    ldr r3, =space_words
+    push {r2, r3}
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    push {r2, r3}
+    ldr r2, =file_ext
+    ldr r3, =EXT_WORDS
+    push {r2, r3}
     ldr r2, =browser_file
     mov r3, #6
     push {r2, r3}
@@ -120,7 +138,38 @@ files_turn:
     ldr r1, =STATE_WORDS
     ldr r3, =(DIAG_WORDS - FILE_WORDS - DECK_WORDS)
     bl files_poll
-    add sp, sp, #64
+    add sp, sp, #104
+    cmp r0, #2
+    bne files_turn_done
+    @ Launch the verified .app package just staged from NAND.
+    ldr r0, =page_layout
+    ldr r1, =layout_words
+    push {r0, r1}
+    ldr r0, =phys_pool
+    ldr r1, =phys_words
+    push {r0, r1}
+    ldr r0, =space_table
+    ldr r1, =space_words
+    push {r0, r1}
+    ldr r0, =transfer_state
+    ldr r0, [r0, #4]           @ Published ID
+    ldr r1, =0x3c7000b4        @ Timer F
+    ldr r1, [r1]
+    push {r0, r1}
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    push {r0, r1}
+    ldr r0, =diagnostics
+    ldr r1, =DIAG_WORDS
+    push {r0, r1}
+    ldr r2, =transfer_banks
+    ldr r3, =transfer_words
+    ldr r0, =transfer_state
+    mov r1, #9
+    bl load_app
+    add sp, sp, #48
+    mov r0, #1
+files_turn_done:
     pop {r4, pc}
 
 .global usb_poll

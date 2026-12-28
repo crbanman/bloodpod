@@ -47,11 +47,14 @@ priv fn ram_listing(mut f: [u32], disk: [u32], page: u32) {
     }
 }
 
-priv fn open_preview(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
+priv fn open_preview_ext(mut f: [u32], mut s: [u32], mut ext: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
     let i = button-1
     if f[MOUNT] == FS_RAM {
         if !fs_open(mut h, FS_RAM, disk, f[RAM_SLOTS+i], false) { return 0 }
-    } else if !fs_open(mut h, FS_SYSTEM, f, i, false) { return 0 }
+    } else {
+        let vol = if f[MOUNT] == FS_DATA { FS_DATA } else { FS_SYSTEM }
+        if !fs_open(mut h, vol, f, i, false) { return 0 }
+    }
     f[OPEN_ROW] = button
     f[FILE_SIZE] = h[FD_SIZE]
     f[FILE_BASE] = 0
@@ -59,7 +62,7 @@ priv fn open_preview(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk
     f[FILE_AFTER] = 0
     f[REVISION] = (f[REVISION] + 1) & 0xffff
     if h[FD_SIZE] == 0 { return 0 }
-    preview_read(mut f, mut s, 0, false, mut h, disk)
+    preview_read_ext(mut f, mut s, mut ext, 0, false, mut h, disk)
 }
 
 priv fn file_reset(mut f: [u32]) {
@@ -68,21 +71,40 @@ priv fn file_reset(mut f: [u32]) {
     f[NEXT_NODE] = 0
     f[RECORD] = 0
     f[LEAVES] = 0
+    f[ROW_KINDS] = 0
 }
 
 // A bookmark holds the first leaf and record of a page. Zero means
 // search from the tree root. Retain each parent's page on descent.
 priv fn file_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
+    let e0 = [0u32; 1]
+    let e1 = [0u32; 1]
+    let e2 = [0u32; 1]
+    let e3 = [0u32; 1]
+    let e4 = [0u32; 1]
+    file_action_ext(mut f, mut s, mut e0[0..0], button, mut h, disk, e1[0..0], e2[0..0], e3[0..0], e4[0..0])
+}
+
+priv fn file_action_ext(
+    mut f: [u32], mut s: [u32], mut ext: [u32], button: u32, mut h: [u32], disk: [u32],
+    deck: [u32], spaces: [u32], xfer: [u32], banks: [u32],
+) -> u32 {
     let switch = button == FILE_SWITCH && f[DEPTH] == 0 && f[OPEN_ROW] == 0 && f[HAS_SYSTEM] != 0
     if button == 0 || switch {
         fs_close(mut h)
-        if (switch && f[MOUNT] != FS_RAM) || (button == 0 && f[HAS_SYSTEM] == 0) {
+        f[LOAD_KIND] = 0
+        f[LOAD_MSG] = 0
+        if button == 0 && f[HAS_SYSTEM] == 0 {
             ram_listing(mut f, disk, 0)
             return 0
         }
-        f[MOUNT] = FS_SYSTEM
+        if switch && f[MOUNT] == FS_DATA {
+            ram_listing(mut f, disk, 0)
+            return 0
+        }
+        let target_mount = if switch && f[MOUNT] == FS_SYSTEM { FS_DATA } else { FS_SYSTEM }
+        f[MOUNT] = target_mount
         f[OPEN_ROW] = 0
-        f[FS_STAGE] = MAPPING
         f[FS_ERROR] = 0
         f[DEPTH] = 0
         f[BOOK] = 0
@@ -91,14 +113,28 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk:
         f[PATH + ROW_WORDS] = 0
         f[MARKS] = 0
         file_reset(mut f)
+        ext_reset(mut ext)
+        if switch && s[USN] != 0 && s[PARTS] != 0 && s[PARTS + 2] != 0 {
+            f[FS_STAGE] = VOLUME
+            let vol_lpn = if target_mount == FS_DATA { s[PARTS + 2] } else { s[PARTS] }
+            return logical_page_ext(mut s, ext, vol_lpn)
+        }
+        f[FS_STAGE] = MAPPING
         if !map_request(mut s, 0) { return 23 }
         return 0
     }
     if f[FS_STAGE] != 0 { return 0 }
-    if f[OPEN_ROW] != 0 { return preview_action(mut f, mut s, button, mut h, disk) }
+    if f[OPEN_ROW] != 0 { return preview_action(mut f, mut s, mut ext, button, mut h, disk) }
     if f[FS_ERROR] != 0 { return 0 }
+    if f[LOAD_MSG] != 0 {
+        f[LOAD_MSG] = 0
+        f[REVISION] = (f[REVISION] + 1) & 0xffff
+    }
     if button <= f[ROWS] && f[LIST + (button-1)*ROW_WORDS] == 0 {
-        return open_preview(mut f, mut s, button, mut h, disk)
+        let ld = nand_start_load(mut f, mut s, mut ext, button, mut h, deck, spaces, xfer, banks)
+        if ld == 1 { return 0 }
+        if ld > 1 { return ld }
+        return open_preview_ext(mut f, mut s, mut ext, button, mut h, disk)
     }
     if f[MOUNT] == FS_RAM {
         if button == FILE_PREV && f[BOOK] != 0 { ram_listing(mut f, disk, 0) }
@@ -144,6 +180,9 @@ priv fn file_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk:
         f[HEIGHT] = 1
         f[RECORD] = f[MARKS + 2*mark + 1]
     }
+    if ext.len >= EXT_WORDS.to_u64() && ext[EXT_VOL_LPNS] != 0 {
+        return queue_btree_page(mut s, mut ext, EXT_CAT, f[NODE], ext[EXT_CAT_NODE_SZ], 0)
+    }
     logical_page(mut s, s[PARTS] + f[CATALOG] + f[NODE])
 }
 
@@ -169,20 +208,137 @@ priv fn file_step(mut f: [u32], mut s: [u32], tx: [u32], work: [u32], mut h: [u3
     logical_page(mut s, s[PARTS] + f[CATALOG] + f[NODE])
 }
 
-// At most one verified NAND pair per foreground turn. Home immediately
-// stops work and the next visit starts with a fresh partition scan.
+priv fn file_step_ext(
+    mut f: [u32], mut s: [u32], mut ext: [u32], tx: [u32], work: [u32], base: u32, mut h: [u32],
+    spaces: [u32], mut xfer: [u32], mut banks: [u32], mut state: [u32],
+) -> u32 needs { SpaceHw } {
+    if f[FS_STAGE] == MAPPING || s[PHASE] != LOGICAL {
+        let prev_phase = s[PHASE]
+        let result = map_step(mut s, tx, work)
+        if prev_phase == INDEX_PAGE && result == 0 {
+            cache_yaftl_index(s, mut ext, work[16..NAND_STRIDE])
+        }
+        if result != 0 || s[PHASE] != 0 { return result }
+        f[FS_STAGE] = VOLUME
+        let vol_lpn = if f[MOUNT] == FS_DATA { s[PARTS + 2] } else { s[PARTS] }
+        return logical_page_ext(mut s, ext, vol_lpn)
+    }
+    if tx[0] != 0 { return tx[0] }
+    if !logical_match(s, work) { return 31 }
+    let data = work[16..NAND_STRIDE]
+    if f[FS_STAGE] == FILE_READING {
+        return preview_loaded(mut f, mut h, data)
+    }
+    if f[FS_STAGE] == FILE_LOADING {
+        return nand_load_page_with(mut f, mut s, mut ext, data, base + 64, mut h, spaces, mut xfer, mut banks, mut state)
+    }
+    if ext.len < EXT_WORDS.to_u64() {
+        let result = match f[FS_STAGE] {
+            VOLUME => volume_header(mut f, data, s[PARTS+1]),
+            TREE => tree_header(mut f, data),
+            _ => catalog_node(mut f, data),
+        }
+        if result != 0 || f[FS_STAGE] == 0 { return result }
+        return logical_page(mut s, s[PARTS] + f[CATALOG] + f[NODE])
+    }
+
+    if f[FS_STAGE] == VOLUME {
+        let is_data = f[MOUNT] == FS_DATA
+        let vs = if is_data { s[PARTS + 2] } else { s[PARTS] }
+        let vl = if is_data { s[PARTS + 3] } else { s[PARTS + 1] }
+        let result = volume_header_ext(mut f, mut ext, data, vs, vl, is_data)
+        if result != 0 { return result }
+        return queue_btree_page(mut s, mut ext, EXT_CAT, 0, 4096, 0)
+    }
+
+    // Copy the received 4 KiB page into the 8 KiB node assembly buffer.
+    let half = ext[EXT_NODE_HALF]
+    let dst_off = EXT_NODE_BUF + half * 1024
+    for i in 0u32..1024 { ext[dst_off + i] = data[i] }
+
+    if f[FS_STAGE] == TREE {
+        if half == 0 {
+            let nsz = be16(data, 32)
+            if nsz == 8192 {
+                return queue_btree_page(mut s, mut ext, EXT_CAT, 0, 8192, 1)
+            }
+            if nsz != 4096 { return 40 }
+        }
+        let nsz = be16(ext, EXT_NODE_BUF * 4 + 32)
+        let result = tree_header_in_ext(mut f, mut ext, nsz)
+        if result != 0 { return result }
+        if ext[EXT_OVF_BYTES] != 0 {
+            f[FS_STAGE] = OVF_TREE
+            return queue_btree_page(mut s, mut ext, EXT_OVF_FILE, 0, 4096, 0)
+        }
+        f[FS_STAGE] = SEARCH
+        return queue_btree_page(mut s, mut ext, EXT_CAT, f[NODE], ext[EXT_CAT_NODE_SZ], 0)
+    }
+
+    if f[FS_STAGE] == OVF_TREE {
+        if half == 0 {
+            let nsz = be16(data, 32)
+            if nsz == 8192 {
+                return queue_btree_page(mut s, mut ext, EXT_OVF_FILE, 0, 8192, 1)
+            }
+            if nsz != 4096 { return 40 }
+        }
+        let nsz = be16(ext, EXT_NODE_BUF * 4 + 32)
+        let result = ovf_tree_header_in_ext(mut ext, nsz)
+        if result != 0 { return result }
+        f[FS_STAGE] = SEARCH
+        return queue_btree_page(mut s, mut ext, EXT_CAT, f[NODE], ext[EXT_CAT_NODE_SZ], 0)
+    }
+
+    if f[FS_STAGE] == OVF_SEARCH {
+        if ext[EXT_OVF_NODE_SZ] == 8192 && half == 0 {
+            return queue_btree_page(mut s, mut ext, EXT_OVF_FILE, ext[EXT_OVF_CUR_NODE], 8192, 1)
+        }
+        let r = ovf_node_step_in_ext(mut ext, f[SYSTEM_BLOCKS])
+        if r == 0 {
+            return queue_btree_page(mut s, mut ext, EXT_OVF_FILE, ext[EXT_OVF_CUR_NODE], ext[EXT_OVF_NODE_SZ], 0)
+        }
+        if r != 1 { return r }
+        let slot = f[OPEN_ROW] - 1
+        let lpn = file_lpn_ext(f, ext, slot, h[FD_POS])
+        if lpn >= NEED_OVF { return 48 }
+        f[FS_STAGE] = ext[EXT_OVF_RETURN]
+        return logical_page_ext(mut s, ext, lpn)
+    }
+
+    // SEARCH: catalog B-tree node (4 KiB or 8 KiB).
+    if ext[EXT_CAT_NODE_SZ] == 8192 && half == 0 {
+        return queue_btree_page(mut s, mut ext, EXT_CAT, f[NODE], 8192, 1)
+    }
+    let result = catalog_node_at(
+        mut f, ext, EXT_NODE_BUF * 4, ext[EXT_CAT_NODE_SZ], ext[EXT_BLK_SHIFT], ext[EXT_OVF_NODES] != 0,
+    )
+    if result != 0 || f[FS_STAGE] == 0 { return result }
+    queue_btree_page(mut s, mut ext, EXT_CAT, f[NODE], ext[EXT_CAT_NODE_SZ], 0)
+}
+
+// At most one verified NAND pair per foreground turn for browsing, or a
+// bounded 16-page (64 KiB) burst when streaming a .app/.bplm into RAM/Arena.
+// Returns: 0 = idle, 1 = repaint, 2 = launch staged .app, 8 = continue burst, 9 = repaint + continue.
 @export("files_poll")
 pub fn files_poll(
     mut state: [u32], log: [u32], mut work: [u32], seq: [u32],
     base: u32, code: u32, mut s: [u32], mut tx: [u32], mut f: [u32], disk: [u32], mut h: [u32],
+    mut ext: [u32], deck: [u32], spaces: [u32], mut xfer: [u32], mut banks: [u32],
 ) -> u32 {
     let view = state[5]
     if view & FILES == 0 {
         if h[FD_VOLUME] != 0 { fs_close(mut h) }
+        if f[LOAD_KIND] != 0 {
+            f[LOAD_KIND] = 0
+            f[FS_STAGE] = 0
+            f[OPEN_ROW] = 0
+        }
         return 0
     }
     let busy = log[AUDIO] != 0 || log[USER_REPORT] == RUNNING
     let result = 0u32
+    let ui_dirty = false
     if f[MOUNT] == FS_RAM && f[LIST_VERSION] != disk[DISK_VERSION] &&
         !(view & APP_ACT != 0 && view & APP_KEY == 0) {
         // Never deliver the release of an old tap to a replacement row.
@@ -195,24 +351,53 @@ pub fn files_poll(
         state[5] &= 0xffffffff ^ (APP_ACT | APP_KEY)
         let button = (view & APP_KEY) >> 24
         if button == 0 { f[HAS_SYSTEM] = if read_program(seq) { 1 } else { 0 } }
-        result = file_action(mut f, mut s, button, mut h, disk)
+        let prev_rev = f[REVISION]
+        result = file_action_ext(mut f, mut s, mut ext, button, mut h, disk, deck, spaces, xfer, banks)
+        if f[REVISION] != prev_rev { ui_dirty = true }
     }
+    let prev_mib = f[LOAD_DONE] >> 20
     if result == 0 {
-        if f[FS_STAGE] == 0 { return 0 }
+        if f[FS_STAGE] == 0 { return if ui_dirty { 1 } else { 0 } }
         state[5] &= 0xffffffff ^ APP_KEY
-        if busy || view & PROMPT != 0 { return 0 }
+        if busy || view & PROMPT != 0 { return if ui_dirty { 1 } else { 0 } }
         if log[AUDIO + 1] == DMA_STUCK { result = 47 }
         else if !read_program(seq) { result = 14 }
         else {
-            provide { Board } { flash_access(mut tx, mut work, base, code, true, s[PHYSICAL]) }
-            result = file_step(mut f, mut s, tx, work, mut h)
+            let burst = if f[FS_STAGE] == FILE_LOADING ||
+                (f[FS_STAGE] == OVF_SEARCH && ext[EXT_OVF_RETURN] == FILE_LOADING) { 16u32 } else { 1u32 }
+            provide { Board, Mmu, SpaceHw.Live } {
+                result = flash_burst_files(
+                    mut tx, mut work, base, code, burst,
+                    mut f, mut s, mut ext, mut h, spaces, mut xfer, mut banks, mut state,
+                )
+            }
         }
     }
     if result != 0 {
         f[FS_ERROR] = result
         f[FS_STAGE] = 0
+        f[LOAD_KIND] = 0
+        f[OPEN_ROW] = 0
+        fs_close(mut h)
+        f[REVISION] = (f[REVISION] + 1) & 0xffff
+        return 1
     }
-    if f[FS_STAGE] != 0 { return 0 }
-    f[REVISION] = (f[REVISION] + 1) & 0xffff
-    1
+    if ext.len >= EXT_WORDS.to_u64() && ext[EXT_LD_READY] != 0 {
+        ext[EXT_LD_READY] = 0
+        f[REVISION] = (f[REVISION] + 1) & 0xffff
+        return 2
+    }
+    if f[FS_STAGE] == 0 {
+        f[REVISION] = (f[REVISION] + 1) & 0xffff
+        return 1
+    }
+    if f[LOAD_KIND] != 0 {
+        let now_mib = f[LOAD_DONE] >> 20
+        if ui_dirty || now_mib != prev_mib {
+            f[REVISION] = (f[REVISION] + 1) & 0xffff
+            return 9
+        }
+        return 8
+    }
+    if ui_dirty { 1 } else { 0 }
 }

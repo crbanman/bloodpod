@@ -19,26 +19,81 @@ priv fn file_label(mut frame: [u32], f: [u32], row: u32, y: u64, ink: u32, paper
     }
 }
 
+// Shift-subtract progress width in pixels (0..288) with zero ARMv6 integer division.
+priv fn load_bar_px(done: u32, total: u32) -> u64 {
+    if total == 0 || done == 0 { return 0 }
+    if done >= total { return 288 }
+    let d = done >> 10
+    let t = total >> 10
+    if t == 0 { return 288 }
+    let num = d * 288
+    let q = 0u32
+    let rem = 0u32
+    for i in 0u32..32 {
+        let bit = 31 - i
+        rem = (rem << 1) | ((num >> bit) & 1)
+        if rem >= t {
+            rem -= t
+            q |= 1u32 << bit
+        }
+    }
+    if q > 288 { 288u64 } else { q.to_u64() }
+}
+
+priv fn load_layout(mut frame: [u32], f: [u32]) {
+    let row = LIST + (f[OPEN_ROW] - 1) * ROW_WORDS
+    document_icon(mut frame, 82, ACCENT, BACKGROUND)
+    file_label(mut frame, f, row, 82, FOREGROUND, BACKGROUND)
+    if f[LOAD_KIND] == KIND_APP {
+        line(mut frame, 6, b"loading app from NAND...", FOREGROUND)
+    } else {
+        line(mut frame, 6, b"loading LLM from NAND...", FOREGROUND)
+    }
+    let w = load_bar_px(f[LOAD_DONE], f[LOAD_TOTAL])
+    rect(mut frame, 16, 188, 288, 16, SURFACE)
+    if w != 0 { rect(mut frame, 16, 188, w, 16, ACCENT) }
+    let done_m = f[LOAD_DONE] >> 20
+    let tot_m = f[LOAD_TOTAL] >> 20
+    if tot_m != 0 {
+        let x = byte_count_at(mut frame, 268, 220, tot_m)
+        letter(mut frame, x - 12, 220, '/', QUIET, BACKGROUND)
+        let _ = byte_count_at(mut frame, x - 12, 220, done_m)
+        let mib = b"MiB"
+        for i in 0..3 { letter(mut frame, 272 + i * 12, 220, mib[i], QUIET, BACKGROUND) }
+    } else {
+        let x = byte_count_at(mut frame, 268, 220, f[LOAD_TOTAL] >> 10)
+        letter(mut frame, x - 12, 220, '/', QUIET, BACKGROUND)
+        let _ = byte_count_at(mut frame, x - 12, 220, f[LOAD_DONE] >> 10)
+        let kib = b"KiB"
+        for i in 0..3 { letter(mut frame, 272 + i * 12, 220, kib[i], QUIET, BACKGROUND) }
+    }
+}
+
 priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
     rect(mut frame, 12, 66, 292, 414, BACKGROUND)
     if f[OPEN_ROW] != 0 {
-        preview_layout(mut frame, f, pressed)
+        if f[LOAD_KIND] != 0 {
+            load_layout(mut frame, f)
+        } else {
+            preview_layout(mut frame, f, pressed)
+        }
         return
     }
     let level = PATH + f[DEPTH]*LEVEL
     if f[DEPTH] == 0 {
         stamp(mut frame, 3, b"FILES                   ", 5)
-        let ram = f[MOUNT] == FS_RAM
-        let volume = if ram { b"RAM   " } else { b"System" }
+        let mount = f[MOUNT]
+        let volume = if mount == FS_RAM { b"RAM   " } else if mount == FS_DATA { b"Data  " } else { b"System" }
         for i in 0..6 { letter(mut frame, 96 + 12*i, 82, volume[i], FOREGROUND, BACKGROUND) }
         if f[HAS_SYSTEM] != 0 {
             let active = pressed == FILE_SWITCH
             let paper = if active { ACCENT } else { SURFACE }
             let ink = if active { BACKGROUND } else { ACCENT }
             rect(mut frame, 200, 72, 104, 40, paper)
-            let label = if ram { b"SYSTEM" } else { b"RAM   " }
-            let left = if ram { 217u64 } else { 235u64 }
-            for i in 0..(if ram { 6u64 } else { 3u64 }) {
+            let label = if mount == FS_RAM { b"SYSTEM" } else if mount == FS_DATA { b"RAM   " } else { b"DATA  " }
+            let len = if mount == FS_RAM { 6u64 } else if mount == FS_DATA { 3u64 } else { 4u64 }
+            let left = if mount == FS_RAM { 217u64 } else if mount == FS_DATA { 235u64 } else { 229u64 }
+            for i in 0..len {
                 letter(mut frame, left+12*i, 85, label[i], ink, paper)
             }
         }
@@ -68,9 +123,10 @@ priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
         let row = LIST + i*ROW_WORDS
         let folder = f[row] != 0
         let readable = folder || f[FORKS + i*FORK_WORDS] != REJECT
+        let loadable = !folder && readable && get_row_kind(f, i) != KIND_NORMAL
         let active = readable && pressed == i+1
-        let paper = if active { ACCENT } else if folder { SURFACE } else { BACKGROUND }
-        let ink = if active { BACKGROUND } else if readable { FOREGROUND } else { QUIET }
+        let paper = if active { ACCENT } else if folder || loadable { SURFACE } else { BACKGROUND }
+        let ink = if active { BACKGROUND } else if loadable { ACCENT } else if readable { FOREGROUND } else { QUIET }
         rect(mut frame, 16, top, 288, ROW_PITCH-8, paper)
         if folder {
             let fill = if active { BACKGROUND } else { ACCENT }
@@ -80,6 +136,15 @@ priv fn file_layout(mut frame: [u32], f: [u32], pressed: u32) {
             document_icon(mut frame, top+12, if active { BACKGROUND } else if readable { ACCENT } else { QUIET }, paper)
         }
         file_label(mut frame, f, row, top+12, ink, paper)
+    }
+    if f[LOAD_MSG] == 3 {
+        line(mut frame, 17, b"install llm.app first   ", ACCENT)
+    } else if f[LOAD_MSG] == 4 {
+        line(mut frame, 17, b"invalid .app image      ", ACCENT)
+    } else if f[LOAD_MSG] == 5 {
+        line(mut frame, 17, b"invalid .bplm model     ", ACCENT)
+    } else if f[LOAD_MSG] == 6 {
+        line(mut frame, 17, b"USB transfer busy       ", ACCENT)
     }
     file_controls(mut frame, pressed, f[DEPTH] != 0, f[BOOK] > f[level + ROW_WORDS], f[NEXT_NODE] != 0)
 }

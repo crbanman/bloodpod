@@ -18,23 +18,33 @@ priv const VIEW_LINES: u32 = 12
 // Never interpret symlinks, hard-link placeholders or compressed forks
 // as plain files. The resource fork is outside the reader's scope.
 priv fn catalog_fork(mut f: [u32], slot: u32, d: [u32], value: u32) {
+    catalog_fork_ext(mut f, slot, d, value, 0, 0, false)
+}
+
+priv fn catalog_fork_ext(mut f: [u32], slot: u32, d: [u32], value: u32, cnid: u32, blk_shift: u32, allow_ovf: bool) {
     let fork = FORKS + slot*FORK_WORDS
     f[fork] = REJECT
+    f[ROW_CNID + slot] = cnid
+    f[ROW_BLOCKS + slot] = 0
+    f[ROW_INLINE_BLKS + slot] = 0
     if be16(d, value + 42) & 0xf000 != 0x8000 || be16(d, value + 40) & 0x20 != 0 ||
         be32(d, value + 48) == 0x686c6e6b || be32(d, value + 88) != 0 { return }
     let size = be32(d, value + 92)
     let blocks = be32(d, value + 100)
     let volume = f[SYSTEM_BLOCKS]
-    if size == REJECT || blocks > volume || (size != 0 && (size - 1)/4096 >= blocks) { return }
+    if size == REJECT || blocks > volume || (size != 0 && (((size - 1) >> 12) >> (blk_shift & 7)) >= blocks) { return }
     let left = blocks
+    let inline_blks = 0u32
     for i in 0u32..8 {
         let start = be32(d, value + 104 + i*8)
         let count = be32(d, value + 108 + i*8)
-        if left == 0 {
+        if left == 0 || count == 0 {
             if start != 0 || count != 0 { return }
+            f[fork + 1 + 2*i] = 0
+            f[fork + 2 + 2*i] = 0
             continue
         }
-        if count == 0 || count > left || start == 0 || start >= volume || count > volume - start { return }
+        if count > left || start == 0 || start >= volume || count > volume - start { return }
         for j in 0u32..i {
             let other = f[fork + 1 + 2*j]
             if start < other + f[fork + 2 + 2*j] && other < start + count { return }
@@ -42,18 +52,47 @@ priv fn catalog_fork(mut f: [u32], slot: u32, d: [u32], value: u32) {
         f[fork + 1 + 2*i] = start
         f[fork + 2 + 2*i] = count
         left -= count
+        inline_blks += count
     }
-    // Overflow extents would require a separate B-tree lookup.
-    if left == 0 { f[fork] = size }
+    // Overflow extents require an active Extents Overflow B-tree and a non-zero CNID.
+    if left == 0 || (allow_ovf && cnid != 0 && inline_blks != 0) {
+        f[fork] = size
+        f[ROW_BLOCKS + slot] = blocks
+        f[ROW_INLINE_BLKS + slot] = inline_blks
+    }
 }
 
 priv fn preview_read(mut f: [u32], mut s: [u32], base: u32, backwards: bool, mut h: [u32], disk: [u32]) -> u32 {
+    let empty = [0u32; 1]
+    preview_read_ext(mut f, mut s, mut empty[0..0], base, backwards, mut h, disk)
+}
+
+priv fn preview_read_ext(
+    mut f: [u32], mut s: [u32], mut ext: [u32], base: u32, backwards: bool, mut h: [u32], disk: [u32],
+) -> u32 {
     if base >= h[FD_SIZE] || !fs_seek(mut h, base) { return 48 }
     f[FILE_BASE] = base
     f[FILE_FIRST] = if backwards { REJECT } else { 0 }
     if h[FD_VOLUME] == FS_RAM {
         f[REVISION] = (f[REVISION]+1) & 0xffff
         return preview_loaded(mut f, mut h, disk)
+    }
+    if ext.len >= EXT_WORDS.to_u64() && ext[EXT_VOL_LPNS] != 0 {
+        let slot = f[OPEN_ROW] - 1
+        let lpn = file_lpn_ext(f, ext, slot, h[FD_POS])
+        if lpn == REJECT { return 48 }
+        if lpn == NEED_OVF {
+            let sh = ext[EXT_BLK_SHIFT] & 7
+            ext[EXT_OVF_CNID] = f[ROW_CNID + slot]
+            ext[EXT_OVF_WANT_BLK] = (h[FD_POS] >> 12) >> sh
+            ext[EXT_OVF_CUR_NODE] = ext[EXT_OVF_ROOT]
+            ext[EXT_OVF_CUR_H] = ext[EXT_OVF_DEPTH]
+            ext[EXT_OVF_RETURN] = FILE_READING
+            f[FS_STAGE] = OVF_SEARCH
+            return queue_btree_page(mut s, mut ext, EXT_OVF_FILE, ext[EXT_OVF_CUR_NODE], ext[EXT_OVF_NODE_SZ], 0)
+        }
+        f[FS_STAGE] = FILE_READING
+        return logical_page_ext(mut s, ext, lpn)
     }
     let page = system_block(h, f)
     if page >= s[PARTS+1] { return 48 }
@@ -142,7 +181,7 @@ priv fn classify_preview(mut f: [u32], n: u32) {
     f[FS_STAGE] = 0
 }
 
-priv fn preview_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
+priv fn preview_action(mut f: [u32], mut s: [u32], mut ext: [u32], button: u32, mut h: [u32], disk: [u32]) -> u32 {
     if button == FILE_UP {
         fs_close(mut h)
         f[OPEN_ROW] = 0
@@ -151,14 +190,14 @@ priv fn preview_action(mut f: [u32], mut s: [u32], button: u32, mut h: [u32], di
     else if button == FILE_PREV {
         if f[FILE_FIRST] == 0 {
             if f[FILE_BASE] == 0 { return 0 }
-            return preview_read(mut f, mut s, f[FILE_BASE]-4096, true, mut h, disk)
+            return preview_read_ext(mut f, mut s, mut ext, f[FILE_BASE]-4096, true, mut h, disk)
         }
         f[FILE_AFTER] = f[FILE_FIRST]
         f[FILE_FIRST] = previous_screen(f, f[FILE_FIRST])
     } else if button == FILE_NEXT {
         if f[FILE_BASE] + f[FILE_AFTER] == f[FILE_SIZE] { return 0 }
         if f[FILE_AFTER] == f[FILE_LIMIT] {
-            return preview_read(mut f, mut s, f[FILE_BASE]+4096, false, mut h, disk)
+            return preview_read_ext(mut f, mut s, mut ext, f[FILE_BASE]+4096, false, mut h, disk)
         }
         f[FILE_FIRST] = f[FILE_AFTER]
         f[FILE_AFTER] = screen_end(f, f[FILE_FIRST])

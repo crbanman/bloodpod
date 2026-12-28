@@ -823,11 +823,15 @@ one verified page pair per foreground turn. USB uses the same DMA buffers
 synchronously with a separate cursor. Leaving Files stops the scan. Opening
 it again checks the partition map from scratch.
 
-The [catalog reader](../../kernel/hfs.blood) follows
-[Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
-It requires a clean HFS+ or HFSX System volume, 4 KiB allocation blocks,
-4 KiB B-tree nodes and a catalog contained in one extent. The volume must
-match its GPT bounds. Files never replays the journal or follows links.
+The [catalog reader](../../kernel/hfs.blood) and [extended HFS+ reader](../../kernel/nand_ext.blood)
+follow [Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
+Files stays strictly read-only on NAND and cycles between `System`, `Data` and
+`RAM`. `System` requires a clean unmounted HFS+/HFSX volume; `Data` allows a
+mounted/journaled volume while rejecting inconsistent headers. Both support
+4–64 KiB allocation blocks, multi-extent catalogs (up to 8 inline extents),
+4 KiB and 8 KiB B-tree nodes, and the Extents Overflow B-tree for files spanning
+more than eight extents. A 1,024-entry (4 MiB) YAFTL index page cache accelerates
+sequential logical reads. Files never replays the journal or follows links.
 
 Seek the folder ID and empty name, then follow leaf links while the parent
 ID matches. A page holds six visible names. Its next bookmark points to the
@@ -836,10 +840,16 @@ first unshown record. The path holds 16 levels including the root and shares
 chains. Navigation uses catalog IDs even when display names are shortened.
 
 The [file reader](../../kernel/preview.blood) retains the regular file's
-data fork alongside each visible name. Its allocation must fit in the eight
-inline extents. Check that their ranges are disjoint, lie inside System
-and cover the declared block count and logical size. Skip compressed files,
-hard-link placeholders, special files and resource forks.
+data fork alongside each visible name and CNID. Its allocation must fit inside
+the volume with disjoint extents (continuing into the Extents Overflow B-tree
+when present). Skip compressed files, hard-link placeholders, special files and
+resource forks. Tapping a `.app` (`BPA2`, up to 256 KiB) or `.bplm` (`BPLM`,
+up to the resident `LLM1` Arena capacity minus 640 KiB) streams it in bounded
+16-page double-read-verified bursts (`flash_burst_files`, probing FMSS once per
+burst and retrying transient `compare_pages` mismatches up to three times):
+`.app` packages stage into the spare transfer bank and pass through `load_app`,
+while `.bplm` models stream directly into `LLM1`'s Arena with atomic offset-0
+magic publication and open `TINY LLM` on completion.
 
 One private 4 KiB buffer holds a verified logical block. The last block
 ends at the file's byte count. Each block starts a new screen and selects
