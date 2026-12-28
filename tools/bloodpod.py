@@ -517,42 +517,76 @@ class DisplaySample(NamedTuple):
     time_us: int
 
 
-def gpu(fd, triangle=None):
-    status(fd)
-    index, count = (0, 11) if triangle is None else (1, 16)
+def gpu_report(fd, index):
+    count = 11 if index == 0 else 16
     report = struct.unpack(f"<{count}I", control(fd, 0x7e, 0x4250, index, 4 * count))
     result, before, active, after, lo, hi, revision, elapsed = report[:8]
     gates = f"gates {before:08X} -> {active:08X} -> {after:08X}"
     ids = f"IDs {lo:08X} {hi:08X}"
-    if triangle is None:
+    rounded = False
+    if index == 0:
         start, done, ack = report[8:]
         events = f"2D status {start:08X} -> {done:08X} -> {ack:08X}"
         valid = not start & 0xff0400 and done & 0x400 and not ack & 0x400
         label = "16x16 offscreen copy"
-    else:
+    elif index == 1:
         done, center, corner, mismatches, token, words, red, ack = report[8:]
         events = f"3D status {done:08X}  {red} red pixels  {mismatches} mismatches"
         valid = (done & 0x26c == 0x4c and not ack & 0x4c and center != corner
                  and not mismatches and 1 <= token <= 0xffff and words == 4096 and red == 1152)
         label = "64x64 offscreen triangle"
+    else:
+        start, done, ack, cpu, draw, _, _, mismatches = report[8:]
+        mask = 0x400 if 6 <= index <= 9 else 0x4c
+        faults = 0 if mask == 0x400 else 0x220
+        events = f"sample {index}  status {start:08X} -> {done:08X} -> {ack:08X}"
+        side = 16 << ((index-2) % 4)
+        rounded = result == 17 and index >= 10 and 0 < mismatches <= side*side
+        valid = (not start & (mask | faults | 0xff0000)
+                 and done & (mask | faults) == mask and not ack & mask
+                 and (not mismatches or rounded) and cpu and 0 < draw <= elapsed)
     if before != after:
         sys.exit(f"MBX clock restore failed, {gates}")
-    if result:
+    if result and not rounded:
         errors = {1: "clock busy or divided", 2: "clock enable failed", 3: "unexpected IDs",
                   4: "wrapper reset timeout", 5: "lost response after reset",
                   6: "2D engine busy", 7: "2D timeout", 8: "2D completion stuck",
                   9: "GPU MMU timeout", 10: "offscreen copy mismatch",
                   11: "3D engine busy", 12: "render failed", 13: "3D completion stuck",
-                  14: "triangle mismatch", 15: "guard overwritten"}
-        sys.exit(f"MBX probe failed ({errors.get(result, result)}), {ids}, {gates}, {events}")
-    if (before & 0xe0 != 0xe0 or active != before ^ 0xe0 or (lo, hi) != (0xff, 0xffff)
-            or not valid):
+                  14: "triangle mismatch", 15: "guard overwritten", 16: "benchmark pixel mismatch"}
+        detail = ""
+        if result == 16 and index >= 2:
+            detail = f", {report[15]} mismatches, CPU {report[13]:08X}, GPU {report[14]:08X}"
+        sys.exit(f"MBX probe failed ({errors.get(result, result)}), {ids}, {gates}, {events}{detail}")
+    if before & 0xe0 != 0xe0 or active != before ^ 0xe0 or (lo, hi) != (0xff, 0xffff) or not valid:
         sys.exit(f"Invalid MBX report, {ids}, {gates}, {events}")
+    if index >= 2:
+        return cpu, draw, elapsed, mismatches
+    return (f"PowerVR MBX Lite  revision {revision:08X}  {ids}\n"
+            f"{label} verified  {events}\n{gates}  probe {elapsed} us", report)
+
+
+def gpu(fd, triangle=None):
+    status(fd)
+    message, report = gpu_report(fd, 0 if triangle is None else 1)
     if triangle is not None:
-        write_output(triangle, capture_png(fd, 64, 64, token, words))
-    print(f"PowerVR MBX Lite  revision {revision:08X}  {ids}\n"
-          f"{label} verified  {events}\n{gates}  probe {elapsed} us",
-          file=sys.stderr if triangle == "-" else sys.stdout)
+        write_output(triangle, capture_png(fd, 64, 64, report[12], report[13]))
+    print(message, file=sys.stderr if triangle == "-" else sys.stdout)
+
+
+def gpu_bench(fd):
+    status(fd)
+    print("Median of 5 draws in us. GPU draw includes command submission.")
+    print("Operation    Size       CPU    GPU draw    GPU with setup    RGB differences")
+    for index in range(2, 13):
+        operation = ("Fill", "Sprite", "Tint")[(index-2)//4]
+        side = 16 << ((index-2) % 4)
+        samples = [gpu_report(fd, index) for _ in range(5)]
+        if len({row[3] for row in samples}) != 1:
+            sys.exit(f"Inconsistent pixel counts for {operation} {side}x{side}")
+        cpu, draw, total, differences = (sorted(column)[2] for column in zip(*samples))
+        pixels = f"{differences} rounded" if differences else "exact"
+        print(f"{operation:<10} {side:3}x{side:<3} {cpu:7} {draw:11} {total:17}    {pixels}")
 
 
 def motion(fd):
@@ -1120,8 +1154,10 @@ def arguments(argv=None):
     measure.add_argument("--seconds", type=bounded(1, 60), default=5)
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
     commands.add_parser("motion", help="read the foreground accelerometer sample and sensor state")
-    probe = commands.add_parser("gpu", help="verify an offscreen GPU copy and restore its clocks")
-    probe.add_argument("--triangle", metavar="PNG", help="instead render a triangle and save it to a path or -")
+    probe = commands.add_parser("gpu", help="verify or benchmark the iPod GPU in offscreen RAM")
+    mode = probe.add_mutually_exclusive_group()
+    mode.add_argument("--bench", action="store_true", help="compare CPU and GPU fills, sprite copies and tints")
+    mode.add_argument("--triangle", metavar="PNG", help="instead render a triangle and save it to a path or -")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
     ram = commands.add_parser("ram", help="manage named files on the volatile RAM disk")
@@ -1261,7 +1297,10 @@ def main():
         elif command == "motion":
             motion(handle)
         elif command == "gpu":
-            gpu(handle, options.triangle)
+            if options.bench:
+                gpu_bench(handle)
+            else:
+                gpu(handle, options.triangle)
         elif command == "battery":
             battery(handle)
         elif command == "timer":

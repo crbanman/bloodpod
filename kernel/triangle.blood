@@ -3,22 +3,25 @@
 priv const SCENE_PAGES: u32 = 7
 priv const PARAMETERS: u32 = 0x1000
 priv const REGIONS: u32 = 0x1400
-priv const TARGET: u32 = 0x2000 // four pages
-priv const TILES: u32 = (3 << 20) | (3 << 10) | 0xe1
+priv const TARGET: u32 = 0x2000
 
 priv const RENDER_DONE: u32 = 0x4c
 priv const RENDER_ERROR: u32 = 0x220
 priv const OBJECT_LIST: u32 = 0xd4
 
-// Both objects use raw IEEE 754 words for XY, depth and reciprocal W.
-// The background is a triangle covering the viewport. The object list
-// starts with a mask, then draws the foreground in screen coordinates.
-priv fn triangle_objects(p: u32) needs { Board } {
+// The objects use raw IEEE 754 words for XY, depth and reciprocal W.
+priv fn mbx_background(p: u32) needs { Board } {
     let one = 0x3f800000u32
-    let span = 0x43000000u32 // 128
+    let span = 0x43800000u32 // 256 covers the largest 128x128 viewport
     let dark = 0xff000000 | BACKGROUND
     let clear = [0xe0000000u32, 0x22200e80, 0, 0, span, 0, 0, span,
         one, one, one, one, one, one, dark, dark, dark]
+    for i in 0u32..17 { Board.write(p + 4*(0x1a+i), clear[i]) }
+}
+
+priv fn triangle_objects(p: u32) needs { Board } {
+    mbx_background(p)
+    let one = 0x3f800000u32
     let mask = [0x22206f80u32, 0xbf800000, 0xbf800000, 0xbf800000,
         0xbf800000, 0xbf800000, 0xbf800000, one, one, one]
     let red = 0xff000000 | ACCENT
@@ -29,10 +32,7 @@ priv fn triangle_objects(p: u32) needs { Board } {
         0x42600000, 0x42600000, // (56, 56)
         z, z, z, one, one, one, red, red, red]
     // The renderer and list entries address objects by word offset.
-    for i in 0u32..17 {
-        Board.write(p + 4*(0x1a+i), clear[i])
-        Board.write(p + 4*(0x40+i), obj[i])
-    }
+    for i in 0u32..17 { Board.write(p + 4*(0x40+i), obj[i]) }
     for i in 0u32..10 { Board.write(p + 4*(0x2b+i), mask[i]) }
     Board.write(p + OBJECT_LIST, 0x4000002b)
     Board.write(p + OBJECT_LIST + 4, 0x40800040)
@@ -44,22 +44,31 @@ priv fn triangle_prepare(scene: u32) needs { Board } {
     for i in 0u32..4096 { Board.write(scene + TARGET + 4*i, MBX_GUARD) }
     Board.write(scene + TARGET - 4, MBX_GUARD)
     Board.write(scene + TARGET + 16384, MBX_GUARD)
-    for i in 0u32..32 {
-        let tile = (i%8) | ((i/8) << 8)
-        let end = if i == 31 { 0x80000000u32 } else { 0 }
+    mbx_tiles(scene, 64)
+}
+
+// The fixed target sizes are multiples of 16, with two 8x16 tiles per block.
+priv fn mbx_tiles(scene: u32, side: u32) needs { Board } {
+    let count = side*side >> 7
+    let tile = 0u32
+    for i in 0u32..count {
+        let end = if i+1 == count { 0x80000000u32 } else { 0 }
         Board.write(scene + REGIONS + 8*i, tile | end)
         Board.write(scene + REGIONS + 8*i + 4, PARAMETERS + OBJECT_LIST)
+        tile += 1
+        if tile & 255 == side >> 3 { tile = (tile & 0xff00) + 256 }
     }
     Board.drain()
 }
 
-priv fn triangle_render() needs { Board } {
-    Board.write(MBX + 0x85c, TILES | 0x200) // Explicit tile list
+priv fn mbx_render(side: u32, pitch: u32) needs { Board } {
+    let blocks = (side >> 4) - 1
+    Board.write(MBX + 0x85c, (blocks << 20) | (blocks << 10) | 0x2e1) // Explicit tile list
     Board.write(MBX + 0x650, 6) // ARGB8888
-    Board.write(MBX + 0x654, 63 << 16)
-    Board.write(MBX + 0x658, 63 << 16)
+    Board.write(MBX + 0x654, (side-1) << 16)
+    Board.write(MBX + 0x658, (side-1) << 16)
     Board.write(MBX + 0x65c, TARGET)
-    Board.write(MBX + 0x660, 64) // Pitch in pixels
+    Board.write(MBX + 0x660, pitch) // Pitch in pixels
     Board.write(MBX + 0x60c, PARAMETERS)
     Board.write(MBX + 0x6ec, 1)
     Board.write(MBX + 0x608, REGIONS)
@@ -74,7 +83,7 @@ priv fn triangle_render() needs { Board } {
     Board.write(MBX + 0x674, 0)
     Board.write(MBX + 0x6d0, 1)
     Board.write(MBX + 0x6dc, 0x3f800001)
-    Board.write(MBX + 0x860, 0x30007)
+    Board.write(MBX + 0x860, (blocks << 16) | ((side >> 3)-1))
     Board.write(MBX + 0x66c, 0x02613098)
     Board.write(MBX + 0x670, 0x03f79a00)
     Board.write(MBX + 0x678, 0x00032ecc)
@@ -82,21 +91,29 @@ priv fn triangle_render() needs { Board } {
     Board.write(MBX + 0x680, 1)
 }
 
-@overflow(wrap)
 priv fn mbx_triangle(mut tx: [u32], scene: u32) -> u32 needs { Board } {
     triangle_prepare(scene)
+    let result = render_wait(mut tx, 64, 64)
+    // Preserve the original triangle report layout.
+    if result != 11 { tx[8] = tx[9] }
+    tx[15] = tx[10]
+    result
+}
+
+@overflow(wrap)
+priv fn render_wait(mut tx: [u32], side: u32, pitch: u32) -> u32 needs { Board } {
     tx[8] = Board.read(MBX + 0x12c)
     if tx[8] & (0xff0000 | RENDER_DONE | RENDER_ERROR) != 0 { return 11 }
     let start = Board.read(TIMER_F)
-    triangle_render()
+    mbx_render(side, pitch)
     for _ in 0..100_000 {
         let status = Board.read(MBX + 0x12c)
-        tx[8] = status
+        tx[9] = status
         if status & RENDER_ERROR != 0 { return 12 }
         if status & RENDER_DONE == RENDER_DONE {
             Board.write(MBX + 0x134, RENDER_DONE)
-            tx[15] = Board.read(MBX + 0x12c)
-            return if tx[15] & RENDER_DONE == 0 { 0 } else { 13 }
+            tx[10] = Board.read(MBX + 0x12c)
+            return if tx[10] & RENDER_DONE == 0 { 0 } else { 13 }
         }
         if Board.read(TIMER_F) - start >= 10_000 { break }
     }

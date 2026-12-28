@@ -1,0 +1,134 @@
+// Fixed USB indices, one square per request. Use the real 320-pixel
+// destination pitch and a tightly packed sprite. All storage is uncached.
+priv const SPRITE: u32 = TARGET + 128*1280 + PAGE
+priv const BENCH_INK: u32 = 0xe04060
+
+priv fn bench_side(index: u32) -> u32 { 16u32 << ((index-2) & 3) }
+
+priv fn bench_sprite(index: u32) -> bool { index >= 6 && index < 10 }
+
+// Exclusive end, including the guard word after the final row.
+priv fn target_pages(side: u32) -> u32 { (TARGET + side*1280 + PAGE) >> 12 }
+
+priv fn bench_pages(index: u32) -> u32 {
+    let side = bench_side(index)
+    if bench_sprite(index) {
+        return (SPRITE + side*side*4 + PAGE-1) >> 12
+    }
+    target_pages(side)
+}
+
+@overflow(wrap)
+priv fn bench_pattern(i: u32) -> u32 { (i*0x112233 + 0x102030) & 0xffffff }
+
+// On N72 a saturated destination channel contributes 128 instead of
+// 127 to this half tint. Only this exact difference is classified.
+priv fn saturated_tint(old: u32, cpu: u32) -> u32 {
+    let rgb = cpu
+    for shift in [0u32, 8, 16] {
+        if (old >> shift) & 255 == 255 { rgb += 1 << shift }
+    }
+    rgb
+}
+
+@overflow(wrap)
+priv fn bench_cpu(mut cpu: [u32], mut sprite: [u32], scene: u32, index: u32) -> u32 needs { Board } {
+    let side = bench_side(index)
+    for i in 0u32..(side*320) {
+        let value = bench_pattern(i)
+        cpu[i] = value
+        Board.write(scene + TARGET + 4*i, value)
+    }
+    Board.write(scene + TARGET - 4, MBX_GUARD)
+    Board.write(scene + TARGET + side*1280, MBX_GUARD)
+    if bench_sprite(index) {
+        for i in 0u32..(side*side) { sprite[i] = 0xff000000 | (i*0x112233 & 0xffffff) }
+    }
+    Board.drain()
+    let start = Board.read(TIMER_F)
+    if index < 6 {
+        rect(mut cpu, 0, 0, side.to_u64(), side.to_u64(), BENCH_INK)
+    } else if index < 10 {
+        for row in 0u32..side {
+            copy_pixels(mut cpu[row*320..], sprite[row*side..], side)
+        }
+    } else {
+        tint(mut cpu, ((side >> 2)-1)*0x11000000, BENCH_INK)
+    }
+    Board.drain()
+    Board.read(TIMER_F)-start
+}
+
+// A single quad per tile list. Blending samples the destination at the
+// corresponding pixel via a 1024-square texture with the display pitch.
+priv fn bench_quad(p: u32, index: u32) needs { Board } {
+    let blend = index >= 10
+    // IEEE 754 powers of two from 16 to 128, plus normalized UVs.
+    let side = 0x41800000u32 + (((index-2) & 3) << 23)
+    let uv = side - (10 << 23)
+    let one = 0x3f800000u32
+    let vertex = [0u32, side, 0, 0, side, side, side, 0]
+    let tex = [0u32, uv, 0, 0, uv, uv, uv, 0]
+    let obj = p + 256
+    Board.write(obj, 0xe0000000)
+    let coords = if blend { obj+20 } else { obj+8 }
+    if blend {
+        Board.write(obj+4, 0xa7718000)
+        Board.write(obj+8, 0x0e500000 | (TARGET >> 7))
+        Board.write(obj+12, 0xa1104620)
+        Board.write(obj+16, 0x22220e80)
+    } else {
+        Board.write(obj+4, 0x22200e80)
+    }
+    for i in 0u32..8 { Board.write(coords+4*i, vertex[i]) }
+    for i in 0u32..4 {
+        Board.write(coords+32+4*i, 0)
+        Board.write(coords+48+4*i, one)
+        if blend {
+            Board.write(coords+64+12*i, 0x80000000 | BENCH_INK)
+            Board.write(coords+68+12*i, tex[2*i])
+            Board.write(coords+72+12*i, tex[2*i+1])
+        } else {
+            Board.write(coords+64+4*i, 0xff000000 | BENCH_INK)
+        }
+    }
+    Board.write(p + OBJECT_LIST, if blend { 0x61200040u32 } else { 0x60a00040u32 })
+    Board.write(p + OBJECT_LIST + 4, 0xf0000000)
+}
+
+@overflow(wrap)
+priv fn bench_gpu(mut tx: [u32], scene: u32, index: u32) -> u32 needs { Board } {
+    let side = bench_side(index)
+    let start = Board.read(TIMER_F)
+    let result = 0u32
+    if bench_sprite(index) {
+        Board.write(MBX + 0x130, MBX_DONE)
+        result = mbx_ping(mut tx, side, true)
+    } else {
+        mbx_background(scene + PARAMETERS)
+        bench_quad(scene + PARAMETERS, index)
+        mbx_tiles(scene, side)
+        result = render_wait(mut tx, side, 320)
+    }
+    tx[12] = Board.read(TIMER_F) - start
+    result
+}
+
+priv fn bench_verify(mut tx: [u32], cpu: [u32], scene: u32, index: u32) -> u32 needs { Board } {
+    let side = bench_side(index)
+    if Board.read(scene + TARGET - 4) != MBX_GUARD ||
+        Board.read(scene + TARGET + side*1280) != MBX_GUARD { return 15 }
+    tx[15] = 0
+    for i in 0u32..(side*320) {
+        let rgb = Board.read(scene + TARGET + 4*i) & 0xffffff
+        if rgb != cpu[i] & 0xffffff {
+            tx[13] = cpu[i] & 0xffffff
+            tx[14] = rgb
+            tx[15] += 1
+            if index < 10 || i%320 >= side || rgb != saturated_tint(bench_pattern(i), tx[13]) {
+                return 16
+            }
+        }
+    }
+    if tx[15] != 0 { 17 } else { 0 }
+}

@@ -91,7 +91,7 @@ install two private GPU page tables. Keep page zero and unused entries
 invalid. Drain CPU writes before enabling translation and before submitting
 work. Keep the GPU's VIC line masked, poll for fresh completion, acknowledge
 it and reset the core before releasing the clocks. USB cannot supply GPU
-addresses or commands. Neither probe maps the live display.
+addresses or commands. No probe maps the live display.
 
 - Index 0 (44 bytes) maps GPU pages 1 and 2 to two 32 × 32 ARGB8888
   surfaces. The fixed [2D copy](https://github.com/n72-linux/n72-gles/blob/main/src/be_mbx.c#L506-L523)
@@ -106,13 +106,24 @@ addresses or commands. Neither probe maps the live display.
   firmware. After restoring clocks, check the two guard words and every
   RGB pixel against the triangle edges at pixel centers. Only a verified
   frame gets a capture ID. Each word encodes a single pixel for request 0x56.
+- Indices 2–12 (64 bytes) run one [timed comparison](../../kernel/mbx_bench.blood)
+  in screenshot RAM. Indices 2–5 draw solid quads and 6–9 copy packed
+  sprites with the 2D engine. Each group uses sides of 16, 32, 64 and 128.
+  Indices 10–12 compare the CPU tint with a [blended quad](https://github.com/n72-linux/n72-ui/blob/5be0b6e88ca1c87a0cefc8e5dffe38b9c0a5c24a/mbx_cmd.h#L61-L86)
+  up to the renderer’s 64-pixel limit. Both destinations use a 320-pixel
+  pitch. The CPU reference stays outside the GPU map. Compare all RGB
+  channels across the full rows and check guard words after clock restore.
 
-Both replies start with eight little-endian 32-bit words giving the result,
+All replies start with eight little-endian 32-bit words giving the result,
 three gate readings, both IDs, raw revision and elapsed microseconds through
 clock restoration. The test unit reports revision zero. The copy appends
 initial, completion and acknowledged status. The triangle appends completion
 status, center and corner RGB, mismatch count, capture ID, word count,
-accent pixel count and acknowledged status.
+accent pixel count and acknowledged status. Benchmarks append the three
+copy status fields, CPU and GPU draw microseconds, the last differing CPU
+and GPU colors and the number of differences seen. Result 17 identifies
+the saturated-channel rounding described in the [diagnostics guide](../operations/00_development.md).
+Result 16 stops at the first unexplained difference.
 
 ## RAM and stacks
 

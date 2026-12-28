@@ -7,6 +7,25 @@ priv fn scanline() -> u32 needs { Board } {
     (Board.read(CLCD + 0x1b14) >> 9) & 511
 }
 
+// Fixed runs are multiples of eight. Use the same unrolled CPU copy for
+// a packed frame and a sprite row at the panel's 320-pixel pitch.
+@inline(always)
+@overflow(wrap)
+priv fn copy_pixels(mut dest: [u32], frame: [u32], count: u32) {
+    let i = 0u32
+    while i < count && i < 320*480 {
+        dest[i + 7] = frame[i + 7]
+        dest[i] = frame[i]
+        dest[i + 1] = frame[i + 1]
+        dest[i + 2] = frame[i + 2]
+        dest[i + 3] = frame[i + 3]
+        dest[i + 4] = frame[i + 4]
+        dest[i + 5] = frame[i + 5]
+        dest[i + 6] = frame[i + 6]
+        i += 8
+    }
+}
+
 // The benchmark uses the pixel area of the screenshot buffer, which has
 // the same mapping as scanout. Never write a test pattern to a live page.
 @overflow(wrap)
@@ -14,18 +33,7 @@ priv fn render_sample(mut dest: [u32], frame: [u32], op: u32) {
     if op == 0 {
         rect(mut dest, 0, 0, 320, 480, BACKGROUND)
     } else if op == 1 {
-        let i = 0u32
-        while i < 320 * 480 {
-            dest[i + 7] = frame[i + 7]
-            dest[i] = frame[i]
-            dest[i + 1] = frame[i + 1]
-            dest[i + 2] = frame[i + 2]
-            dest[i + 3] = frame[i + 3]
-            dest[i + 4] = frame[i + 4]
-            dest[i + 5] = frame[i + 5]
-            dest[i + 6] = frame[i + 6]
-            i += 8
-        }
+        copy_pixels(mut dest, frame, 320*480)
     } else {
         rect(mut dest, 128, 208, 64, 64, ACCENT)
     }

@@ -547,3 +547,35 @@ for field, value in ((8, 0x40), (11, 1), (12, 0), (13, 4097), (14, 1151), (15, 4
             scope["capture_png"].assert_called_once_with(None, 64, 64, 9, 4096)
             scope["write_output"].assert_called_once_with("output.png", b"PNG")
         usb.assert_called_once_with(None, 0x7e, 0x4250, 1, 64)
+
+# One request per sample. Timings from a bad gate, event, or image must
+# not enter the median. Saturated tint channels have their own result.
+def bench_reply(index, cpu):
+    done = 0x400 if 6 <= index <= 9 else 0x4c
+    rounded = index >= 10
+    return [17 if rounded else 0, 0x1ff, 0x11f, 0x1ff, 0xff, 0xffff, 0, 190,
+            0, done, 0, cpu, 31, 0xef9fad, 0xf09fad, 3 if rounded else 0]
+
+
+bench = reader["gpu_bench"]
+samples = [struct.pack("<16I", *bench_reply(i, t)) for i in range(2, 13) for t in (1, 43, 999, 40, 2)]
+with patch.dict(bench.__globals__, status=Mock(), control=Mock(side_effect=samples)) as scope:
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        bench(None)
+    assert [c.args for c in scope["control"].call_args_list] == [
+        (None, 0x7e, 0x4250, i, 64) for i in range(2, 13) for _ in range(5)]
+    rows = out.getvalue().splitlines()[2:]
+    assert rows[4].split() == ["Sprite", "16x16", "40", "31", "190", "exact"]
+    assert rows[-1].split() == ["Tint", "64x64", "40", "31", "190", "3", "rounded"]
+
+for sample, field, value in ((6, 3, 0), (6, 9, 0x4c), (6, 15, 1), (6, 0, 17),
+                             (10, 9, 0x24c), (10, 12, 191), (10, 0, 16), (10, 15, 0)):
+    report = bench_reply(sample, 42)
+    report[field] = value
+    with patch.dict(bench.__globals__, control=Mock(return_value=struct.pack("<16I", *report))):
+        try:
+            reader["gpu_report"](None, sample)
+        except SystemExit as exc:
+            assert "MBX" in str(exc)
+        else:
+            raise AssertionError("Bad GPU benchmark report accepted")

@@ -258,6 +258,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py display --bench` | Time full-frame fills, copies and a 64 × 64 patch offscreen |
 | `python3 tools/bloodpod.py gpu` | Briefly clock and reset the iPod’s MBX Lite, verify an offscreen 16 × 16 copy and check clock restoration |
 | `python3 tools/bloodpod.py gpu --triangle build/triangle.png` | Render a 64 × 64 triangle in private RAM, verify all pixels and save the GPU output |
+| `python3 tools/bloodpod.py gpu --bench` | Compare offscreen CPU and GPU fills, opaque sprite copies and half-strength tints |
 | `python3 tools/bloodpod.py idle --seconds 5` | Measure interrupt rate, time around WFI and use of the system clock divider |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |
@@ -329,6 +330,19 @@ capture and leaves the display alone. Expect 1,152 red pixels, zero
 mismatches and the original clock gates. Use `--triangle -` to send
 the PNG to stdout. The probe time includes reset and setup, and excludes
 triangle validation and USB download.
+
+Run `gpu --bench` with the display awake for results under normal scanout
+load. Finish screenshot transfers first. Each row reports five samples as
+median microseconds. **GPU draw** includes command generation, submission
+and waiting for completion. **GPU with setup** also includes clock changes,
+resets, mapping and cleanup. CPU and GPU timings exclude preparing the
+input, comparing pixels and USB transfer. These are individual operations,
+so the draw column only estimates the cost with an already configured GPU.
+
+`exact` means the RGB values match the CPU. `rounded` counts pixels where a
+background channel of 255 became one level brighter than the CPU result
+during tinting. Other differences, including changes to padding, stop
+the benchmark. Neither GPU command changes the live renderer.
 
 Use `display` alone for the latest paint timings. Paint time excludes the
 wait for the panel. The flip rate counts new images, so an untouched Home

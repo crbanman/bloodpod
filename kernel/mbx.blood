@@ -29,7 +29,7 @@ priv fn mbx_reset() -> bool needs { Board } {
 
 // Use the first two scratch pages as a GPU page table and an all-invalid
 // table for the seven unused directories. Keep page zero unmapped.
-// The copy maps two pages, the triangle only its private workspace.
+// The copy maps two pages, the 3D and timing probes only private scratch.
 priv const MBX_MMU: u32 = MBX + 0x1000
 priv const MBX_GUARD: u32 = 0x13579bdf
 
@@ -43,24 +43,30 @@ priv fn mbx_wait(mask: u32, wanted: u32) -> bool needs { Board } {
     false
 }
 
-priv fn mbx_map(base: u32, scene: u32) -> bool needs { Board } {
-    for i in 0u32..1024 {
-        Board.write(base + 4*i, 0xbad43210)
-        Board.write(base + PAGE + 4*i, 0xbad43210)
-        if scene == 0 {
+priv fn mbx_map(base: u32, scene: u32, index: u32) -> bool needs { Board } {
+    // Clear both tables sequentially. Interleaved writes to two pages
+    // and spilled loop state are expensive with the data cache off.
+    for i in 0u32..2048 { Board.write(base + 4*i, 0xbad43210) }
+    if index == 0 {
+        for i in 0u32..1024 {
             Board.write(base + 2*PAGE + 4*i, 0xff000000 | i)
             Board.write(base + 3*PAGE + 4*i, MBX_GUARD)
         }
     }
-    let origin = if scene == 0 { base + PAGE } else { scene }
-    let end = if scene == 0 { 3u32 } else { SCENE_PAGES }
-    for i in 1u32..end { Board.write(base + 4*i, origin + PAGE*i) }
+    let origin = if index == 0 { base + PAGE } else { scene }
+    let end = if index == 0 { 3u32 } else if index == 1 { SCENE_PAGES } else { bench_pages(index) }
+    // For smaller sprites skip the gap between the target and source.
+    let gap = if bench_sprite(index) { target_pages(bench_side(index)) } else { end }
+    for i in 1u32..end {
+        if i < gap || i >= SPRITE/PAGE { Board.write(base + 4*i, origin + PAGE*i) }
+    }
     Board.drain()
     Board.write(MBX_MMU, base)
     for i in 1u32..8 { Board.write(MBX_MMU + 4*i, base + PAGE) }
     Board.write(MBX_MMU + 0x20, 1)
     if !mbx_wait(0x10000, 0x10000) { return false }
     for i in 1u32..end {
+        if i >= gap && i < SPRITE/PAGE { continue }
         Board.write(MBX_MMU + 0x24, i)
         Board.write(MBX_MMU + 0x28, (origin >> 12) + i)
         Board.write(MBX_MMU + 0x20, Board.read(MBX_MMU + 0x20) | 0x100)
@@ -80,12 +86,14 @@ priv fn mbx_pixels(base: u32) -> bool needs { Board } {
     true
 }
 
-// Copy the top-left 16x16 of two 32x32 ARGB8888 surfaces (128-byte pitch).
-// The FIFO receives only this fixed stream, then END at the window base.
-priv fn mbx_copy() needs { Board } {
-    let surface = 0x60000u32 | 128
-    let batch = [0xa0000000 | surface, 2*PAGE, 0x94000000 | surface, PAGE,
-        0x30000000, 0x60800200, 0x8000cccc, 0xffffffff, 0, (16 << 16) | 16]
+// ARGB8888 copy. The smoke test uses two 32x32 surfaces. The benchmark
+// copies a packed sprite into a display-pitch surface in private RAM.
+priv fn mbx_copy(side: u32, sprite: bool) needs { Board } {
+    let dst_pitch = if sprite { 1280u32 } else { 128u32 }
+    let src_pitch = if sprite { 4*side } else { 128u32 }
+    let src = if sprite { SPRITE } else { PAGE }
+    let batch = [0xa0060000u32 | dst_pitch, TARGET, 0x94060000 | src_pitch, src,
+        0x30000000, 0x60800200, 0x8000cccc, 0xffffffff, 0, (side << 16) | side]
     for i in 0u32..10 { Board.write(MBX_FIFO + i*4, batch[i]) }
     for i in 10u32..16 { Board.write(MBX_FIFO + i*4, 0x70000000) }
     Board.write(MBX_FIFO, 0xf0000000)
@@ -93,11 +101,11 @@ priv fn mbx_copy() needs { Board } {
 
 // Require a fresh completion and acknowledge it before releasing the clocks.
 @overflow(wrap)
-priv fn mbx_ping(mut tx: [u32]) -> u32 needs { Board } {
+priv fn mbx_ping(mut tx: [u32], side: u32, sprite: bool) -> u32 needs { Board } {
     tx[8] = Board.read(MBX + 0x12c)
     if tx[8] & (0xff0000 | MBX_DONE) != 0 { return 6 }
     let start = Board.read(TIMER_F)
-    mbx_copy()
+    mbx_copy(side, sprite)
     for _ in 0..100_000 {
         let status = Board.read(MBX + 0x12c)
         if status & MBX_DONE != 0 {
@@ -112,7 +120,7 @@ priv fn mbx_ping(mut tx: [u32]) -> u32 needs { Board } {
     7
 }
 
-priv fn mbx_check(mut tx: [u32], base: u32, scene: u32) -> u32 needs { Board } {
+priv fn mbx_check(mut tx: [u32], base: u32, scene: u32, index: u32) -> u32 needs { Board } {
     tx[2] = Board.read(MBX_GATE)
     if tx[2] != tx[1] ^ MBX_MASK { return 2 }
     // A gated core can return the last value on the bus. Require two
@@ -125,12 +133,14 @@ priv fn mbx_check(mut tx: [u32], base: u32, scene: u32) -> u32 needs { Board } {
     if Board.read(MBX + 0x104) != 0xff || Board.read(MBX + 0x100) != 0xffff { return 5 }
     // The VIC line stays masked throughout both polled probes.
     let result = 9u32
-    if mbx_map(base, scene) {
-        if scene != 0 {
+    if mbx_map(base, scene, index) {
+        if index >= 2 {
+            result = bench_gpu(mut tx, scene, index)
+        } else if index == 1 {
             result = mbx_triangle(mut tx, scene)
         } else {
             Board.write(MBX + 0x130, MBX_DONE)
-            result = mbx_ping(mut tx)
+            result = mbx_ping(mut tx, 16, false)
             if result == 0 && !mbx_pixels(base) { result = 10 }
         }
     }
@@ -145,24 +155,29 @@ priv fn mbx_check(mut tx: [u32], base: u32, scene: u32) -> u32 needs { Board } {
 // store and always release them before returning to the foreground loop.
 @export("mbx_report")
 @overflow(wrap)
-pub fn mbx_report(mut tx: [u32], base: u32, scene: u32, mut shot: [u32]) -> u32 {
+pub fn mbx_report(
+    mut tx: [u32], base: u32, scene: u32, mut shot: [u32], index: u32,
+    mut cpu: [u32], mut sprite: [u32],
+) -> u32 {
     provide { Board } {
-        let start = Board.read(TIMER_F)
         let saved = Board.read(MBX_GATE)
         tx[0] = 1
         tx[1] = saved
         tx[2] = saved
         for i in 4..16 { tx[i] = 0 }
+        if index >= 2 { tx[11] = bench_cpu(mut cpu, mut sprite, scene, index) }
+        let start = Board.read(TIMER_F)
         if saved & MBX_MASK == MBX_MASK && Board.read(CLOCK) & 15 == 0 {
             Board.write(MBX_GATE, saved ^ MBX_MASK)
-            tx[0] = mbx_check(mut tx, base, scene)
+            tx[0] = mbx_check(mut tx, base, scene, index)
             Board.write(MBX_GATE, saved)
         }
         tx[3] = Board.read(MBX_GATE)
         tx[7] = Board.read(TIMER_F) - start
-        if scene != 0 && tx[0] == 0 && tx[3] == saved {
-            tx[0] = triangle_capture(mut tx, scene, mut shot)
+        if tx[0] == 0 && tx[3] == saved {
+            if index == 1 { tx[0] = triangle_capture(mut tx, scene, mut shot) }
+            if index >= 2 { tx[0] = bench_verify(mut tx, cpu, scene, index) }
         }
     }
-    if scene == 0 { 44 } else { 64 }
+    if index == 0 { 44 } else { 64 }
 }

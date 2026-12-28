@@ -222,17 +222,21 @@ setup_received:
     bl memory_report
     b transmit
 probe_mbx:
+    ldr r0, =mbx_cpu
+    ldr r1, =40960
+    ldr r2, =mbx_sprite
+    mov r3, #16384
+    push {r0-r3, r12}
+    ldr r0, =snapshot
+    ldr r1, =4098
+    uxth r2, r7                @ Validated fixed probe index
+    push {r0-r2}
     ldr r0, =usb_tx
     mov r1, #16
     ldr r2, =mbx_scratch
-    uxth r3, r7                @ Validated index: copy (0) or triangle (1)
-    cmp r3, #0
-    ldrne r3, =mbx_scene
-    ldr r7, =snapshot
-    ldr r12, =4098
-    push {r7, r12}
+    ldr r3, =mbx_scene
     bl mbx_report
-    add sp, sp, #8
+    add sp, sp, #32
     b transmit
 storage:
     ldr r0, =map_state
