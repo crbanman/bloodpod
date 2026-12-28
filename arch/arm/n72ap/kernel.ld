@@ -96,6 +96,10 @@ SECTIONS {
         . += 8;
         bss_end = .;
         . += LENGTH(display);
+        /* A triangle replaces the current screenshot. Keep the first
+           4098 words for its capture and align the GPU workspace. */
+        mbx_scene = ALIGN(snapshot + 8 + 16K, 4K);
+        ASSERT(mbx_scene + 28K <= ., "MBX workspace exceeds snapshot")
         snapshot_words = ABSOLUTE((. - snapshot) / 4);
         transfer_banks = .;
         . += 2 * 256K;

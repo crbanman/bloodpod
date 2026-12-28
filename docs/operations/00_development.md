@@ -257,6 +257,7 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py display --seconds 5` | Check LCD state and measure paints and observed page flips |
 | `python3 tools/bloodpod.py display --bench` | Time full-frame fills, copies and a 64 × 64 patch offscreen |
 | `python3 tools/bloodpod.py gpu` | Briefly clock and reset the iPod’s MBX Lite, verify an offscreen 16 × 16 copy and check clock restoration |
+| `python3 tools/bloodpod.py gpu --triangle build/triangle.png` | Render a 64 × 64 triangle in private RAM, verify all pixels and save the GPU output |
 | `python3 tools/bloodpod.py idle --seconds 5` | Measure interrupt rate, time around WFI and use of the system clock divider |
 | `python3 tools/bloodpod.py timer` | Read the idle mode, IRQ count, completed waits and last timer latch |
 | `python3 tools/bloodpod.py brightness` | Read preferred and verified backlight levels and screen sleep status |
@@ -322,6 +323,12 @@ For a root-only USB node, use `sudo python3 -I tools/bloodpod.py screenshot - > 
 to write the PNG as your user. The screen keeps updating during transfer.
 A new capture replaces the previous one, so run one at a time. Screenshots
 require a responsive kernel. Photograph a halted panic screen instead.
+
+Run `gpu --triangle` between screenshot downloads. It replaces the saved
+capture and leaves the display alone. Expect 1,152 red pixels, zero
+mismatches and the original clock gates. Use `--triangle -` to send
+the PNG to stdout. The probe time includes reset and setup, and excludes
+triangle validation and USB download.
 
 Use `display` alone for the latest paint timings. Paint time excludes the
 wait for the panel. The flip rate counts new images, so an untouched Home

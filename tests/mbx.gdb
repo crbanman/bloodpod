@@ -114,4 +114,5 @@ check_frame
 end
 check_mbx_copy 10
 check_mbx_copy 0
+source ../tests/triangle.gdb
 set *$gpu_gate = $gpu_saved

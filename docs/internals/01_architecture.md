@@ -80,24 +80,39 @@ and the visible pixels untouched.
 ### MBX Lite
 
 The CPU still paints both pages. The [GPU probe](../../kernel/mbx.blood)
-runs only on USB request 0x7e (value 0x4250, index zero, 44 bytes).
+runs only on USB request 0x7e (value 0x4250).
 It owns the three [MBX gates](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/clk/clk-s5l8720-gate.c)
 only for that request. Enter at full speed with all three gated, switch
 them together and restore the saved word before idle can slow the bus.
 Partial switching can hang the chip.
 
 After checking the [two power-on signatures and resetting the core](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/mbx/apple-mbx-core.c#L566-L619),
-use 16 KiB of private RAM for two GPU page tables and two 32 × 32
-ARGB8888 surfaces. Only GPU pages 1 and 2 map to RAM. Drain CPU writes
-before enabling GPU translation. Submit a fixed [2D copy](https://github.com/n72-linux/n72-gles/blob/main/src/be_mbx.c#L506-L523)
-of the top-left 16 × 16 pixels and poll for a fresh completion with
-the GPU's VIC line masked. Verify the source, copied pixels and remaining
-destination, then reset the GPU. USB cannot choose addresses or commands.
+install two private GPU page tables. Keep page zero and unused entries
+invalid. Drain CPU writes before enabling translation and before submitting
+work. Keep the GPU's VIC line masked, poll for fresh completion, acknowledge
+it and reset the core before releasing the clocks. USB cannot supply GPU
+addresses or commands. Neither probe maps the live display.
 
-The reply contains the result, three gate readings, both IDs, raw revision,
-elapsed microseconds and three status readings. All fields are little-endian
-32-bit words. The test unit reports revision zero. Use both signatures and
-the pixel check to establish that the GPU works.
+- Index 0 (44 bytes) maps GPU pages 1 and 2 to two 32 × 32 ARGB8888
+  surfaces. The fixed [2D copy](https://github.com/n72-linux/n72-gles/blob/main/src/be_mbx.c#L506-L523)
+  covers the top-left 16 × 16 pixels. Check the source, copy and untouched
+  destination pixels.
+- Index 1 (64 bytes) replaces the previous screenshot. The
+  [triangle probe](../../kernel/triangle.blood) borrows six pages of its
+  workspace for objects and tile lists, a 64 × 64 target and a trailing
+  guard. All 32 tiles point to one [object list](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/mbx/apple-mbx-job.c#L174-L213).
+  Blood supplies three screen-space vertices directly to the rasterizer.
+  The GPU clears the background and draws the triangle without vertex
+  firmware. After restoring clocks, check the two guard words and every
+  RGB pixel against the triangle edges at pixel centers. Only a verified
+  frame gets a capture ID. Each word encodes a single pixel for request 0x56.
+
+Both replies start with eight little-endian 32-bit words giving the result,
+three gate readings, both IDs, raw revision and elapsed microseconds through
+clock restoration. The test unit reports revision zero. The copy appends
+initial, completion and acknowledged status. The triangle appends completion
+status, center and corner RGB, mismatch count, capture ID, word count,
+accent pixel count and acknowledged status.
 
 ## RAM and stacks
 

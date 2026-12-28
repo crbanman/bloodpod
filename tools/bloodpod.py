@@ -517,26 +517,42 @@ class DisplaySample(NamedTuple):
     time_us: int
 
 
-def gpu(fd):
+def gpu(fd, triangle=None):
     status(fd)
-    result, before, active, after, lo, hi, revision, elapsed, start, done, ack = struct.unpack(
-        "<11I", control(fd, 0x7e, 0x4250, 0, 44))
+    index, count = (0, 11) if triangle is None else (1, 16)
+    report = struct.unpack(f"<{count}I", control(fd, 0x7e, 0x4250, index, 4 * count))
+    result, before, active, after, lo, hi, revision, elapsed = report[:8]
     gates = f"gates {before:08X} -> {active:08X} -> {after:08X}"
     ids = f"IDs {lo:08X} {hi:08X}"
-    events = f"2D status {start:08X} -> {done:08X} -> {ack:08X}"
+    if triangle is None:
+        start, done, ack = report[8:]
+        events = f"2D status {start:08X} -> {done:08X} -> {ack:08X}"
+        valid = not start & 0xff0400 and done & 0x400 and not ack & 0x400
+        label = "16x16 offscreen copy"
+    else:
+        done, center, corner, mismatches, token, words, red, ack = report[8:]
+        events = f"3D status {done:08X}  {red} red pixels  {mismatches} mismatches"
+        valid = (done & 0x26c == 0x4c and not ack & 0x4c and center != corner
+                 and not mismatches and 1 <= token <= 0xffff and words == 4096 and red == 1152)
+        label = "64x64 offscreen triangle"
     if before != after:
         sys.exit(f"MBX clock restore failed, {gates}")
     if result:
         errors = {1: "clock busy or divided", 2: "clock enable failed", 3: "unexpected IDs",
                   4: "wrapper reset timeout", 5: "lost response after reset",
                   6: "2D engine busy", 7: "2D timeout", 8: "2D completion stuck",
-                  9: "GPU MMU timeout", 10: "offscreen copy mismatch"}
+                  9: "GPU MMU timeout", 10: "offscreen copy mismatch",
+                  11: "3D engine busy", 12: "render failed", 13: "3D completion stuck",
+                  14: "triangle mismatch", 15: "guard overwritten"}
         sys.exit(f"MBX probe failed ({errors.get(result, result)}), {ids}, {gates}, {events}")
     if (before & 0xe0 != 0xe0 or active != before ^ 0xe0 or (lo, hi) != (0xff, 0xffff)
-            or start & 0xff0400 or not done & 0x400 or ack & 0x400):
+            or not valid):
         sys.exit(f"Invalid MBX report, {ids}, {gates}, {events}")
+    if triangle is not None:
+        write_output(triangle, capture_png(fd, 64, 64, token, words))
     print(f"PowerVR MBX Lite  revision {revision:08X}  {ids}\n"
-          f"16x16 offscreen copy verified  {events}\n{gates}  probe {elapsed} us")
+          f"{label} verified  {events}\n{gates}  probe {elapsed} us",
+          file=sys.stderr if triangle == "-" else sys.stdout)
 
 
 def motion(fd):
@@ -958,6 +974,10 @@ def screenshot(fd):
             not 1 <= token <= 0xffff or not 1 <= words <= width * height):
         sys.exit("Invalid BloodPod screenshot header")
 
+    return capture_png(fd, width, height, token, words)
+
+
+def capture_png(fd, width, height, token, words):
     # Bounds-check each run before expanding it, including across row edges.
     pixels = bytearray()
     expected = width * height * 3
@@ -1100,7 +1120,8 @@ def arguments(argv=None):
     measure.add_argument("--seconds", type=bounded(1, 60), default=5)
     commands.add_parser("brightness", help="show preferred and verified backlight levels")
     commands.add_parser("motion", help="read the foreground accelerometer sample and sensor state")
-    commands.add_parser("gpu", help="verify a 16x16 offscreen copy on the iPod GPU and restore its clocks")
+    probe = commands.add_parser("gpu", help="verify an offscreen GPU copy and restore its clocks")
+    probe.add_argument("--triangle", metavar="PNG", help="instead render a triangle and save it to a path or -")
     commands.add_parser("battery", help="show voltage, estimated capacity and charger status")
     commands.add_parser("screenshot").add_argument("output", help="PNG path, or - for stdout")
     ram = commands.add_parser("ram", help="manage named files on the volatile RAM disk")
@@ -1240,7 +1261,7 @@ def main():
         elif command == "motion":
             motion(handle)
         elif command == "gpu":
-            gpu(handle)
+            gpu(handle, options.triangle)
         elif command == "battery":
             battery(handle)
         elif command == "timer":

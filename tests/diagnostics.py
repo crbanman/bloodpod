@@ -527,3 +527,23 @@ for after, done, error in ((0x1ff, 0x400, None), (0x11f, 0x400, "restore failed"
             else:
                 assert error is None and "revision 12345678" in out.getvalue()
         scope["control"].assert_called_once_with(None, 0x7e, 0x4250, 0, 44)
+
+# A complete 3D event with a bad count, stuck acknowledgement or invalid
+# capture must never be published, even when the kernel reports success.
+triangle = [0, 0x1ff, 0x11f, 0x1ff, 0xff, 0xffff, 0, 42, 0x4c, 0xff4258, 0x0a0a0a, 0, 9, 4096, 1152, 0]
+for field, value in ((8, 0x40), (11, 1), (12, 0), (13, 4097), (14, 1151), (15, 4), (0, 0)):
+    report = triangle.copy()
+    report[field] = value
+    usb = Mock(return_value=struct.pack("<16I", *report))
+    with patch.dict(gpu.__globals__, status=Mock(), control=usb, capture_png=Mock(return_value=b"PNG"),
+                    write_output=Mock()) as scope, contextlib.redirect_stdout(io.StringIO()):
+        try:
+            gpu(None, "output.png")
+        except SystemExit as exc:
+            assert field != 0 and "Invalid MBX" in str(exc)
+            scope["write_output"].assert_not_called()
+        else:
+            assert field == 0
+            scope["capture_png"].assert_called_once_with(None, 64, 64, 9, 4096)
+            scope["write_output"].assert_called_once_with("output.png", b"PNG")
+        usb.assert_called_once_with(None, 0x7e, 0x4250, 1, 64)

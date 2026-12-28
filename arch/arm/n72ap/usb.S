@@ -225,7 +225,14 @@ probe_mbx:
     ldr r0, =usb_tx
     mov r1, #16
     ldr r2, =mbx_scratch
+    uxth r3, r7                @ Validated index: copy (0) or triangle (1)
+    cmp r3, #0
+    ldrne r3, =mbx_scene
+    ldr r7, =snapshot
+    ldr r12, =4098
+    push {r7, r12}
     bl mbx_report
+    add sp, sp, #8
     b transmit
 storage:
     ldr r0, =map_state

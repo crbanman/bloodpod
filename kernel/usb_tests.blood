@@ -143,7 +143,7 @@ test "MBX probe requires a configured idle endpoint and an exact fixed request" 
     let params = 44u32 << 16
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 0) == 0xffffffff)
     log[0] = 1
-    for invalid in [params+1, params-65536, params+65536] {
+    for invalid in [params+1, params-65536, params+65536, 0x400000, 0x400002, 0x3f0001] {
         assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, invalid, 0) == 0xffffffff)
     }
     log[AUDIO] = 1
@@ -151,4 +151,11 @@ test "MBX probe requires a configured idle endpoint and an exact fixed request" 
     log[AUDIO] = 0
     assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, params, 42) == 0x90000)
     assert(log[15] == 42)
+    shot[1] = 8
+    log[USER_REPORT] = RUNNING
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, 0x400001, 43) == 0xffffffff)
+    assert(shot[1] == 8)
+    log[USER_REPORT] = 0
+    assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], request, 0x400001, 44) == 0x90000)
+    assert(shot[1] == 0 && log[15] == 44)
 }

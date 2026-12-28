@@ -101,9 +101,10 @@ pub fn usb_setup(
         return 32
     }
     let pinned = log[AUDIO] != 0 || log[AUDIO + 1] == DMA_STUCK
-    if request == 0x42507ec0 && params == 0x2c0000 {
+    if request == 0x42507ec0 && (params == 0x2c0000 || params == 0x400001) {
         if pinned || log[USER_REPORT] == RUNNING { return stall }
         log[15] = now
+        if index == 1 { shot[1] = 0 }
         return 0x90000
     }
     if request == 0x42507dc0 && params == 0x1c0000 {

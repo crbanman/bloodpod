@@ -1,0 +1,128 @@
+// GPU offsets within the page-aligned workspace. A 64x64 target needs
+// eight columns and four rows of 8x16 tiles. Nothing aliases scanout.
+priv const SCENE_PAGES: u32 = 7
+priv const PARAMETERS: u32 = 0x1000
+priv const REGIONS: u32 = 0x1400
+priv const TARGET: u32 = 0x2000 // four pages
+priv const TILES: u32 = (3 << 20) | (3 << 10) | 0xe1
+
+priv const RENDER_DONE: u32 = 0x4c
+priv const RENDER_ERROR: u32 = 0x220
+priv const OBJECT_LIST: u32 = 0xd4
+
+// Both objects use raw IEEE 754 words for XY, depth and reciprocal W.
+// The background is a triangle covering the viewport. The object list
+// starts with a mask, then draws the foreground in screen coordinates.
+priv fn triangle_objects(p: u32) needs { Board } {
+    let one = 0x3f800000u32
+    let span = 0x43000000u32 // 128
+    let dark = 0xff000000 | BACKGROUND
+    let clear = [0xe0000000u32, 0x22200e80, 0, 0, span, 0, 0, span,
+        one, one, one, one, one, one, dark, dark, dark]
+    let mask = [0x22206f80u32, 0xbf800000, 0xbf800000, 0xbf800000,
+        0xbf800000, 0xbf800000, 0xbf800000, one, one, one]
+    let red = 0xff000000 | ACCENT
+    let z = 0x3f000000u32
+    let obj = [0xe0000000u32, 0x22200e80,
+        0x42000000, 0x41000000, // (32, 8)
+        0x41000000, 0x42600000, // (8, 56)
+        0x42600000, 0x42600000, // (56, 56)
+        z, z, z, one, one, one, red, red, red]
+    // The renderer and list entries address objects by word offset.
+    for i in 0u32..17 {
+        Board.write(p + 4*(0x1a+i), clear[i])
+        Board.write(p + 4*(0x40+i), obj[i])
+    }
+    for i in 0u32..10 { Board.write(p + 4*(0x2b+i), mask[i]) }
+    Board.write(p + OBJECT_LIST, 0x4000002b)
+    Board.write(p + OBJECT_LIST + 4, 0x40800040)
+    Board.write(p + OBJECT_LIST + 8, 0xf0000000)
+}
+
+priv fn triangle_prepare(scene: u32) needs { Board } {
+    triangle_objects(scene + PARAMETERS)
+    for i in 0u32..4096 { Board.write(scene + TARGET + 4*i, MBX_GUARD) }
+    Board.write(scene + TARGET - 4, MBX_GUARD)
+    Board.write(scene + TARGET + 16384, MBX_GUARD)
+    for i in 0u32..32 {
+        let tile = (i%8) | ((i/8) << 8)
+        let end = if i == 31 { 0x80000000u32 } else { 0 }
+        Board.write(scene + REGIONS + 8*i, tile | end)
+        Board.write(scene + REGIONS + 8*i + 4, PARAMETERS + OBJECT_LIST)
+    }
+    Board.drain()
+}
+
+priv fn triangle_render() needs { Board } {
+    Board.write(MBX + 0x85c, TILES | 0x200) // Explicit tile list
+    Board.write(MBX + 0x650, 6) // ARGB8888
+    Board.write(MBX + 0x654, 63 << 16)
+    Board.write(MBX + 0x658, 63 << 16)
+    Board.write(MBX + 0x65c, TARGET)
+    Board.write(MBX + 0x660, 64) // Pitch in pixels
+    Board.write(MBX + 0x60c, PARAMETERS)
+    Board.write(MBX + 0x6ec, 1)
+    Board.write(MBX + 0x608, REGIONS)
+    Board.write(MBX + 0x610, 0x30000)
+    Board.write(MBX + 0x614, 0x1e3ce508)
+    Board.write(MBX + 0x618, 0x1e3ce508)
+    Board.write(MBX + 0x61c, 0x20007)
+    Board.write(MBX + 0x63c, 0)
+    Board.write(MBX + 0x644, 0)
+    Board.write(MBX + 0x648, 1)
+    Board.write(MBX + 0x64c, 0)
+    Board.write(MBX + 0x674, 0)
+    Board.write(MBX + 0x6d0, 1)
+    Board.write(MBX + 0x6dc, 0x3f800001)
+    Board.write(MBX + 0x860, 0x30007)
+    Board.write(MBX + 0x66c, 0x02613098)
+    Board.write(MBX + 0x670, 0x03f79a00)
+    Board.write(MBX + 0x678, 0x00032ecc)
+    Board.write(MBX + 0x6d8, 0x0100001a) // Solid background at word 0x1a
+    Board.write(MBX + 0x680, 1)
+}
+
+@overflow(wrap)
+priv fn mbx_triangle(mut tx: [u32], scene: u32) -> u32 needs { Board } {
+    triangle_prepare(scene)
+    tx[8] = Board.read(MBX + 0x12c)
+    if tx[8] & (0xff0000 | RENDER_DONE | RENDER_ERROR) != 0 { return 11 }
+    let start = Board.read(TIMER_F)
+    triangle_render()
+    for _ in 0..100_000 {
+        let status = Board.read(MBX + 0x12c)
+        tx[8] = status
+        if status & RENDER_ERROR != 0 { return 12 }
+        if status & RENDER_DONE == RENDER_DONE {
+            Board.write(MBX + 0x134, RENDER_DONE)
+            tx[15] = Board.read(MBX + 0x12c)
+            return if tx[15] & RENDER_DONE == 0 { 0 } else { 13 }
+        }
+        if Board.read(TIMER_F) - start >= 10_000 { break }
+    }
+    12
+}
+
+// Evaluate the two sloping edges at pixel centers in half-pixel units.
+priv fn triangle_color(x: u32, y: u32) -> u32 {
+    let dx = if x < 32 { 63 - 2*x } else { 2*x - 63 }
+    if y < 56 && 2*dx + 16 < 2*y + 1 { ACCENT } else { BACKGROUND }
+}
+
+priv fn triangle_capture(mut tx: [u32], scene: u32, mut shot: [u32]) -> u32 needs { Board } {
+    if Board.read(scene + TARGET - 4) != MBX_GUARD ||
+        Board.read(scene + TARGET + 16384) != MBX_GUARD { return 15 }
+    for i in 0u32..4096 {
+        let rgb = Board.read(scene + TARGET + 4*i) & 0xffffff
+        shot[2+i] = rgb
+        if rgb != triangle_color(i%64, i/64) { tx[11] += 1 }
+        if rgb == ACCENT { tx[14] += 1 }
+    }
+    tx[9] = shot[2+32*64+32]
+    tx[10] = shot[2]
+    if tx[11] != 0 { return 14 }
+    publish_capture(mut shot, 4096)
+    tx[12] = shot[0]
+    tx[13] = shot[1]
+    0
+}

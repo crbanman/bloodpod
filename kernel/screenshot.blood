@@ -1,3 +1,8 @@
+priv fn publish_capture(mut shot: [u32], words: u32) {
+    shot[0] = if shot[0] == 0xffff { 1 } else { shot[0] + 1 }
+    shot[1] = words
+}
+
 // USB setup runs between draws. Freeze the whole frame before returning
 // the ID so no later packet can pick up a different marker or timer.
 // Each word stores (run length - 1) in X and preserves the 24 RGB bits.
@@ -16,8 +21,7 @@ priv fn capture(frame: [u32], mut shot: [u32], mut tx: [u32]) -> u32 {
         }
     }
     shot[count + 2] = run
-    shot[0] = if shot[0] == 0xffff { 1 } else { shot[0] + 1 }
-    shot[1] = count + 1
+    publish_capture(mut shot, count + 1)
     tx[0] = 0x31535042 // BPS1
     tx[1] = (480 << 16) | 320
     tx[2] = shot[0]
