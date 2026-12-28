@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.22"
-    members: ["services", "console", "dashboard", "system", "stats", "flux", "ink", "touch", "tilt", "surge", "suture", "arena", "fpu", "poly"]
+    members: ["services", "console", "dashboard", "system", "stats", "flux", "ink", "touch", "tilt", "surge", "suture", "arena", "fpu", "poly", "synth"]
 }

@@ -105,6 +105,8 @@ SECTIONS {
         gpu_scene = .;
         . += 3080 * 4;
         gpu_words = ABSOLUTE((. - gpu_scene) / 4);
+        audio_stream = .;
+        . += 16 * 4;
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
@@ -144,6 +146,10 @@ SECTIONS {
         mbx_work = .;
         ASSERT((mbx_work & 0xfff) == 0, "MBX work buffer requires page alignment")
         . += 64K;
+        /* Uncached 2 x 256-frame stereo 16-bit PCM circular DMA ring. */
+        . = ALIGN(16);
+        audio_ring = .;
+        . += 512 * 4;
         /* Put table alignment padding before user memory, keeping it
            privileged. The guard separates workspace and descending stack. */
         . = ALIGN(. + user_words * 4 + 4K, 16K) - user_words * 4 - 4K;

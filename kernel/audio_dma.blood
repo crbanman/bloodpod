@@ -30,6 +30,22 @@ priv fn pcm_links(
     bank[2] / 4
 }
 
+// Two-entry circular PL080 ping-pong ring (2 x 256 stereo 16-bit frames = 10.67 ms/half
+// at 24 kHz). Hardware loops lli[0] <-> lli[1] continuously without CPU intervention.
+priv fn stream_links(mut links: [u32], ring_phys: u32, base: u32) -> u32 {
+    if links.len < 8 || ring_phys == 0 || (ring_phys & 15) != 0 || (base & 15) != 0 { return 0 }
+    let beats = STREAM_HALF_FRAMES * 2
+    links[0] = ring_phys
+    links[1] = I2S0 + 0x10
+    links[2] = (base + 16) | 1
+    links[3] = 0x17249000 | beats
+    links[4] = ring_phys + STREAM_HALF_FRAMES * 4
+    links[5] = I2S0 + 0x10
+    links[6] = base | 1
+    links[7] = 0x17249000 | beats
+    STREAM_HALF_FRAMES * 2
+}
+
 priv fn pin_mode(bank: u32, pin: u32) -> u32 needs { Board } {
     let reg = GPIO + bank * 32
     let mode = (Board.read(reg) >> (pin * 4)) & 15

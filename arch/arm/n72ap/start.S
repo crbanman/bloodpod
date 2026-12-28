@@ -207,9 +207,14 @@ poll_usb:
     ldr r1, [r0]
     cmp r1, #0
     beq poll_power
-    ldr r1, =AUDIO_WORDS
-    ldr r2, =transfer_state
-    mov r3, #9
+    ldr r10, =audio_ring
+    mov r11, #0
+    push {r10, r11}            @ ring_phys + alignment pad
+    mov r11, #512
+    push {r10, r11}            @ audio_ring slice
+    ldr r10, =audio_stream
+    mov r11, #16
+    push {r10, r11}            @ audio_stream slice
     ldr r10, =transfer_banks
     ldr r11, =backlight_state
     ldr r12, =LIGHT_WORDS
@@ -218,8 +223,11 @@ poll_usb:
     str r10, [sp, #12]         @ Physical address of the identity-mapped links
     ldr r11, =LINK_WORDS
     push {r10, r11}
+    ldr r1, =AUDIO_WORDS
+    ldr r2, =transfer_state
+    mov r3, #9
     bl audio_poll
-    add sp, sp, #24
+    add sp, sp, #48
 poll_power:
     ldr r0, =battery_state
     ldr r1, =BATTERY_WORDS
@@ -261,6 +269,24 @@ poll_power:
     mov r5, r0
     tst r5, #2
     bne restart
+    ldr r10, =audio_stream
+    mov r11, #16
+    push {r10, r11}
+    ldr r10, =audio_state
+    ldr r11, =AUDIO_WORDS
+    push {r10, r11}
+    ldr r10, =diagnostics
+    ldr r2, =deck_state
+    sub r11, r2, r10
+    lsr r11, r11, #2
+    push {r10, r11}
+    ldr r0, =event_state
+    ldr r1, =STATE_WORDS
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl audio_stream_check
+    add sp, sp, #24
+    orr r5, r5, r0
     ldr r10, =active_space
     mov r11, #8
     push {r10, r11}
@@ -334,6 +360,16 @@ poll_power:
     ldr r3, =DECK_WORDS
     bl gpu_snapshot
     add sp, sp, #8
+    ldr r10, =active_space
+    ldr r0, =audio_stream
+    mov r1, #16
+    push {r0, r1}
+    ldr r0, [r10, #8]          @ app data_phys
+    ldr r1, [r10, #12]         @ abi_words
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl audio_stream_snapshot
+    add sp, sp, #8
 run_app_slice:
     ldr r10, =active_space
     mov r0, r6                 @ 1=fresh, 2=resume
@@ -371,6 +407,24 @@ run_app_slice:
     add sp, sp, #64
     and r1, r0, #1
     orr r5, r5, r1
+    cmp r1, #0
+    beq after_app
+    ldr r10, =audio_ring
+    mov r11, #512
+    push {r10, r11}
+    ldr r10, =audio_stream
+    mov r11, #16
+    push {r10, r11}
+    ldr r10, =audio_state
+    ldr r11, =AUDIO_WORDS
+    push {r10, r11}
+    ldr r12, =active_space
+    ldr r0, [r12, #8]          @ data_phys
+    ldr r1, [r12, #12]         @ abi_words
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl audio_stream_submit
+    add sp, sp, #24
 after_app:
     bl files_turn
     orr r5, r5, r0

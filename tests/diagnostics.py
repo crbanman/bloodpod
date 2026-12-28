@@ -361,6 +361,10 @@ with patch.dict(play.__globals__, control=audio_packet, transfer_info=lambda fd:
     play(None, arguments(["play", "--tone"]))
     assert "tap PLAY SOUND" in output.getvalue()
 
+    audio_states = iter([(10, 0, 0xffffffff, 0, 0x69, 512, 1_234_567, 0)])
+    play(None, arguments(["audio"]))
+    assert "phase 10  stream-silent  codec 69  512 frames" in output.getvalue()
+
 
 def storage_packet(fd, request, value, index, size):
     if request == 0x51:

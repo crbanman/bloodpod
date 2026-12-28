@@ -1,0 +1,55 @@
+// Real-time 24 kHz stereo 16-bit PCM circular DMA audio streaming service.
+// Apps with the Audio grant write 256 packed stereo frames into page[11780..12035]
+// (10.67 ms latency per half-buffer) when Audio.need(page) is true.
+pub const AUDIO_MAGIC: u32 = 0x41554431
+pub const AUDIO_OFFSET: u32 = 11776
+pub const AUDIO_FRAMES: u32 = 256
+pub const AUDIO_RATE: u32 = 24000
+
+pub const AUDIO_IDLE: u32 = 0
+pub const AUDIO_WARMING: u32 = 1
+pub const AUDIO_SPEAKER: u32 = 2
+pub const AUDIO_HEADPHONES: u32 = 3
+pub const AUDIO_MUTED: u32 = 4
+
+pub service Audio {
+    fn need(page: [u32]) -> bool;
+    fn status(page: [u32]) -> u32;
+    fn blocks(page: [u32]) -> u32;
+    fn keep_alive(mut page: [u32], audible: bool);
+    fn begin_block(mut page: [u32], audible: bool);
+    fn write_frame(mut page: [u32], index: u32, left: i32, right: i32);
+    fn stop(mut page: [u32]);
+}
+
+priv fn clamp_s16(v: i32) -> u32 {
+    let c = if v > 32767 { 32767 } else if v < -32768 { -32768 } else { v }
+    c.to_u32() & 0xffff
+}
+
+pub layer Audio.Page: Audio {
+    fn need(page: [u32]) -> bool { page[23] != 0 }
+    fn status(page: [u32]) -> u32 { page[24] }
+    fn blocks(page: [u32]) -> u32 { page[25] }
+    fn keep_alive(mut page: [u32], audible: bool) {
+        if page.len < (AUDIO_OFFSET + 4).to_u64() { return }
+        page[AUDIO_OFFSET] = AUDIO_MAGIC
+        page[AUDIO_OFFSET + 1] = if audible { 1 } else { 0 }
+        page[AUDIO_OFFSET + 2] = 0
+        page[AUDIO_OFFSET + 3] = 0
+    }
+    fn begin_block(mut page: [u32], audible: bool) {
+        if page.len < (AUDIO_OFFSET + 4 + AUDIO_FRAMES).to_u64() { return }
+        page[AUDIO_OFFSET] = AUDIO_MAGIC
+        page[AUDIO_OFFSET + 1] = (if audible { 1 } else { 0 }) | 2
+        page[AUDIO_OFFSET + 2] = 0
+        page[AUDIO_OFFSET + 3] = 0
+    }
+    fn write_frame(mut page: [u32], index: u32, left: i32, right: i32) {
+        if index >= AUDIO_FRAMES || page.len < (AUDIO_OFFSET + 4 + AUDIO_FRAMES).to_u64() { return }
+        page[AUDIO_OFFSET + 4 + index] = clamp_s16(left) | (clamp_s16(right) << 16)
+    }
+    fn stop(mut page: [u32]) {
+        if page.len > AUDIO_OFFSET.to_u64() { page[AUDIO_OFFSET] = 0 }
+    }
+}

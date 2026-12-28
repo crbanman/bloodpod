@@ -14,7 +14,7 @@ priv fn prepare_audio(mut s: [u32], offset: u32, id: u32, speaker: bool) {
 }
 
 priv fn sound_control(mut s: [u32], play: bool) -> u32 {
-    if s[2] == 0 || s[3] == 0 || s[1] == DMA_STUCK { return 0 }
+    if s[2] == 0 || s[2] == STREAM_ID || s[3] == 0 || s[1] == DMA_STUCK { return 0 }
     if s[0] == 0 && play {
         let id = s[2]
         prepare_audio(mut s, 0, id, true)
@@ -68,20 +68,49 @@ priv fn codec_step(mut s: [u32]) -> u32 needs { Board } {
 }
 
 // State 1 checks ownership, 2–6 start clocks and the muted DAC, 7–9
-// enable the speaker, 10–11 transfer and drain, 12–15 stop and mute.
+// enable speaker (or skip amp for headphones in circular stream mode),
+// 10–11 transfer and drain, 12–15 stop and mute.
 @overflow(wrap)
-priv fn audio_step(mut s: [u32], links: [u32], now: u32) -> u32 needs { Board } {
+priv fn audio_step(
+    mut s: [u32], links: [u32], now: u32, mut st: [u32], mut ring: [u32], ring_phys: u32,
+    i2c_ready: bool,
+) -> u32 needs { Board } {
     let phase = s[0]
     let age = now - s[8]
+    let streaming = s[2] == STREAM_ID
+    if streaming && st[ST_WANT] == 0 && phase < PLAYING {
+        if phase <= 6 || s[3] == 0 { return 1 }
+        s[0] = 12
+        return 0
+    }
     if phase == 1 || phase == 7 {
-        let plug = jack_status(pmu_step(0, 0))
-        if plug != 0 { return plug }
+        let pmu = pmu_step(0, 0)
+        if streaming {
+            if pmu >= PMU_ERROR { return 7 }
+            st[ST_HEADPHONE] = if pmu & 4 != 0 { 1 } else { 0 }
+        } else {
+            let plug = jack_status(pmu)
+            if plug != 0 { return plug }
+        }
         if phase == 1 {
             let fault = audio_open(mut s)
             if fault != 0 { return fault }
         } else if s[3] == 0 {
             audio_start(mut s, links)
             s[0] = PLAYING
+            if streaming {
+                st[ST_PLAY_HALF] = 0
+                st[ST_WRITE_HALF] = 1
+                st[ST_NEED] = 1
+                st[ST_FILLED] = 0
+                st[ST_STATUS] = ST_MUTED
+            }
+            return 0
+        } else if streaming && st[ST_HEADPHONE] != 0 {
+            // Headphones plugged in: keep the LM48821 speaker amplifier off and
+            // skip phase 8 so only the CS42L58 headphone output drives the jack.
+            Board.write(FSEL, 0xe020f)
+            s[0] = 9
             return 0
         } else {
             Board.write(FSEL, 0xe020e)
@@ -108,6 +137,27 @@ priv fn audio_step(mut s: [u32], links: [u32], now: u32) -> u32 needs { Board } 
     } else if phase == PLAYING {
         s[6] = now - s[17]
         if Board.read(DMA0 + 0x18) & 1 != 0 { return 8 }
+        if streaming {
+            stream_advance(mut st, mut ring, ring_phys, Board.read(CHANNEL))
+            if st[ST_WANT] == 0 {
+                if s[3] == 0 { return 1 }
+                s[0] = 12
+                return 0
+            }
+            if age >= 10_000 && i2c_ready {
+                s[8] = now
+                let pmu = pmu_step(0, 0)
+                if pmu >= PMU_ERROR { return 7 }
+                let hp = if pmu & 4 != 0 { 1u32 } else { 0u32 }
+                if hp != st[ST_HEADPHONE] {
+                    // Jack state changed live: ramp down cleanly before switching output.
+                    st[ST_WANT] = 0
+                    if s[3] == 0 { return 1 }
+                    s[0] = 12
+                }
+            }
+            return 0
+        }
         if Board.read(DMA0 + 0x14) & 1 == 0 {
             if s[6] >= s[5] * 1000 / 24 + 100_000 {
                 s[7] = Board.read(CHANNEL + 12)
@@ -126,7 +176,8 @@ priv fn audio_step(mut s: [u32], links: [u32], now: u32) -> u32 needs { Board } 
         if status >= PMU_ERROR { return 7 }
         if status & 0x40 != 0 { s[7] = status; return 12 }
     } else if phase == 12 {
-        if s[3] != 0 && i2c_byte(AMP, 4, COMMAND_ONLY) != 0 { return 7 }
+        if s[3] != 0 && !(streaming && st[ST_HEADPHONE] != 0) &&
+            i2c_byte(AMP, 4, COMMAND_ONLY) != 0 { return 7 }
         Board.write(FSEL, 0xe020f)
     } else if phase == 14 {
         if age < 150_000 { return 0 }
@@ -135,7 +186,16 @@ priv fn audio_step(mut s: [u32], links: [u32], now: u32) -> u32 needs { Board } 
         return 1
     } else {
         let fault = codec_step(mut s)
-        if fault == 0 && phase == 9 && s[0] == PLAYING { audio_start(mut s, links) }
+        if fault == 0 && phase == 9 && s[0] == PLAYING {
+            audio_start(mut s, links)
+            if streaming {
+                st[ST_PLAY_HALF] = 0
+                st[ST_WRITE_HALF] = 1
+                st[ST_NEED] = 1
+                st[ST_FILLED] = 0
+                st[ST_STATUS] = if st[ST_HEADPHONE] != 0 { ST_HEADPHONES } else { ST_SPEAKER }
+            }
+        }
         return fault
     }
     s[0] += 1
@@ -146,20 +206,41 @@ priv fn audio_step(mut s: [u32], links: [u32], now: u32) -> u32 needs { Board } 
 @overflow(wrap)
 pub fn audio_poll(
     mut s: [u32], bank: [u32], mut links: [u32], data: u32, mut light: [u32], base: u32,
+    mut st: [u32], mut ring: [u32], ring_phys: u32,
 ) {
     provide { Board } {
         let now = Board.read(TIMER_F)
-        if now - light[5] < 1000 { return }
         let phase = s[0]
+        let streaming = s[2] == STREAM_ID
+        if streaming && st[ST_WANT] == 0 && phase == 1 {
+            s[0] = 0
+            s[1] = 1
+            st[ST_NEED] = 0
+            st[ST_STATUS] = ST_IDLE
+            return
+        }
+        let i2c_ready = now - light[5] >= 1000
+        // During active circular streaming, poll DMACC0SrcAddr immediately without
+        // waiting for the 1 ms I2C guard so half-buffer flips wake the app right away.
+        if !i2c_ready && !(streaming && phase == PLAYING) { return }
         if phase == 1 {
-            s[5] = pcm_links(mut links, bank, s[2], data, base)
-            if s[5] == 0 { s[1] = 2; s[0] = 0; return }
+            s[5] = if streaming {
+                stream_links(mut links, ring_phys, base)
+            } else {
+                pcm_links(mut links, bank, s[2], data, base)
+            }
+            if s[5] == 0 {
+                s[1] = 2
+                s[0] = 0
+                if streaming { st[ST_STATUS] = 6; st[ST_WANT] = 0 }
+                return
+            }
         }
         let age = now - s[8]
-        let result = audio_step(mut s, links, now)
+        let result = audio_step(mut s, links, now, mut st, mut ring, ring_phys, i2c_ready)
         if phase != s[0] { s[8] = Board.read(TIMER_F) }
         if phase == 1 || phase == 3 || phase == 4 || phase == 6 ||
-            (phase >= 7 && phase <= 9) || (phase == PLAYING && age >= 10_000) ||
+            (phase >= 7 && phase <= 9) || (phase == PLAYING && age >= 10_000 && i2c_ready) ||
             (phase == 11 && age >= 3000) || phase == 12 || phase == 13 || (phase == 14 && age >= 150_000) {
             light[5] = Board.read(TIMER_F)
         }
@@ -167,6 +248,11 @@ pub fn audio_poll(
             if result != 1 && s[7] == 0 { s[7] = phase }
             s[1] = result
             audio_abort(mut s)
+            if streaming {
+                st[ST_NEED] = 0
+                st[ST_WANT] = 0
+                st[ST_STATUS] = if result == 1 { ST_IDLE } else { result + 4 }
+            }
         }
     }
 }

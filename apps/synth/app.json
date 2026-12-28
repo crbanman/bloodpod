@@ -1,0 +1,1 @@
+{"tag":"SYN1", "label":"SYNTH", "needs":["Display", "Input", "Frames", "MultiTouch", "Fullscreen", "Audio"]}

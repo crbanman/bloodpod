@@ -153,9 +153,10 @@ def registered_apps():
 def valid_install(tag, grants, label):
     arena_bits = grants & 0x003f0000
     base = grants & ~0x003f0000
-    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0xfc7
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0x1fc7
             and (not arena_bits or base & 0x400)
             and (not base & 0x800 or (base & 0x140) == 0x140)
+            and (not base & 0x1000 or (base & 0x42) == 0x42)
             and (not base & 0x80 or base & 2)
             and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
 
@@ -461,7 +462,9 @@ def audio_sample(fd):
         raise
     sample = AudioSample(*struct.unpack("<8I", packet))
     if (sample.phase > 15 or sample.result > 13 or sample.speaker > 1
-            or sample.frames > 65536 or sample.upload > 65535 or sample.chip > 255):
+            or sample.frames > 65536
+            or (sample.upload > 65535 and sample.upload != 0xffffffff)
+            or sample.chip > 255):
         sys.exit("Invalid BloodPod audio report")
     return sample
 
@@ -518,9 +521,11 @@ def audio(fd, options):
     results = ("idle", "complete", "invalid PCM bank", "headphones detected", "clock gate failure",
                "hardware busy", "unknown codec", "I2C error", "DMA error", "DMA timeout", "DMA still active",
                "codec readback mismatch", "codec clock error", "audio pin readback mismatch")
-    mode = "speaker" if sample.speaker else "silent"
+    streaming = sample.upload == 0xffffffff
+    mode = ("stream-speaker" if sample.speaker else "stream-silent") if streaming else (
+        "speaker" if sample.speaker else "silent")
     state = f"phase {sample.phase}" if sample.phase else results[sample.result]
-    if sample.speaker and sample.upload and not sample.result and not sample.phase:
+    if not streaming and sample.speaker and sample.upload and not sample.result and not sample.phase:
         state = "ready"
     print(f"Audio {state}  {mode}  codec {sample.chip:02X}  {sample.frames} frames  "
           f"DMA {sample.elapsed} us  detail {sample.detail:08X}")

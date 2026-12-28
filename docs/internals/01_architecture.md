@@ -466,7 +466,8 @@ ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
 Word 7 requests Display (1) and optionally Input (2), Timer (4),
 Frames (64), MultiTouch (128, requires Input), Fullscreen (256), Motion (512),
 Arena (1024, with requested size `1..63` MiB in bits 16–21; `0` defaults
-to 1 MiB) and Gpu (2048, requires Frames and Fullscreen). Apps with [Arena](../../apps/services/arena.blood) receive a
+to 1 MiB), Gpu (2048, requires Frames and Fullscreen) and Audio (4096,
+requires Frames and Input). Apps with [Arena](../../apps/services/arena.blood) receive a
 private, execute-never, write-back cached 1 MiB-section mapping starting at
 virtual `0x40000000` (with base and byte length in snapshot words 19–20).
 The size includes a 56-byte trailer with a space-padded 12-byte label
@@ -657,6 +658,20 @@ halfwords each. Only the final descriptor signals completion. Keep the bank
 pinned until DMA stops. If the channel stays enabled after shutdown, reject
 new playback and publication until reset. The error and reset paths disable
 the amplifier and reset the codec through GPIO even if the bus fails.
+
+Foreground apps with the `Audio` grant (`USE_AUDIO = 4096`, requiring `Frames`
+and `Input`) can drive continuous real-time 24 kHz stereo 16-bit PCM output
+through [kernel/audio_stream.blood](../../kernel/audio_stream.blood) and the
+[Audio service](../../apps/services/audio.blood). Circular streaming programs
+two ping-pong PL080 descriptors looping across an uncached 2 × 256-frame
+(`10.67 ms` per half) `.dma` ring buffer (`audio_ring`). During active playback,
+`audio_poll` tracks `DMACC0SrcAddr` directly to detect half-buffer flips without
+waiting for the 1 ms I²C guard, zeroes a missed half on underrun so stale audio
+never buzzes, and wakes the foreground app via `audio_stream_check` to refill
+the free half at `page[11780..12035]`. Headphone detection (PMU GPIO 2) keeps
+the LM48821 speaker amplifier off when headphones are plugged in and triggers a
+graceful ramp-down if jack state changes live, on app exit, Home, sleep, or
+the power menu.
 
 ## Touch input
 

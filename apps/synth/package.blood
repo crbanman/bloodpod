@@ -1,0 +1,6 @@
+Package {
+    name: "synth"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["synth_main"] }
+}

@@ -415,6 +415,43 @@ if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_poly
     quit 1
 end
 
+# Standalone VFP11 + circular PL080 DMA Synth app: stays silent on open,
+# synthesizes stereo PCM into audio_ring on pad touch, stops on Home, and
+# frees all physical pages on removal.
+set $pool_before_synth = ((unsigned int*)&phys_pool)[1]
+python publish_app(open("synth.app", "rb").read())
+start_app 0
+if $deck[76] != 2 || $shell[15] != 1
+    echo Synth app did not publish a Home tile\n
+    quit 1
+end
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+set $st = (unsigned int*)&audio_stream
+set $ring = (unsigned int*)&audio_ring
+if $st[1] != 0
+    echo Synth started audio before any key was touched\n
+    quit 1
+end
+# Touch pad C4 at (40, 310): synthesizes non-zero PCM into audio_ring and requests stream.
+grid_input 0x00285a40 310 0x01000060
+if $st[0] != 6 || $st[1] != 1 || ($ring[16] == 0 && $ring[32] == 0 && $ring[64] == 0)
+    echo Synth did not synthesize PCM or arm circular audio stream\n
+    quit 1
+end
+grid_input 0x42505d40 0 0x60
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+if $st[1] != 0
+    echo Leaving Synth via Home did not stop circular audio stream\n
+    quit 1
+end
+grid_input 0x59537c40 0x314e 0
+if $shell[15] != 0 || ((unsigned int*)&audio_state)[0] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_synth
+    echo Removing Synth app leaked physical pages or left audio active\n
+    quit 1
+end
+
 # The fullscreen app gets the former Home button, the far corner and
 # every pixel in between. The physical Home key still exits.
 python publish_app(open("touch.app", "rb").read())

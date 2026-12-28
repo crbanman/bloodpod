@@ -1,0 +1,154 @@
+// Continuous circular PL080 DMA audio streaming for USE_AUDIO apps.
+// Uses a 2 x 256-frame (10.67 ms/half @ 24 kHz) stereo 16-bit PCM ping-pong
+// ring in uncached .dma memory. Supports both built-in speaker and headphones.
+priv const STREAM_ID: u32 = 0xffffffff
+priv const AUDIO_MAGIC: u32 = 0x41554431
+priv const AUDIO_PAGE_OFFSET: u32 = 11776
+priv const STREAM_HALF_FRAMES: u32 = 256
+priv const STREAM_RING_WORDS: u32 = STREAM_HALF_FRAMES * 2
+
+priv const ST_OWNER: u32 = 0
+priv const ST_WANT: u32 = 1
+priv const ST_AUDIBLE: u32 = 2
+priv const ST_HEADPHONE: u32 = 3
+priv const ST_PLAY_HALF: u32 = 4
+priv const ST_WRITE_HALF: u32 = 5
+priv const ST_NEED: u32 = 6
+priv const ST_FILLED: u32 = 7
+priv const ST_BLOCKS: u32 = 8
+priv const ST_UNDERRUNS: u32 = 9
+priv const ST_STATUS: u32 = 10
+priv const STREAM_WORDS: u32 = 16
+
+priv const ST_IDLE: u32 = 0
+priv const ST_WARMING: u32 = 1
+priv const ST_SPEAKER: u32 = 2
+priv const ST_HEADPHONES: u32 = 3
+priv const ST_MUTED: u32 = 4
+
+// Advance circular ring tracking from the live PL080 DMACC0SrcAddr pointer.
+// When PL080 crosses into the opposite half, zero the completed half on underrun
+// so stale samples never buzz, then request a fresh 256-frame refill from the app.
+@overflow(wrap)
+priv fn stream_advance(mut st: [u32], mut ring: [u32], ring_phys: u32, src_addr: u32) {
+    let half_bytes = STREAM_HALF_FRAMES * 4
+    let cur_half = if src_addr >= ring_phys + half_bytes { 1u32 } else { 0u32 }
+    if cur_half == st[ST_PLAY_HALF] { return }
+    let finished = st[ST_PLAY_HALF]
+    st[ST_PLAY_HALF] = cur_half
+    st[ST_BLOCKS] += 1
+    if st[ST_FILLED] == 0 {
+        let base = st[ST_WRITE_HALF] * STREAM_HALF_FRAMES
+        for i in 0u32..STREAM_HALF_FRAMES { ring[base + i] = 0 }
+        st[ST_UNDERRUNS] += 1
+    }
+    st[ST_WRITE_HALF] = finished
+    st[ST_FILLED] = 0
+    st[ST_NEED] = 1
+}
+
+// Keep stream ownership synchronized with the visible foreground app.
+// Stop the stream immediately on app exit, Home, sleep, or power menu.
+// Returns 1 if the active USE_AUDIO app needs a 256-frame refill right now.
+@export("audio_stream_check")
+pub fn audio_stream_check(
+    state: [u32], d: [u32], log: [u32], audio: [u32], mut st: [u32],
+) -> u32 {
+    if st.len < STREAM_WORDS.to_u64() { return 0 }
+    let screen = state[5] & SCREEN
+    let app = screen_slot(screen, d[STATS])
+    let spec = foreground_spec(app, d)
+    let visible = app != 0 && spec.grants & USE_AUDIO != 0 && d[APP_RESULT] != TRIAL &&
+        state[5] & PROMPT == 0 && !light_sleeping(log[LIGHT + 2]) &&
+        log[DISPLAY + PANEL_PHASE] == 0
+    if !visible || (st[ST_OWNER] != 0 && st[ST_OWNER] != app) {
+        st[ST_WANT] = 0
+        st[ST_NEED] = 0
+        if audio[0] == 0 && st[ST_OWNER] != app {
+            st[ST_OWNER] = 0
+            st[ST_STATUS] = ST_IDLE
+        }
+        return 0
+    }
+    if st[ST_OWNER] == app && st[ST_NEED] != 0 && audio[0] == PLAYING && audio[2] == STREAM_ID {
+        return 1
+    }
+    0
+}
+
+@export("audio_stream_snapshot")
+pub fn audio_stream_snapshot(mut page: [u32], d: [u32], st: [u32]) {
+    let spec = foreground_spec(d[MAPPED], d)
+    if spec.grants & USE_AUDIO == 0 { return }
+    let owned = st.len >= STREAM_WORDS.to_u64() && st[ST_OWNER] == d[MAPPED]
+    page[23] = if owned { st[ST_NEED] } else { 0 }
+    page[24] = if owned { st[ST_STATUS] } else { ST_IDLE }
+    page[25] = if owned { st[ST_BLOCKS] } else { 0 }
+    if page.len > AUDIO_PAGE_OFFSET.to_u64() { page[AUDIO_PAGE_OFFSET] = 0 }
+}
+
+// Consume a USE_AUDIO app's submitted 256-frame stereo block and start or stop
+// the circular PL080 DMA stream cleanly. Never starts hardware during a trial.
+@export("audio_stream_submit")
+pub fn audio_stream_submit(
+    page: [u32], d: [u32], mut audio: [u32], mut st: [u32], mut ring: [u32],
+) {
+    if st.len < STREAM_WORDS.to_u64() || ring.len < STREAM_RING_WORDS.to_u64() { return }
+    let app = d[MAPPED]
+    let spec = foreground_spec(app, d)
+    if spec.grants & USE_AUDIO == 0 || d[APP_RESULT] == TRIAL ||
+        page.len < (AUDIO_PAGE_OFFSET + 4 + STREAM_HALF_FRAMES).to_u64() { return }
+    if page[AUDIO_PAGE_OFFSET] != AUDIO_MAGIC {
+        if st[ST_OWNER] == app { st[ST_WANT] = 0 }
+        return
+    }
+    let flags = page[AUDIO_PAGE_OFFSET + 1]
+    let audible = flags & 1 != 0
+    let has_samples = flags & 2 != 0
+    let want_audible = if audible { 1u32 } else { 0u32 }
+
+    // If audio hardware is idle, pre-seed the ring and kick off codec + PL080 bring-up.
+    if audio[0] == 0 {
+        if audio[1] == DMA_STUCK {
+            st[ST_OWNER] = app
+            st[ST_STATUS] = DMA_STUCK + 4
+            return
+        }
+        // Don't retry endlessly in a tight loop after a real hardware/I2C fault
+        // unless the app stopped and re-requested audio.
+        if st[ST_OWNER] == app && st[ST_STATUS] >= 5 { return }
+        for i in 0u32..STREAM_RING_WORDS { ring[i] = 0 }
+        if has_samples {
+            for i in 0u32..STREAM_HALF_FRAMES { ring[i] = page[AUDIO_PAGE_OFFSET + 4 + i] }
+        }
+        st[ST_OWNER] = app
+        st[ST_WANT] = 1
+        st[ST_AUDIBLE] = want_audible
+        st[ST_HEADPHONE] = 0
+        st[ST_PLAY_HALF] = 0
+        st[ST_WRITE_HALF] = 1
+        st[ST_NEED] = 0
+        st[ST_FILLED] = 0
+        st[ST_BLOCKS] = 0
+        st[ST_UNDERRUNS] = 0
+        st[ST_STATUS] = ST_WARMING
+        prepare_audio(mut audio, 0, STREAM_ID, audible)
+        audio[0] = 1
+        return
+    }
+    if audio[2] != STREAM_ID || st[ST_OWNER] != app { return }
+    if st[ST_AUDIBLE] != want_audible {
+        // Mode switch (muted <-> audible): stop cleanly first; next frame restarts.
+        st[ST_WANT] = 0
+        return
+    }
+    st[ST_WANT] = 1
+    if has_samples && st[ST_NEED] != 0 {
+        let base = st[ST_WRITE_HALF] * STREAM_HALF_FRAMES
+        for i in 0u32..STREAM_HALF_FRAMES {
+            ring[base + i] = page[AUDIO_PAGE_OFFSET + 4 + i]
+        }
+        st[ST_FILLED] = 1
+        st[ST_NEED] = 0
+    }
+}
