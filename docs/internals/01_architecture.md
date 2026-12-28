@@ -85,12 +85,30 @@ and the visible pixels untouched.
 
 ### MBX Lite
 
-The CPU still paints both pages. The [GPU probe](../../kernel/mbx.blood)
-runs only on USB request 0x7e (value 0x4250).
-It owns the three [MBX gates](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/clk/clk-s5l8720-gate.c)
-only for that request. Enter at full speed with all three gated, switch
-them together and restore the saved word before idle can slow the bus.
+The CPU paints shell and 2D app pages, while standalone fullscreen apps with
+the `Gpu` grant (`USE_GPU = 2048`, requiring `Frames` and `Fullscreen`) can
+render hardware-accelerated 3D scenes through the PowerVR MBX Lite ISP/TSP
+backend ([kernel/mbx_scene.blood](../../kernel/mbx_scene.blood)), and USB
+request 0x7e (value 0x4250) still runs the fixed diagnostic [GPU probe](../../kernel/mbx.blood).
+Both paths claim all three [MBX gates](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/clk/clk-s5l8720-gate.c)
+together at full clock speed, verify the hardware IDs, reset the core before
+and after work, and restore the saved clock gate word before idle can slow the bus.
 Partial switching can hang the chip.
+
+For a `USE_GPU` app, user code writes up to 256 screen-space Gouraud-shaded
+triangles (`x, y, z, rgb` per vertex in IEEE-754 `f32`) at word offset `12288`
+of its private workspace via the [Gpu service](../../apps/services/gpu.blood).
+While user mode is stopped, `app_result` validates every float bit pattern in
+integer math (rejecting NaN, Inf, out-of-range coordinates, or depths outside
+`(0, 1)`) and copies the scene into kernel-owned `gpu_scene`. Before `paint`,
+`gpu_frame` bins triangles across the 40 × 30 (`8 × 16` px) tile grid into
+uncached 64 KiB `mbx_work` (falling back to a global object list if per-tile
+lists fill), maps ONLY `mbx_work` (16 pages) and the currently off-screen
+320 × 480 scanout target (150 pages) in `MBX_MMU` directory 0 (keeping page 0,
+trailing entries, and directories 1–7 invalid), and renders directly into the
+off-screen buffer before `paint` overlays the app's 2D HUD commands on top.
+Snapshot words 21–22 report explicit hardware status (`0` ok, `1` absent, `2+`
+error) and render microseconds so emulated runs never fake GPU success.
 
 After checking the [two power-on signatures and resetting the core](https://github.com/n72-linux/linux/blob/3686f9ae59c77f66522c19c97feced80aef50a9a/drivers/gpu/drm/mbx/apple-mbx-core.c#L566-L619),
 install two private GPU page tables. Keep page zero and unused entries
@@ -446,9 +464,9 @@ Only trusted hosts may supply code.
 [Standalone installs](../../kernel/install.blood) use `BPA2` with the same
 ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
 Word 7 requests Display (1) and optionally Input (2), Timer (4),
-Frames (64), MultiTouch (128, requires Input), Fullscreen (256), Motion (512)
-and Arena (1024, with requested size `1..63` MiB in bits 16–21; `0` defaults
-to 1 MiB). Apps with [Arena](../../apps/services/arena.blood) receive a
+Frames (64), MultiTouch (128, requires Input), Fullscreen (256), Motion (512),
+Arena (1024, with requested size `1..63` MiB in bits 16–21; `0` defaults
+to 1 MiB) and Gpu (2048, requires Frames and Fullscreen). Apps with [Arena](../../apps/services/arena.blood) receive a
 private, execute-never, write-back cached 1 MiB-section mapping starting at
 virtual `0x40000000` (with base and byte length in snapshot words 19–20).
 The size includes a 56-byte trailer with a space-padded 12-byte label

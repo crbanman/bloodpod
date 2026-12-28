@@ -1,0 +1,61 @@
+// Hardware PowerVR MBX Lite 3D triangle submission service.
+// Apps with the Gpu grant write up to 256 screen-space Gouraud-shaded
+// triangles into page[12288..15364]; the kernel validates every float,
+// bins across 40x30 tiles, and renders directly into the off-screen buffer.
+pub const GPU_MAGIC: u32 = 0x33445042
+pub const GPU_MAX_TRIS: u32 = 256
+pub const GPU_OFFSET: u32 = 12288
+
+pub service Gpu {
+    fn status(page: [u32]) -> u32;
+    fn micros(page: [u32]) -> u32;
+    fn begin(mut page: [u32], clear_rgb: u32);
+    fn triangle(
+        mut page: [u32],
+        x0: f32, y0: f32, z0: f32, c0: u32,
+        x1: f32, y1: f32, z1: f32, c1: u32,
+        x2: f32, y2: f32, z2: f32, c2: u32,
+    );
+    fn count(page: [u32]) -> u32;
+}
+
+pub layer Gpu.Page: Gpu {
+    fn status(page: [u32]) -> u32 { page[21] }
+    fn micros(page: [u32]) -> u32 { page[22] }
+    fn begin(mut page: [u32], clear_rgb: u32) {
+        if page.len < (GPU_OFFSET + 4).to_u64() { return }
+        page[GPU_OFFSET] = GPU_MAGIC
+        page[GPU_OFFSET + 1] = clear_rgb & 0xffffff
+        page[GPU_OFFSET + 2] = 0
+        page[GPU_OFFSET + 3] = 0
+    }
+    fn triangle(
+        mut page: [u32],
+        x0: f32, y0: f32, z0: f32, c0: u32,
+        x1: f32, y1: f32, z1: f32, c1: u32,
+        x2: f32, y2: f32, z2: f32, c2: u32,
+    ) {
+        if page.len < (GPU_OFFSET + 4 + GPU_MAX_TRIS * 12).to_u64() { return }
+        if page[GPU_OFFSET] != GPU_MAGIC { return }
+        let idx = page[GPU_OFFSET + 2]
+        if idx >= GPU_MAX_TRIS { return }
+        let dst = GPU_OFFSET + 4 + idx * 12
+        page[dst] = x0.to_bits()
+        page[dst + 1] = y0.to_bits()
+        page[dst + 2] = z0.to_bits()
+        page[dst + 3] = c0 & 0xffffff
+        page[dst + 4] = x1.to_bits()
+        page[dst + 5] = y1.to_bits()
+        page[dst + 6] = z1.to_bits()
+        page[dst + 7] = c1 & 0xffffff
+        page[dst + 8] = x2.to_bits()
+        page[dst + 9] = y2.to_bits()
+        page[dst + 10] = z2.to_bits()
+        page[dst + 11] = c2 & 0xffffff
+        page[GPU_OFFSET + 2] = idx + 1
+    }
+    fn count(page: [u32]) -> u32 {
+        if page.len < (GPU_OFFSET + 4).to_u64() || page[GPU_OFFSET] != GPU_MAGIC { return 0 }
+        page[GPU_OFFSET + 2]
+    }
+}

@@ -1,0 +1,460 @@
+// Interactive VFP11 + PowerVR MBX Lite 3D renderer.
+// Transforms, lights, and projects 3D geometry in hardware VFP11 f32,
+// then hands screen-space Gouraud triangles to PowerVR MBX Lite for
+// hardware tile-based Z-buffered rasterization at 320x480.
+
+priv const INIT: u32 = 320
+priv const MODE: u32 = 321
+priv const LAST_US: u32 = 322
+priv const YAW_BITS: u32 = 323
+priv const PITCH_BITS: u32 = 324
+priv const VEL_X_BITS: u32 = 325
+priv const VEL_Y_BITS: u32 = 326
+priv const PHASE_BITS: u32 = 327
+priv const PREV_TOUCH: u32 = 328
+priv const DRAG_MOVED: u32 = 329
+priv const FPS_START: u32 = 330
+priv const FPS_FRAMES: u32 = 331
+priv const FPS_VALUE: u32 = 332
+priv const LAST_TRIS: u32 = 333
+
+priv const PI: f32 = 3.14159265f32
+priv const TWO_PI: f32 = 6.2831853f32
+priv const HALF_PI: f32 = 1.5707963f32
+
+priv fn wrap_pi(a: f32) -> f32 {
+    let k = (a / TWO_PI + 0.5f32).to_i32()
+    let x = a - k.to_f32() * TWO_PI
+    if x > PI { x -= TWO_PI }
+    if x < -PI { x += TWO_PI }
+    x
+}
+
+// Fast VFP11 sine on (-pi, pi] using 7th-order minimax/Taylor polynomial.
+priv fn sin_f32(angle: f32) -> f32 {
+    let x = wrap_pi(angle)
+    if x > HALF_PI { x = PI - x }
+    else if x < -HALF_PI { x = -PI - x }
+    let x2 = x * x
+    x * (1.0f32 + x2 * (-0.16666667f32 + x2 * (0.00833333f32 - x2 * 0.00019841f32)))
+}
+
+priv fn cos_f32(angle: f32) -> f32 {
+    sin_f32(angle + HALF_PI)
+}
+
+priv fn clamp01(v: f32) -> f32 {
+    if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+}
+
+priv fn pack_rgb(r: f32, g: f32, b: f32) -> u32 {
+    let ri = (clamp01(r) * 255.0f32).to_u32() & 255
+    let gi = (clamp01(g) * 255.0f32).to_u32() & 255
+    let bi = (clamp01(b) * 255.0f32).to_u32() & 255
+    (ri << 16) | (gi << 8) | bi
+}
+
+@derive(Copy)
+priv struct Basis {
+    cy: f32
+    sy: f32
+    cp: f32
+    sp: f32
+}
+
+@derive(Copy)
+priv struct Proj {
+    sx: f32
+    sy: f32
+    sz: f32
+    nz: f32
+    nx: f32
+    ny: f32
+}
+
+priv fn project_point(b: Basis, px: f32, py: f32, pz: f32, nx: f32, ny: f32, nz: f32, dist: f32) -> Proj {
+    // Rotate around Y (yaw) then X (pitch).
+    let rx = px * b.cy + pz * b.sy
+    let rz0 = -px * b.sy + pz * b.cy
+    let ry = py * b.cp - rz0 * b.sp
+    let rz = py * b.sp + rz0 * b.cp
+
+    let rnx = nx * b.cy + nz * b.sy
+    let rnz0 = -nx * b.sy + nz * b.cy
+    let rny = ny * b.cp - rnz0 * b.sp
+    let rnz = ny * b.sp + rnz0 * b.cp
+
+    let z_cam = rz + dist
+    let inv_z = 1.0f32 / (if z_cam < 0.8f32 { 0.8f32 } else { z_cam })
+    let scale = 290.0f32 * inv_z
+    let sx = 160.0f32 + rx * scale
+    let sy = 240.0f32 - ry * scale
+    // Map z_cam in [1.0 .. 11.0] into hardware Z in [0.05 .. 0.95] (smaller = closer).
+    let sz = (z_cam - 0.5f32) * 0.085f32
+    if sz < 0.02f32 { sz = 0.02f32 }
+    if sz > 0.96f32 { sz = 0.96f32 }
+    Proj { sx, sy, sz, nz: rnz, nx: rnx, ny: rny }
+}
+
+// Compute directional + rim + ambient color in VFP11 f32.
+priv fn shade_vertex(p: Proj, br: f32, bg: f32, bb: f32, lx: f32, ly: f32, lz: f32) -> u32 {
+    let diff = p.nx * lx + p.ny * ly + p.nz * lz
+    let d = if diff < 0.0f32 { 0.0f32 } else { diff }
+    let rim = 1.0f32 - p.nz.abs()
+    let rim2 = rim * rim * 0.42f32
+    let spec_dot = p.nx * (lx * 0.5f32) + p.ny * (ly * 0.5f32) + p.nz * (lz * 0.5f32 + 0.5f32)
+    let sp = if spec_dot > 0.0f32 {
+        let s2 = spec_dot * spec_dot
+        let s4 = s2 * s2
+        s4 * s4 * 0.45f32
+    } else { 0.0f32 }
+    let lit = 0.16f32 + d * 0.78f32
+    pack_rgb(br * lit + rim2 * 0.25f32 + sp, bg * lit + rim2 * 0.65f32 + sp, bb * lit + rim2 * 0.95f32 + sp)
+}
+
+priv fn emit_front_tri(mut page: [u32], a: Proj, ca: u32, b: Proj, cb: u32, c: Proj, cc: u32) needs { Gpu } {
+    // Screen-space signed area (Y-down): cull back-facing triangles cleanly.
+    let cross = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx)
+    if cross <= 0.5f32 { return }
+    Gpu.triangle(mut page, a.sx, a.sy, a.sz, ca, b.sx, b.sy, b.sz, cb, c.sx, c.sy, c.sz, cc)
+}
+
+// Scene 0: Smooth Gouraud-shaded 3D Torus (16 x 8 = 256 tris, ~128 front-facing).
+priv fn render_torus(mut page: [u32], b: Basis, lx: f32, ly: f32, lz: f32) needs { Gpu } {
+    Gpu.begin(mut page, 0x090d16)
+    let major = 1.08f32
+    let minor = 0.44f32
+    let u_steps = 16u32
+    let v_steps = 8u32
+    let du = TWO_PI / 16.0f32
+    let dv = TWO_PI / 8.0f32
+    for iu in 0u32..u_steps {
+        let u0 = iu.to_f32() * du
+        let u1 = (iu + 1).to_f32() * du
+        let cu0 = cos_f32(u0); let su0 = sin_f32(u0)
+        let cu1 = cos_f32(u1); let su1 = sin_f32(u1)
+        // Iridescent hue sweep around the torus ring.
+        let r0 = 0.55f32 + 0.40f32 * cu0
+        let g0 = 0.52f32 + 0.38f32 * su0
+        let b0 = 0.65f32 - 0.30f32 * cu0
+        let r1 = 0.55f32 + 0.40f32 * cu1
+        let g1 = 0.52f32 + 0.38f32 * su1
+        let b1 = 0.65f32 - 0.30f32 * cu1
+        for iv in 0u32..v_steps {
+            let v0 = iv.to_f32() * dv
+            let v1 = (iv + 1).to_f32() * dv
+            let cv0 = cos_f32(v0); let sv0 = sin_f32(v0)
+            let cv1 = cos_f32(v1); let sv1 = sin_f32(v1)
+
+            let rad0 = major + minor * cv0
+            let rad1 = major + minor * cv1
+
+            let p00 = project_point(b, rad0 * cu0, minor * sv0, rad0 * su0, cv0 * cu0, sv0, cv0 * su0, 3.8f32)
+            let p10 = project_point(b, rad0 * cu1, minor * sv0, rad0 * su1, cv0 * cu1, sv0, cv0 * su1, 3.8f32)
+            let p01 = project_point(b, rad1 * cu0, minor * sv1, rad1 * su0, cv1 * cu0, sv1, cv1 * su0, 3.8f32)
+            let p11 = project_point(b, rad1 * cu1, minor * sv1, rad1 * su1, cv1 * cu1, sv1, cv1 * su1, 3.8f32)
+
+            let c00 = shade_vertex(p00, r0, g0, b0, lx, ly, lz)
+            let c10 = shade_vertex(p10, r1, g1, b1, lx, ly, lz)
+            let c01 = shade_vertex(p01, r0, g0, b0, lx, ly, lz)
+            let c11 = shade_vertex(p11, r1, g1, b1, lx, ly, lz)
+
+            emit_front_tri(mut page, p00, c00, p10, c10, p11, c11)
+            emit_front_tri(mut page, p00, c00, p11, c11, p01, c01)
+        }
+    }
+}
+
+// Helper for faceted gem / octahedron with crisp face normals.
+priv fn emit_faceted(
+    mut page: [u32], b: Basis,
+    ax: f32, ay: f32, az: f32,
+    bx: f32, by: f32, bz: f32,
+    cx: f32, cy: f32, cz: f32,
+    br: f32, bg: f32, bb: f32,
+    lx: f32, ly: f32, lz: f32, dist: f32,
+) needs { Gpu } {
+    let ux = bx - ax; let uy = by - ay; let uz = bz - az
+    let vx = cx - ax; let vy = cy - ay; let vz = cz - az
+    let nx = uz * vy - uy * vz
+    let ny = ux * vz - uz * vx
+    let nz = uy * vx - ux * vy
+    let len = (nx * nx + ny * ny + nz * nz).sqrt()
+    let inv = if len > 0.0001f32 { 1.0f32 / len } else { 1.0f32 }
+    let fnx = nx * inv; let fny = ny * inv; let fnz = nz * inv
+    let pa = project_point(b, ax, ay, az, fnx, fny, fnz, dist)
+    let pb = project_point(b, bx, by, bz, fnx, fny, fnz, dist)
+    let pc = project_point(b, cx, cy, cz, fnx, fny, fnz, dist)
+    let ca = shade_vertex(pa, br, bg, bb, lx, ly, lz)
+    let cb = shade_vertex(pb, br * 0.92f32, bg * 0.96f32, bb, lx, ly, lz)
+    let cc = shade_vertex(pc, br, bg * 0.92f32, bb * 0.95f32, lx, ly, lz)
+    emit_front_tri(mut page, pa, ca, pb, cb, pc, cc)
+}
+
+// Scene 1: Faceted Crystal Geodesic + Orbiting Satellite (stresses hardware Z-buffer!).
+priv fn render_gem(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Gpu } {
+    Gpu.begin(mut page, 0x0d0914)
+    // 12-band latitude/longitude faceted crystal (48 tris).
+    let segs = 12u32
+    let step = TWO_PI / 12.0f32
+    let r_eq = 1.15f32
+    let r_mid = 0.78f32
+    let y_mid = 0.78f32
+    let y_pole = 1.32f32
+    for i in 0u32..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1).to_f32() * step
+        let c0 = cos_f32(a0); let s0 = sin_f32(a0)
+        let c1 = cos_f32(a1); let s1 = sin_f32(a1)
+        let cr = 0.92f32
+        let cg = 0.24f32 + 0.18f32 * s0
+        let cb = 0.42f32 + 0.28f32 * c0
+        // Upper cap
+        emit_faceted(mut page, b, 0.0f32, y_pole, 0.0f32, r_mid * c1, y_mid, r_mid * s1, r_mid * c0, y_mid, r_mid * s0, cr, cg, cb, lx, ly, lz, 4.0f32)
+        // Upper belt
+        emit_faceted(mut page, b, r_mid * c0, y_mid, r_mid * s0, r_mid * c1, y_mid, r_mid * s1, r_eq * c1, 0.0f32, r_eq * s1, cr, cg, cb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, r_mid * c0, y_mid, r_mid * s0, r_eq * c1, 0.0f32, r_eq * s1, r_eq * c0, 0.0f32, r_eq * s0, cr, cg, cb, lx, ly, lz, 4.0f32)
+        // Lower belt
+        emit_faceted(mut page, b, r_eq * c0, 0.0f32, r_eq * s0, r_eq * c1, 0.0f32, r_eq * s1, r_mid * c1, -y_mid, r_mid * s1, cr * 0.7f32, cg + 0.25f32, cb + 0.25f32, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, r_eq * c0, 0.0f32, r_eq * s0, r_mid * c1, -y_mid, r_mid * s1, r_mid * c0, -y_mid, r_mid * s0, cr * 0.7f32, cg + 0.25f32, cb + 0.25f32, lx, ly, lz, 4.0f32)
+        // Lower cap
+        emit_faceted(mut page, b, 0.0f32, -y_pole, 0.0f32, r_mid * c0, -y_mid, r_mid * s0, r_mid * c1, -y_mid, r_mid * s1, 0.35f32, 0.78f32, 0.92f32, lx, ly, lz, 4.0f32)
+    }
+    // Two orbiting octahedron moons passing in front of and behind the crystal!
+    for m in 0u32..2 {
+        let ang = phase * (if m == 0 { 1.4f32 } else { -1.9f32 }) + m.to_f32() * PI
+        let ox = cos_f32(ang) * 1.65f32
+        let oy = sin_f32(ang * 1.5f32) * 0.72f32
+        let oz = sin_f32(ang) * 1.65f32
+        let r = 0.28f32
+        let mr = if m == 0 { 0.35f32 } else { 0.96f32 }
+        let mg = if m == 0 { 0.92f32 } else { 0.78f32 }
+        let mb = if m == 0 { 0.72f32 } else { 0.26f32 }
+        // 8 faces of octahedron
+        emit_faceted(mut page, b, ox, oy + r, oz, ox + r, oy, oz, ox, oy, oz - r, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy + r, oz, ox, oy, oz + r, ox + r, oy, oz, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy + r, oz, ox - r, oy, oz, ox, oy, oz + r, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy + r, oz, ox, oy, oz - r, ox - r, oy, oz, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy - r, oz, ox, oy, oz - r, ox + r, oy, oz, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy - r, oz, ox + r, oy, oz, ox, oy, oz + r, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy - r, oz, ox, oy, oz + r, ox - r, oy, oz, mr, mg, mb, lx, ly, lz, 4.0f32)
+        emit_faceted(mut page, b, ox, oy - r, oz, ox - r, oy, oz, ox, oy, oz - r, mr, mg, mb, lx, ly, lz, 4.0f32)
+    }
+}
+
+priv fn wave_height(x: f32, z: f32, phase: f32) -> (f32, f32, f32) {
+    let r = (x * x + z * z).sqrt()
+    let y = 0.42f32 * sin_f32(r * 2.8f32 - phase * 2.4f32) + 0.16f32 * cos_f32(x * 2.1f32 + phase * 1.3f32)
+    // Analytic surface normal approximation.
+    let c = 0.42f32 * 2.8f32 * cos_f32(r * 2.8f32 - phase * 2.4f32) / (r + 0.15f32)
+    let dx = c * x - 0.16f32 * 2.1f32 * sin_f32(x * 2.1f32 + phase * 1.3f32)
+    let dz = c * z
+    let inv = 1.0f32 / (dx * dx + 1.0f32 + dz * dz).sqrt()
+    (y, -dx * inv, -dz * inv)
+}
+
+// Scene 2: Real-time 3D Rippling Wave Heightfield (8 x 8 = 128 triangles).
+priv fn render_wave(mut page: [u32], b: Basis, phase: f32, lx: f32, ly: f32, lz: f32) needs { Gpu } {
+    Gpu.begin(mut page, 0x071019)
+    let n = 8u32
+    let step = 2.6f32 / 8.0f32
+    for iz in 0u32..n {
+        let z0 = -1.3f32 + iz.to_f32() * step
+        let z1 = z0 + step
+        for ix in 0u32..n {
+            let x0 = -1.3f32 + ix.to_f32() * step
+            let x1 = x0 + step
+            let (y00, nx00, nz00) = wave_height(x0, z0, phase)
+            let (y10, nx10, nz10) = wave_height(x1, z0, phase)
+            let (y01, nx01, nz01) = wave_height(x0, z1, phase)
+            let (y11, nx11, nz11) = wave_height(x1, z1, phase)
+
+            let ny00 = (1.0f32 - nx00 * nx00 - nz00 * nz00).abs().sqrt()
+            let ny10 = (1.0f32 - nx10 * nx10 - nz10 * nz10).abs().sqrt()
+            let ny01 = (1.0f32 - nx01 * nx01 - nz01 * nz01).abs().sqrt()
+            let ny11 = (1.0f32 - nx11 * nx11 - nz11 * nz11).abs().sqrt()
+
+            let p00 = project_point(b, x0, y00, z0, nx00, ny00, nz00, 4.1f32)
+            let p10 = project_point(b, x1, y10, z0, nx10, ny10, nz10, 4.1f32)
+            let p01 = project_point(b, x0, y01, z1, nx01, ny01, nz01, 4.1f32)
+            let p11 = project_point(b, x1, y11, z1, nx11, ny11, nz11, 4.1f32)
+
+            let t00 = clamp01((y00 + 0.55f32) * 0.9f32)
+            let t10 = clamp01((y10 + 0.55f32) * 0.9f32)
+            let t01 = clamp01((y01 + 0.55f32) * 0.9f32)
+            let t11 = clamp01((y11 + 0.55f32) * 0.9f32)
+
+            let c00 = shade_vertex(p00, 0.15f32 + 0.85f32 * t00, 0.42f32 + 0.48f32 * t00, 0.95f32 - 0.35f32 * t00, lx, ly, lz)
+            let c10 = shade_vertex(p10, 0.15f32 + 0.85f32 * t10, 0.42f32 + 0.48f32 * t10, 0.95f32 - 0.35f32 * t10, lx, ly, lz)
+            let c01 = shade_vertex(p01, 0.15f32 + 0.85f32 * t01, 0.42f32 + 0.48f32 * t01, 0.95f32 - 0.35f32 * t01, lx, ly, lz)
+            let c11 = shade_vertex(p11, 0.15f32 + 0.85f32 * t11, 0.42f32 + 0.48f32 * t11, 0.95f32 - 0.35f32 * t11, lx, ly, lz)
+
+            Gpu.triangle(mut page, p00.sx, p00.sy, p00.sz, c00, p10.sx, p10.sy, p10.sz, c10, p11.sx, p11.sy, p11.sz, c11)
+            Gpu.triangle(mut page, p00.sx, p00.sy, p00.sz, c00, p11.sx, p11.sy, p11.sz, c11, p01.sx, p01.sy, p01.sz, c01)
+        }
+    }
+}
+
+priv fn put_text(mut page: [u32], x: u32, y: u32, text: [u8; 9], style: u32) needs { Display } {
+    for i in 0u32..9 {
+        if text[i] != ' ' { Display.draw(mut page, x + i * 11, y, style, text[i].to_u32()) }
+    }
+}
+
+priv fn put_dec(mut page: [u32], right_x: u32, y: u32, n: u32, style: u32) needs { Display } {
+    let digits = b"0123456789"
+    let v = n
+    for i in 0u32..6 {
+        Display.draw(mut page, right_x - i * 11, y, style, digits[v % 10].to_u32())
+        v /= 10
+        if v == 0 { break }
+    }
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Motion, Gpu } {
+    let now = Frames.micros(page)
+    if page[INIT] == 0 {
+        page[INIT] = 1
+        page[MODE] = 0
+        page[LAST_US] = now
+        page[YAW_BITS] = (0.4f32).to_bits()
+        page[PITCH_BITS] = (0.48f32).to_bits()
+        page[VEL_X_BITS] = (0.85f32).to_bits()
+        page[VEL_Y_BITS] = (0.28f32).to_bits()
+        page[PHASE_BITS] = (0.0f32).to_bits()
+        page[FPS_START] = now
+        page[FPS_FRAMES] = 0
+        page[FPS_VALUE] = 0
+    }
+
+    let dt_us = now - page[LAST_US]
+    page[LAST_US] = now
+    if dt_us > 100_000 { dt_us = 16_667 }
+    let dt = dt_us.to_f32() * 0.000001f32
+
+    let yaw = std.f32.from_bits(page[YAW_BITS])
+    let pitch = std.f32.from_bits(page[PITCH_BITS])
+    let vel_x = std.f32.from_bits(page[VEL_X_BITS])
+    let vel_y = std.f32.from_bits(page[VEL_Y_BITS])
+    let phase = std.f32.from_bits(page[PHASE_BITS]) + dt
+
+    let touch = Input.touch(page)
+    if touch != 0 {
+        let tx = ((touch >> 16) & 511).to_i32()
+        let ty = (touch & 511).to_i32()
+        if page[PREV_TOUCH] != 0 {
+            let px = ((page[PREV_TOUCH] >> 16) & 511).to_i32()
+            let py = (page[PREV_TOUCH] & 511).to_i32()
+            let dx = tx - px
+            let dy = ty - py
+            if dx * dx + dy * dy > 4 { page[DRAG_MOVED] = 1 }
+            let dxf = dx.to_f32() * 0.014f32
+            let dyf = dy.to_f32() * 0.014f32
+            yaw += dxf
+            pitch += dyf
+            vel_x = dxf * 35.0f32
+            vel_y = dyf * 35.0f32
+        } else {
+            page[DRAG_MOVED] = 0
+        }
+        page[PREV_TOUCH] = touch
+    } else {
+        if Input.action(page) != 0 && page[DRAG_MOVED] == 0 {
+            page[MODE] = (page[MODE] + 1) % 3
+        }
+        page[PREV_TOUCH] = 0
+        page[DRAG_MOVED] = 0
+        yaw += vel_x * dt
+        pitch += vel_y * dt
+        // Gentle minimum auto-spin so the 3D shading stays alive.
+        let damp = 1.0f32 - dt * 1.4f32
+        if damp < 0.7f32 { damp = 0.7f32 }
+        vel_x = vel_x * damp + 0.65f32 * (1.0f32 - damp)
+        vel_y = vel_y * damp + 0.18f32 * (1.0f32 - damp)
+    }
+
+    if pitch > 1.35f32 { pitch = 1.35f32 }
+    if pitch < -1.35f32 { pitch = -1.35f32 }
+
+    // Subtle accelerometer camera tilt when LIS331DL readings are live.
+    let tilt_x = 0.0f32
+    let tilt_y = 0.0f32
+    if Motion.ready(page) {
+        tilt_x = Motion.x(page).to_f32() * 0.00035f32
+        tilt_y = Motion.y(page).to_f32() * 0.00035f32
+    }
+
+    page[YAW_BITS] = wrap_pi(yaw).to_bits()
+    page[PITCH_BITS] = pitch.to_bits()
+    page[VEL_X_BITS] = vel_x.to_bits()
+    page[VEL_Y_BITS] = vel_y.to_bits()
+    page[PHASE_BITS] = wrap_pi(phase).to_bits()
+
+    let b = Basis {
+        cy: cos_f32(yaw + tilt_x),
+        sy: sin_f32(yaw + tilt_x),
+        cp: cos_f32(pitch + tilt_y),
+        sp: sin_f32(pitch + tilt_y),
+    }
+
+    // Normalized directional light slightly above-right-front.
+    let lx = 0.48f32
+    let ly = 0.62f32
+    let lz = 0.62f32
+
+    let mode = page[MODE]
+    if mode == 0 {
+        render_torus(mut page, b, lx, ly, lz)
+    } else if mode == 1 {
+        render_gem(mut page, b, phase, lx, ly, lz)
+    } else {
+        render_wave(mut page, b, phase, lx, ly, lz)
+    }
+
+    let tris = Gpu.count(page)
+    page[LAST_TRIS] = tris
+
+    // Update FPS once per second.
+    page[FPS_FRAMES] += 1
+    let span = now - page[FPS_START]
+    if span >= 1_000_000 {
+        page[FPS_VALUE] = (page[FPS_FRAMES].to_f32() * 1000000.0f32 / span.to_f32() + 0.5f32).to_u32()
+        page[FPS_FRAMES] = 0
+        page[FPS_START] = now
+    }
+
+    // Crisp 2D HUD overlay drawn on top of the hardware MBX Lite framebuffer.
+    page[64] = 0
+    Fullscreen.fill(mut page, 0, 0, 320, 38, 5)
+    Fullscreen.fill(mut page, 0, 442, 320, 38, 5)
+    if mode == 0 { put_text(mut page, 12, 12, b"TORUS    ", GREEN) }
+    else if mode == 1 { put_text(mut page, 12, 12, b"CRYSTAL  ", RED) }
+    else { put_text(mut page, 12, 12, b"WAVE     ", GOLD) }
+
+    put_dec(mut page, 152, 12, tris, TEXT)
+    put_text(mut page, 168, 12, b"TRI      ", MUTED)
+
+    put_dec(mut page, 260, 12, page[FPS_VALUE], GOLD)
+    put_text(mut page, 276, 12, b"FPS      ", MUTED)
+
+    let status = Gpu.status(page)
+    let gpu_us = Gpu.micros(page)
+    if status == 0 {
+        put_text(mut page, 12, 452, b"MBX      ", GREEN)
+        put_dec(mut page, 108, 452, gpu_us, TEXT)
+        put_text(mut page, 124, 452, b"US       ", MUTED)
+    } else {
+        put_text(mut page, 12, 452, b"MBX NO HW", RED)
+    }
+    put_text(mut page, 198, 452, b"TAP SCENE", MUTED)
+}
+
+@export("poly_main")
+pub fn poly_main(mut page: [u32]) -> u32 {
+    if page.len < 16384 { return 0 }
+    provide { Display.Page, Input.Page, Frames.Page, Fullscreen.Page, Motion.Page, Gpu.Page } {
+        update(mut page)
+    }
+    1
+}

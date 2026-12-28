@@ -1,0 +1,399 @@
+// Per-app PowerVR MBX Lite 3D rendering backend.
+// Apps with USE_GPU submit up to 256 screen-space Gouraud-shaded triangles
+// into user_data[12288..15364]. The kernel validates every IEEE-754 float word
+// using pure integer bit checks, bins triangles across 40x30 (8x16 px) tiles
+// into uncached mbx_work, maps ONLY mbx_work (16 pages) and the currently
+// off-screen framebuffer (150 pages) into MBX_MMU, and restores clocks cleanly.
+priv const GPU_MAGIC: u32 = 0x33445042
+priv const GPU_MAX_TRIS: u32 = 256
+priv const GPU_PAGE_OFFSET: u32 = 12288
+priv const GPU_TRI_WORDS: u32 = 12
+priv const GPU_HEADER: u32 = 8
+priv const GPU_SCENE_WORDS: u32 = GPU_HEADER + GPU_MAX_TRIS * GPU_TRI_WORDS
+
+// Header indices inside kernel gpu_scene:
+priv const GPU_CLEAR: u32 = 1
+priv const GPU_TRIS: u32 = 2
+priv const GPU_FLAGS: u32 = 3
+priv const GPU_STATUS: u32 = 4
+priv const GPU_US: u32 = 5
+priv const GPU_FRAMES: u32 = 6
+priv const GPU_OWNER: u32 = 7
+
+// Uncached mbx_work layout (64 KiB = 16 pages, mapped at GPU VA 0x1000..0x10fff):
+//   0x0000..0x4fff (20 KiB): PARAMETERS (background, mask, up to 256 x 17-word tris)
+//   0x5000..0x7fff (12 KiB): REGIONS (40 x 30 = 1200 tiles x 8 bytes = 9600 bytes)
+//   0x8000..0xffff (32 KiB): LISTS (8192 words: empty list, per-tile lists, global fallback)
+priv const GPU_WORK_PAGES: u32 = 16
+priv const GPU_FRAME_PAGES: u32 = 150
+priv const GPU_PARAMS_VA: u32 = 0x1000
+priv const GPU_REGIONS_OFF: u32 = 0x5000
+priv const GPU_REGIONS_VA: u32 = 0x6000
+priv const GPU_LISTS_OFF: u32 = 0x8000
+priv const GPU_LISTS_VA: u32 = 0x9000
+priv const GPU_TARGET_VA: u32 = 0x11000
+priv const GPU_LIST_CAP: u32 = 7600
+priv const GPU_GLOBAL_OFF: u32 = 7932
+
+priv const GPU_TILES_X: u32 = 40
+priv const GPU_TILES_Y: u32 = 30
+priv const GPU_TILES: u32 = GPU_TILES_X * GPU_TILES_Y
+priv const GPU_BLOCKS_X: u32 = 19
+priv const GPU_BLOCKS_Y: u32 = 29
+
+// Reject NaN, Inf, and extreme coordinates (|v| >= 2048.0) in pure integer math.
+priv fn gpu_coord_valid(bits: u32) -> bool {
+    let exp = (bits >> 23) & 255
+    exp <= 137
+}
+
+// Require positive normal depth in [2^-10, 1.0) so ISP Z-compare against the
+// 1.0f clear plane stays finite and well-ordered.
+priv fn gpu_depth_valid(bits: u32) -> bool {
+    let sign = bits >> 31
+    let exp = (bits >> 23) & 255
+    sign == 0 && exp >= 117 && exp <= 126
+}
+
+// Integer floor of a finite IEEE-754 f32 coordinate, clamped to [0, limit].
+priv fn gpu_float_clamp(bits: u32, limit: u32) -> u32 {
+    if bits >> 31 != 0 { return 0 }
+    let exp = (bits >> 23) & 255
+    if exp < 127 { return 0 }
+    if exp >= 136 { return limit }
+    let shift = 150 - exp
+    let val = (0x800000u32 | (bits & 0x7fffff)) >> shift
+    if val > limit { limit } else { val }
+}
+
+priv fn gpu_min3(a: u32, b: u32, c: u32) -> u32 {
+    let m = if a < b { a } else { b }
+    if c < m { c } else { m }
+}
+
+priv fn gpu_max3(a: u32, b: u32, c: u32) -> u32 {
+    let m = if a > b { a } else { b }
+    if c > m { c } else { m }
+}
+
+// Validate and copy a USE_GPU app's 3D scene from user_data into kernel storage.
+// Returns (ok, has_scene). A zero magic word cleanly selects 2D-only for this frame.
+priv fn gpu_stage_scene(page: [u32], owner: u32, mut scene: [u32]) -> (bool, bool) {
+    if scene.len < GPU_SCENE_WORDS.to_u64() { return (false, false) }
+    if page.len < (GPU_PAGE_OFFSET + 4).to_u64() {
+        scene[0] = 0
+        return (true, false)
+    }
+    let magic = page[GPU_PAGE_OFFSET]
+    if magic == 0 {
+        scene[0] = 0
+        return (true, false)
+    }
+    if magic != GPU_MAGIC { return (false, false) }
+    let clear_rgb = page[GPU_PAGE_OFFSET + 1] & 0xffffff
+    let count = page[GPU_PAGE_OFFSET + 2]
+    let flags = page[GPU_PAGE_OFFSET + 3]
+    if count > GPU_MAX_TRIS || flags != 0 { return (false, false) }
+    let words = count * GPU_TRI_WORDS
+    if page.len < (GPU_PAGE_OFFSET + 4 + words).to_u64() { return (false, false) }
+    for t in 0u32..count {
+        let src = GPU_PAGE_OFFSET + 4 + t * GPU_TRI_WORDS
+        for v in 0u32..3 {
+            let vb = src + v * 4
+            if !gpu_coord_valid(page[vb]) || !gpu_coord_valid(page[vb + 1]) ||
+                !gpu_depth_valid(page[vb + 2]) { return (false, false) }
+        }
+    }
+    scene[0] = GPU_MAGIC
+    scene[GPU_CLEAR] = clear_rgb
+    scene[GPU_TRIS] = count
+    scene[GPU_FLAGS] = 0
+    if scene[GPU_OWNER] != owner {
+        scene[GPU_STATUS] = 0
+        scene[GPU_US] = 0
+        scene[GPU_FRAMES] = 0
+        scene[GPU_OWNER] = owner
+    }
+    for i in 0u32..words {
+        scene[GPU_HEADER + i] = page[GPU_PAGE_OFFSET + 4 + i]
+    }
+    (true, true)
+}
+
+pub service GpuHw {
+    fn read(address: u32) -> u32;
+    fn write(address: u32, value: u32);
+    fn drain();
+}
+
+pub layer GpuHw.Live: GpuHw needs { Board } {
+    fn read(address: u32) -> u32 { Board.read(address) }
+    fn write(address: u32, value: u32) { Board.write(address, value) }
+    fn drain() { Board.drain() }
+}
+
+@overflow(wrap)
+priv fn gpu_mmu_wait(mask: u32, wanted: u32) -> bool needs { GpuHw } {
+    let start = GpuHw.read(TIMER_F)
+    for _ in 0..100_000 {
+        if GpuHw.read(MBX_MMU + 0x20) & mask == wanted { return true }
+        if GpuHw.read(TIMER_F) - start >= 10_000 { break }
+    }
+    false
+}
+
+// Build verified MBX PARAMETERS, per-tile binned REGIONS, and object LISTS in
+// uncached work_phys. Falls back cleanly to a shared global list if binning fills.
+@overflow(wrap)
+priv fn gpu_build_work(work_phys: u32, scene: [u32]) needs { GpuHw } {
+    let one = 0x3f800000u32
+    let span = 0x44800000u32 // 1024.0f covers the entire 320x480 viewport
+    let bg = 0xff000000 | (scene[GPU_CLEAR] & 0xffffff)
+    let clear = [0xe0000000u32, 0x22200e80, 0, 0, span, 0, 0, span,
+        one, one, one, one, one, one, bg, bg, bg]
+    for i in 0u32..17 { GpuHw.write(work_phys + 4 * (0x1a + i), clear[i]) }
+    let mask = [0x22206f80u32, 0xbf800000, 0xbf800000, 0xbf800000,
+        0xbf800000, 0xbf800000, 0xbf800000, one, one, one]
+    for i in 0u32..10 { GpuHw.write(work_phys + 4 * (0x2b + i), mask[i]) }
+
+    let count = scene[GPU_TRIS]
+    if count > GPU_MAX_TRIS { count = GPU_MAX_TRIS }
+    let bounds = [0u32; 256]
+    let min_tx = GPU_TILES_X
+    let max_tx = 0u32
+    let min_ty = GPU_TILES_Y
+    let max_ty = 0u32
+    for t in 0u32..count {
+        let s = GPU_HEADER + t * GPU_TRI_WORDS
+        let x0 = scene[s]
+        let y0 = scene[s + 1]
+        let z0 = scene[s + 2]
+        let c0 = 0xff000000 | (scene[s + 3] & 0xffffff)
+        let x1 = scene[s + 4]
+        let y1 = scene[s + 5]
+        let z1 = scene[s + 6]
+        let c1 = 0xff000000 | (scene[s + 7] & 0xffffff)
+        let x2 = scene[s + 8]
+        let y2 = scene[s + 9]
+        let z2 = scene[s + 10]
+        let c2 = 0xff000000 | (scene[s + 11] & 0xffffff)
+        let dst = work_phys + 4 * (0x40 + t * 17)
+        let obj = [0xe0000000u32, 0x22200e80, x0, y0, x1, y1, x2, y2,
+            z0, z1, z2, one, one, one, c0, c1, c2]
+        for i in 0u32..17 { GpuHw.write(dst + 4 * i, obj[i]) }
+        let px0 = gpu_float_clamp(x0, 319)
+        let px1 = gpu_float_clamp(x1, 319)
+        let px2 = gpu_float_clamp(x2, 319)
+        let py0 = gpu_float_clamp(y0, 479)
+        let py1 = gpu_float_clamp(y1, 479)
+        let py2 = gpu_float_clamp(y2, 479)
+        let tx0 = gpu_min3(px0, px1, px2) >> 3
+        let tx1 = gpu_max3(px0, px1, px2) >> 3
+        let ty0 = gpu_min3(py0, py1, py2) >> 4
+        let ty1 = gpu_max3(py0, py1, py2) >> 4
+        if tx0 < min_tx { min_tx = tx0 }
+        if tx1 > max_tx { max_tx = tx1 }
+        if ty0 < min_ty { min_ty = ty0 }
+        if ty1 > max_ty { max_ty = ty1 }
+        bounds[t] = tx0 | (tx1 << 8) | (ty0 << 16) | (ty1 << 24)
+    }
+
+    // Word 0..1 of LISTS hold the shared empty tile list (mask + terminator).
+    let lists_phys = work_phys + GPU_LISTS_OFF
+    GpuHw.write(lists_phys, 0x4000002b)
+    GpuHw.write(lists_phys + 4, 0xf0000000)
+    let cursor = 2u32
+    let global_built = false
+    let reg_phys = work_phys + GPU_REGIONS_OFF
+    let idx = 0u32
+    for ty in 0u32..GPU_TILES_Y {
+        let row_active = count != 0 && ty >= min_ty && ty <= max_ty
+        for tx in 0u32..GPU_TILES_X {
+            let list_va = GPU_LISTS_VA
+            if row_active && tx >= min_tx && tx <= max_tx {
+                if cursor <= GPU_LIST_CAP {
+                    let start = cursor
+                    let hits = 0u32
+                    for t in 0u32..count {
+                        let b = bounds[t]
+                        if tx >= (b & 255) && tx <= ((b >> 8) & 255) &&
+                            ty >= ((b >> 16) & 255) && ty <= (b >> 24) {
+                            if hits == 0 {
+                                GpuHw.write(lists_phys + cursor * 4, 0x4000002b)
+                                cursor += 1
+                            }
+                            GpuHw.write(lists_phys + cursor * 4, 0x40800000 | (0x40 + t * 17))
+                            cursor += 1
+                            hits += 1
+                        }
+                    }
+                    if hits != 0 {
+                        GpuHw.write(lists_phys + cursor * 4, 0xf0000000)
+                        cursor += 1
+                        list_va = GPU_LISTS_VA + start * 4
+                    }
+                } else {
+                    if !global_built {
+                        GpuHw.write(lists_phys + GPU_GLOBAL_OFF * 4, 0x4000002b)
+                        for t in 0u32..count {
+                            GpuHw.write(lists_phys + (GPU_GLOBAL_OFF + 1 + t) * 4, 0x40800000 | (0x40 + t * 17))
+                        }
+                        GpuHw.write(lists_phys + (GPU_GLOBAL_OFF + 1 + count) * 4, 0xf0000000)
+                        global_built = true
+                    }
+                    list_va = GPU_LISTS_VA + GPU_GLOBAL_OFF * 4
+                }
+            }
+            let end = if idx + 1 == GPU_TILES { 0x80000000u32 } else { 0 }
+            GpuHw.write(reg_phys + idx * 8, (ty << 8) | tx | end)
+            GpuHw.write(reg_phys + idx * 8 + 4, list_va)
+            idx += 1
+        }
+    }
+    GpuHw.drain()
+}
+
+// Program MBX_MMU directory 0 for ONLY work_phys (16 pages) and off-screen
+// frame_phys (150 pages). Page 0, trailing entries, and dirs 1..7 stay invalid.
+priv fn mbx_scene_map(scratch_phys: u32, work_phys: u32, frame_phys: u32) -> bool needs { GpuHw } {
+    for i in 0u32..2048 { GpuHw.write(scratch_phys + 4 * i, 0xbad43210) }
+    for i in 0u32..GPU_WORK_PAGES {
+        GpuHw.write(scratch_phys + 4 * (1 + i), work_phys + i * PAGE)
+    }
+    for i in 0u32..GPU_FRAME_PAGES {
+        GpuHw.write(scratch_phys + 4 * (1 + GPU_WORK_PAGES + i), frame_phys + i * PAGE)
+    }
+    GpuHw.drain()
+    GpuHw.write(MBX_MMU, scratch_phys)
+    for i in 1u32..8 { GpuHw.write(MBX_MMU + 4 * i, scratch_phys + PAGE) }
+    GpuHw.write(MBX_MMU + 0x20, 1)
+    if !gpu_mmu_wait(0x10000, 0x10000) { return false }
+    for i in 0u32..GPU_WORK_PAGES {
+        GpuHw.write(MBX_MMU + 0x24, 1 + i)
+        GpuHw.write(MBX_MMU + 0x28, (work_phys >> 12) + i)
+        GpuHw.write(MBX_MMU + 0x20, GpuHw.read(MBX_MMU + 0x20) | 0x100)
+        if !gpu_mmu_wait(0x1010000, 0x10000) { return false }
+    }
+    for i in 0u32..GPU_FRAME_PAGES {
+        GpuHw.write(MBX_MMU + 0x24, 1 + GPU_WORK_PAGES + i)
+        GpuHw.write(MBX_MMU + 0x28, (frame_phys >> 12) + i)
+        GpuHw.write(MBX_MMU + 0x20, GpuHw.read(MBX_MMU + 0x20) | 0x100)
+        if !gpu_mmu_wait(0x1010000, 0x10000) { return false }
+    }
+    true
+}
+
+priv fn mbx_render_screen() needs { Board } {
+    Board.write(MBX + 0x85c, (GPU_BLOCKS_Y << 20) | (GPU_BLOCKS_X << 10) | 0x2e1)
+    Board.write(MBX + 0x650, 6) // ARGB8888
+    Board.write(MBX + 0x654, 319 << 16)
+    Board.write(MBX + 0x658, 479 << 16)
+    Board.write(MBX + 0x65c, GPU_TARGET_VA)
+    Board.write(MBX + 0x660, 320) // Pitch in pixels
+    Board.write(MBX + 0x60c, GPU_PARAMS_VA)
+    Board.write(MBX + 0x6ec, 1)
+    Board.write(MBX + 0x608, GPU_REGIONS_VA)
+    Board.write(MBX + 0x610, 0x30000)
+    Board.write(MBX + 0x614, 0x1e3ce508)
+    Board.write(MBX + 0x618, 0x1e3ce508)
+    Board.write(MBX + 0x61c, 0x20007)
+    Board.write(MBX + 0x63c, 0)
+    Board.write(MBX + 0x644, 0)
+    Board.write(MBX + 0x648, 1)
+    Board.write(MBX + 0x64c, 0)
+    Board.write(MBX + 0x674, 0)
+    Board.write(MBX + 0x6d0, 1)
+    Board.write(MBX + 0x6dc, 0x3f800001)
+    Board.write(MBX + 0x860, (GPU_BLOCKS_Y << 16) | (GPU_TILES_X - 1))
+    Board.write(MBX + 0x66c, 0x02613098)
+    Board.write(MBX + 0x670, 0x03f79a00)
+    Board.write(MBX + 0x678, 0x00032ecc)
+    Board.write(MBX + 0x6d8, 0x0100001a)
+    Board.write(MBX + 0x680, 1)
+}
+
+@overflow(wrap)
+priv fn mbx_scene_run(scratch_phys: u32, work_phys: u32, frame_phys: u32, scene: [u32]) -> u32 needs { Board } {
+    if Board.read(MBX + 0x104) != 0xff || Board.read(MBX + 0x100) != 0xffff { return 1 }
+    if !mbx_reset() { return 4 }
+    if Board.read(MBX + 0x104) != 0xff || Board.read(MBX + 0x100) != 0xffff { return 5 }
+    provide { GpuHw.Live } {
+        gpu_build_work(work_phys, scene)
+    }
+    let result = 9u32
+    let mapped = provide { GpuHw.Live } { mbx_scene_map(scratch_phys, work_phys, frame_phys) }
+    if mapped {
+        let initial = Board.read(MBX + 0x12c)
+        if initial & (0xff0000 | RENDER_DONE | RENDER_ERROR) != 0 {
+            result = 11
+        } else {
+            let start = Board.read(TIMER_F)
+            mbx_render_screen()
+            result = 12
+            for _ in 0..500_000 {
+                let status = Board.read(MBX + 0x12c)
+                if status & RENDER_ERROR != 0 { break }
+                if status & RENDER_DONE == RENDER_DONE {
+                    Board.write(MBX + 0x134, RENDER_DONE)
+                    result = if Board.read(MBX + 0x12c) & RENDER_DONE == 0 { 0 } else { 13 }
+                    break
+                }
+                if Board.read(TIMER_F) - start >= 50_000 { break }
+            }
+        }
+    }
+    Board.write(MBX + 0x130, 0)
+    Board.write(MBX + 0x134, 0xffff)
+    if !mbx_reset() { return 4 }
+    result
+}
+
+// Render the staged 3D scene directly into the off-screen framebuffer if the
+// foreground app owns it and the target scanout page needs redraw.
+@export("gpu_frame")
+@overflow(wrap)
+pub fn gpu_frame(
+    frame_phys: u32, controls: u32, d: [u32], mut gpu: [u32],
+    page: [u32], scratch_phys: u32, work_phys: u32,
+) -> u32 {
+    if gpu.len < GPU_SCENE_WORDS.to_u64() || gpu[0] != GPU_MAGIC { return 0 }
+    if controls & GRID_SLOT == 0 || controls & PROMPT != 0 { return 0 }
+    let app = screen_slot(controls & SCREEN, 0)
+    if app == 0 || app != gpu[GPU_OWNER] || app != d[MAPPED] { return 0 }
+    let spec = foreground_spec(app, d)
+    if spec.grants & (USE_GPU | USE_FULLSCREEN) != (USE_GPU | USE_FULLSCREEN) { return 0 }
+    let changed = if page[0] != 0 { controls ^ (page[0] - 1) } else { 0xffffffffu32 }
+    if changed & VIEW_PAGE == 0 && page[1] == d[VERSION] && page[4] != 0 { return 0 }
+    provide { Board } {
+        let saved = Board.read(MBX_GATE)
+        let start = Board.read(TIMER_F)
+        let result = 1u32
+        if saved & MBX_MASK == MBX_MASK && Board.read(CLOCK) & 15 == 0 {
+            Board.write(MBX_GATE, saved ^ MBX_MASK)
+            if Board.read(MBX_GATE) == saved ^ MBX_MASK {
+                result = mbx_scene_run(scratch_phys, work_phys, frame_phys, gpu)
+            } else {
+                result = 2
+            }
+            Board.write(MBX_GATE, saved)
+        }
+        let elapsed = Board.read(TIMER_F) - start
+        gpu[GPU_STATUS] = result
+        gpu[GPU_US] = elapsed
+        if result == 0 {
+            gpu[GPU_FRAMES] += 1
+            return 1
+        }
+    }
+    0
+}
+
+@export("gpu_snapshot")
+pub fn gpu_snapshot(mut page: [u32], d: [u32], gpu: [u32]) {
+    let spec = foreground_spec(d[MAPPED], d)
+    if spec.grants & USE_GPU == 0 { return }
+    let owned = gpu.len >= GPU_HEADER.to_u64() && gpu[GPU_OWNER] == d[MAPPED]
+    page[21] = if owned { gpu[GPU_STATUS] } else { 0 }
+    page[22] = if owned { gpu[GPU_US] } else { 0 }
+    if page.len > GPU_PAGE_OFFSET.to_u64() { page[GPU_PAGE_OFFSET] = 0 }
+}

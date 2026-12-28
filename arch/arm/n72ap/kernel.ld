@@ -102,6 +102,9 @@ SECTIONS {
         space_words = ABSOLUTE((. - space_table) / 4);
         active_space = .;
         . += 8 * 4;
+        gpu_scene = .;
+        . += 3080 * 4;
+        gpu_words = ABSOLUTE((. - gpu_scene) / 4);
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */
         /* Zero magic means use the bundled image until a successful upload. */
         app_overrides = .;
@@ -137,6 +140,10 @@ SECTIONS {
         mbx_scratch = .;
         ASSERT((mbx_scratch & 0xfff) == 0, "MBX tables require page alignment")
         . += 16K;
+        /* Uncached MBX Lite per-app 3D workspace (20K params, 12K regions, 32K lists). */
+        mbx_work = .;
+        ASSERT((mbx_work & 0xfff) == 0, "MBX work buffer requires page alignment")
+        . += 64K;
         /* Put table alignment padding before user memory, keeping it
            privileged. The guard separates workspace and descending stack. */
         . = ALIGN(. + user_words * 4 + 4K, 16K) - user_words * 4 - 4K;

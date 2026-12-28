@@ -143,6 +143,28 @@ draw:
     ldrne r10, =framebuffer
     ldreq r11, =back_history
     ldrne r11, =boot_history
+    mov r0, #0
+    str r0, [r11, #20]         @ Clear page[5] (gpu_drawn) before paint
+    ldr r1, =gpu_scene
+    ldr r2, [r1]
+    cmp r2, #0
+    beq do_paint
+    ldr r0, =mbx_scratch
+    ldr r2, =mbx_work
+    push {r0, r2}              @ scratch_phys, work_phys
+    mov r0, r11
+    mov r2, #HISTORY_WORDS
+    push {r0, r2}              @ page history slice
+    ldr r2, =gpu_words
+    push {r1, r2}              @ gpu_scene slice
+    mov r0, r10                @ frame_phys
+    mov r1, r7                 @ controls
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl gpu_frame
+    add sp, sp, #24
+    str r0, [r11, #20]         @ page[5] = 1 if MBX rendered this frame
+do_paint:
     ldr r0, =touch_state
     ldr r1, =diagnostics
     ldr r2, =DIAG_WORDS
@@ -302,6 +324,16 @@ poll_power:
     ldr r3, =STATE_WORDS
     bl app_snapshot
     add sp, sp, #40
+    ldr r10, =active_space
+    ldr r0, =gpu_scene
+    ldr r1, =gpu_words
+    push {r0, r1}
+    ldr r0, [r10, #8]          @ app data_phys
+    ldr r1, [r10, #12]         @ abi_words
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl gpu_snapshot
+    add sp, sp, #8
 run_app_slice:
     ldr r10, =active_space
     mov r0, r6                 @ 1=fresh, 2=resume
@@ -309,9 +341,12 @@ run_app_slice:
     ldr r2, [r10, #0]          @ l1_phys
     ldr r3, [r10, #4]          @ asid
     bl app_slice
+    ldr r10, =gpu_scene
+    ldr r11, =gpu_words
+    push {r10, r11, r12}       @ gpu_scene + alignment pad
     ldr r10, =phys_pool
     ldr r11, =phys_words
-    push {r10, r11, r12}       @ pool + alignment pad
+    push {r10, r11}
     ldr r10, =space_table
     ldr r11, =space_words
     push {r10, r11}
@@ -329,11 +364,11 @@ run_app_slice:
     ldr r11, =STATE_WORDS
     push {r0, r10, r11}        @ result + state slice
     ldr r2, [r12, #8]          @ data_phys
-    mov r3, #320
+    ldr r3, [r12, #12]         @ abi_words
     ldr r0, =deck_state
     ldr r1, =DECK_WORDS
     bl app_result
-    add sp, sp, #56
+    add sp, sp, #64
     and r1, r0, #1
     orr r5, r5, r1
 after_app:
@@ -479,6 +514,28 @@ __aeabi_memclr8:
 __aeabi_memclr4:
     mov r2, #0
     b __aeabi_memset
+
+.section .text.__aeabi_memcpy4, "ax"
+.global __aeabi_memcpy4, __aeabi_memcpy8
+.type __aeabi_memcpy8, %function
+.type __aeabi_memcpy4, %function
+__aeabi_memcpy8:
+__aeabi_memcpy4:
+1:
+    cmp r2, #4
+    blo 2f
+    ldr r3, [r1], #4
+    str r3, [r0], #4
+    sub r2, r2, #4
+    b 1b
+2:
+    cmp r2, #0
+    bxeq lr
+    ldrb r3, [r1], #1
+    strb r3, [r0], #1
+    subs r2, r2, #1
+    bne 2b
+    bx lr
 
 .section .text.delay, "ax"
 .global delay_us

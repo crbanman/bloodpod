@@ -134,8 +134,9 @@ def registered_apps():
 def valid_install(tag, grants, label):
     arena_bits = grants & 0x003f0000
     base = grants & ~0x003f0000
-    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0x7c7
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0xfc7
             and (not arena_bits or base & 0x400)
+            and (not base & 0x800 or (base & 0x140) == 0x140)
             and (not base & 0x80 or base & 2)
             and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
 

@@ -273,9 +273,10 @@ priv fn allowed_fullscreen(word: u32) -> bool {
 // Commit a whole list while user mode is stopped. Scanout and repaint
 // use only the checked kernel copy, even if the next event is preempted.
 @overflow(wrap)
-priv fn app_result_with(
+priv fn app_result_gpu(
     mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32],
     mut overrides: [u32], mut light: [u32], mut spaces: [u32], mut pool: [u32],
+    mut gpu: [u32],
 ) -> u32 needs { SpaceHw } {
     if result == 0 {
         if d[PANEL_RUN] >= 8 { return stop_app(mut d, mut state, SLICE_LIMIT, mut spaces, mut pool) }
@@ -285,9 +286,15 @@ priv fn app_result_with(
     if result != 1 { return stop_app(mut d, mut state, result, mut spaces, mut pool) }
     let spec = foreground_spec(d[MAPPED], d)
     if spec.grants & USE_DISPLAY == 0 { return stop_app(mut d, mut state, DENIED, mut spaces, mut pool) }
+    let has_gpu = false
+    if spec.grants & USE_GPU != 0 {
+        let (gpu_ok, staged) = gpu_stage_scene(page, d[MAPPED], mut gpu)
+        if !gpu_ok { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
+        has_gpu = staged
+    }
     let count = page[64]
-    if count == 0 || count > 255 { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
-    let samples = layer_count(page[65])
+    if (count == 0 && !has_gpu) || count > 255 { return stop_app(mut d, mut state, 10, mut spaces, mut pool) }
+    let samples = if count != 0 { layer_count(page[65]) } else { 0u32 }
     if samples != 0 && (spec.grants & USE_FRAMES == 0 || samples >= count ||
         (page[65] & 0xffffff == SCREEN_FIELD && spec.grants & USE_FULLSCREEN == 0) ||
         !valid_layer(page[65], samples)) {
@@ -328,12 +335,21 @@ priv fn app_result_with(
     1
 }
 
+priv fn app_result_with(
+    mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32],
+    mut overrides: [u32], mut light: [u32], mut spaces: [u32], mut pool: [u32],
+) -> u32 needs { SpaceHw } {
+    let gpu = [0u32; 8]
+    app_result_gpu(mut d, page, result, mut state, active, mut overrides, mut light, mut spaces, mut pool, mut gpu[..])
+}
+
 @export("app_result")
 pub fn app_result(
     mut d: [u32], page: [u32], result: u32, mut state: [u32], active: [u32],
     mut overrides: [u32], mut light: [u32], mut spaces: [u32], mut pool: [u32],
+    mut gpu: [u32],
 ) -> u32 {
     provide { Mmu, SpaceHw.Live } {
-        app_result_with(mut d, page, result, mut state, active, mut overrides, mut light, mut spaces, mut pool)
+        app_result_gpu(mut d, page, result, mut state, active, mut overrides, mut light, mut spaces, mut pool, mut gpu)
     }
 }

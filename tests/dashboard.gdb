@@ -382,6 +382,39 @@ if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_fpu
     quit 1
 end
 
+# Standalone VFP11 + PowerVR MBX Lite 3D app: verifies USE_GPU scene staging,
+# explicit hardware-absent reporting in QEMU (never faking success), scene
+# switching on tap, and complete page reclaim on removal.
+set $pool_before_poly = ((unsigned int*)&phys_pool)[1]
+python publish_app(open("poly.app", "rb").read())
+start_app 0
+if $deck[76] != 2 || $shell[15] != 1
+    echo Poly 3D app did not publish a Home tile\n
+    quit 1
+end
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+set $poly_data = ((unsigned int*)&active_space)[2]
+set $gpu_buf = (unsigned int*)&gpu_scene
+if $gpu_buf[0] != 0x33445042 || $gpu_buf[2] < 20 || $gpu_buf[2] > 256 || $gpu_buf[4] != 1
+    echo Poly 3D scene did not stage cleanly or faked MBX hardware in QEMU\n
+    quit 1
+end
+# Tap switches from TORUS (0) to CRYSTAL (1) and updates staged triangle list.
+grid_input 0x00a05a40 240 0x01000060
+grid_input 0x42505d40 0 0x60
+if ((unsigned int*)$poly_data)[321] != 1 || $gpu_buf[0] != 0x33445042 || $gpu_buf[2] < 20
+    echo Poly 3D tap did not switch scene cleanly\n
+    quit 1
+end
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+grid_input 0x4c507c40 0x3159 0
+if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_poly
+    echo Removing Poly app leaked physical pages\n
+    quit 1
+end
+
 # The fullscreen app gets the former Home button, the far corner and
 # every pixel in between. The physical Home key still exits.
 python publish_app(open("touch.app", "rb").read())

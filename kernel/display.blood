@@ -89,8 +89,10 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
         if changed != 0 { rows |= 1 << ((word >> 9 & 511)/20) }
         page[16+i] = word
     }
+    let gpu_drawn = fullscreen && page[5] != 0
+    page[5] = 0
     if surface { draw_field(mut frame, d, samples) }
-    else if full {
+    else if full && !gpu_drawn {
         if fullscreen { rect(mut frame, 0, 0, 320, 480, BACKGROUND) }
         else { rect(mut frame, 12, 66, 296, if controls & GRID_SLOT != 0 { GRID_HEIGHT } else { 272u64 }, BACKGROUND) }
         if system { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }

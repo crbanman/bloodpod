@@ -21,12 +21,13 @@ priv fn app_char(ch: u32) -> bool {
 priv fn install_slot(image: [u32], d: [u32]) -> u32 {
     let tag = image[6]
     let grants = image[7]
-    let allowed = USE_DISPLAY | USE_INPUT | USE_TIMER | USE_FRAMES | USE_MULTITOUCH | USE_FULLSCREEN | USE_MOTION | USE_ARENA
+    let allowed = USE_DISPLAY | USE_INPUT | USE_TIMER | USE_FRAMES | USE_MULTITOUCH | USE_FULLSCREEN | USE_MOTION | USE_ARENA | USE_GPU
     let base_grants = grants & (0xffffffff ^ ARENA_MASK)
     let arena_bits = grants & ARENA_MASK
     if image.len <= 8+ART_WORDS || tagged_slot(tag) != 0 ||
         base_grants & USE_DISPLAY == 0 || base_grants & allowed != base_grants ||
         (arena_bits != 0 && base_grants & USE_ARENA == 0) ||
+        (base_grants & USE_GPU != 0 && base_grants & (USE_FRAMES | USE_FULLSCREEN) != (USE_FRAMES | USE_FULLSCREEN)) ||
         (base_grants & USE_MULTITOUCH != 0 && base_grants & USE_INPUT == 0) { return 0 }
     for i in 0u32..4 {
         if !app_char((tag >> (8*i)) & 255) { return 0 }

@@ -1,0 +1,6 @@
+Package {
+    name: "poly"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["poly_main"] }
+}

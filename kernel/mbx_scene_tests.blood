@@ -1,0 +1,154 @@
+pub layer GpuHw.Ram(mem: view std.sync.Mutex<Map<u32, u32>>): GpuHw {
+    fn read(address: u32) -> u32 { mem.with { m => m.lookup(address) ?? 0u32 } }
+    fn write(address: u32, value: u32) {
+        let stored = if address == MBX_MMU + 0x20 { value | 0x10000 } else { value }
+        mem.with { m => m.insert(address, stored) }
+    }
+    fn drain() {}
+}
+
+test "gpu float coordinate and depth validators reject NaN, Inf, and out-of-range values" {
+    assert gpu_coord_valid(0x00000000) // +0.0
+    assert gpu_coord_valid(0x80000000) // -0.0
+    assert gpu_coord_valid(0x43a00000) // 320.0
+    assert gpu_coord_valid(0x43f00000) // 480.0
+    assert gpu_coord_valid(0xc3a00000) // -320.0
+    assert !gpu_coord_valid(0x45000000) // 2048.0 (exp 138)
+    assert !gpu_coord_valid(0x7f800000) // +Inf
+    assert !gpu_coord_valid(0x7fc00000) // NaN
+
+    assert gpu_depth_valid(0x3f000000) // 0.5
+    assert gpu_depth_valid(0x3dcccccd) // 0.1
+    assert gpu_depth_valid(0x3f7fffff) // just below 1.0
+    assert !gpu_depth_valid(0x3f800000) // 1.0 (background clear plane)
+    assert !gpu_depth_valid(0x00000000) // 0.0
+    assert !gpu_depth_valid(0xbf000000) // -0.5
+    assert !gpu_depth_valid(0x7fc00000) // NaN
+
+    assert gpu_float_clamp(0xc1200000, 319) == 0   // -10.0
+    assert gpu_float_clamp(0x3f000000, 319) == 0   // 0.5
+    assert gpu_float_clamp(0x41880000, 319) == 17  // 17.0
+    assert gpu_float_clamp(0x439f8000, 319) == 319 // 319.0
+    assert gpu_float_clamp(0x44000000, 319) == 319 // 512.0 clamped
+    assert gpu_float_clamp(0x43ef8000, 479) == 479 // 479.0
+}
+
+test "gpu_stage_scene validates triangles and rejects corrupt submissions" {
+    let page: Vec<u32> = Vec.with_capacity(16384)
+    for _ in 0..16384 { page.push(0) }
+    let scene: Vec<u32> = Vec.with_capacity(GPU_SCENE_WORDS.to_u64())
+    for _ in 0..GPU_SCENE_WORDS.to_u64() { scene.push(0) }
+
+    // Zero magic cleanly opts into 2D-only for this frame.
+    let (ok0, has0) = gpu_stage_scene(page.view_of(), 6, mut scene.items.slice_mut(0, GPU_SCENE_WORDS.to_u64()))
+    assert ok0 && !has0 && scene[0] == 0
+
+    // Bad magic is rejected.
+    page[GPU_PAGE_OFFSET] = 0x12345678
+    let (ok1, _) = gpu_stage_scene(page.view_of(), 6, mut scene.items.slice_mut(0, GPU_SCENE_WORDS.to_u64()))
+    assert !ok1
+
+    // Valid single triangle stages cleanly.
+    page[GPU_PAGE_OFFSET] = GPU_MAGIC
+    page[GPU_PAGE_OFFSET + 1] = 0x112233
+    page[GPU_PAGE_OFFSET + 2] = 1
+    page[GPU_PAGE_OFFSET + 3] = 0
+    let b = GPU_PAGE_OFFSET + 4
+    // (16.0, 32.0, 0.5) -> (40.0, 32.0, 0.5) -> (28.0, 64.0, 0.5)
+    page[b] = 0x41800000; page[b + 1] = 0x42000000; page[b + 2] = 0x3f000000; page[b + 3] = 0xff0000
+    page[b + 4] = 0x42200000; page[b + 5] = 0x42000000; page[b + 6] = 0x3f000000; page[b + 7] = 0x00ff00
+    page[b + 8] = 0x41e00000; page[b + 9] = 0x42800000; page[b + 10] = 0x3f000000; page[b + 11] = 0x0000ff
+    let (ok2, has2) = gpu_stage_scene(page.view_of(), 6, mut scene.items.slice_mut(0, GPU_SCENE_WORDS.to_u64()))
+    assert ok2 && has2 && scene[0] == GPU_MAGIC && scene[GPU_CLEAR] == 0x112233 && scene[GPU_TRIS] == 1 && scene[GPU_OWNER] == 6
+
+    // NaN coordinate or out-of-range triangle count is rejected.
+    page[b] = 0x7fc00000
+    let (ok3, _) = gpu_stage_scene(page.view_of(), 6, mut scene.items.slice_mut(0, GPU_SCENE_WORDS.to_u64()))
+    assert !ok3
+    page[b] = 0x41800000
+    page[GPU_PAGE_OFFSET + 2] = GPU_MAX_TRIS + 1
+    let (ok4, _) = gpu_stage_scene(page.view_of(), 6, mut scene.items.slice_mut(0, GPU_SCENE_WORDS.to_u64()))
+    assert !ok4
+}
+
+test "gpu_build_work bins triangles per tile and mbx_scene_map isolates GPU MMU" {
+    let mem = std.sync.Mutex.new(Map.new<u32, u32>())
+    let work: u32 = 0x0a700000
+    let scratch: u32 = 0x0a6f0000
+    let frame: u32 = 0x0fc00000
+    let scene: Vec<u32> = Vec.with_capacity(GPU_SCENE_WORDS.to_u64())
+    for _ in 0..GPU_SCENE_WORDS.to_u64() { scene.push(0) }
+    scene[0] = GPU_MAGIC
+    scene[GPU_CLEAR] = 0x0b0e17
+    scene[GPU_TRIS] = 1
+    // Triangle inside tile (tx=2..5, ty=2..4): x in [16..40], y in [32..64].
+    scene[GPU_HEADER] = 0x41800000
+    scene[GPU_HEADER + 1] = 0x42000000
+    scene[GPU_HEADER + 2] = 0x3f000000
+    scene[GPU_HEADER + 3] = 0xff4258
+    scene[GPU_HEADER + 4] = 0x42200000
+    scene[GPU_HEADER + 5] = 0x42000000
+    scene[GPU_HEADER + 6] = 0x3f000000
+    scene[GPU_HEADER + 7] = 0x67dab5
+    scene[GPU_HEADER + 8] = 0x41e00000
+    scene[GPU_HEADER + 9] = 0x42800000
+    scene[GPU_HEADER + 10] = 0x3f000000
+    scene[GPU_HEADER + 11] = 0x4895ef
+
+    provide { GpuHw.Ram(mem) } {
+        gpu_build_work(work, scene.view_of())
+        assert mbx_scene_map(scratch, work, frame)
+    }
+
+    // Background color word and triangle ISP word.
+    assert mem.with { m => m.lookup(work + 4 * (0x1a + 14)) ?? 0u32 } == 0xff0b0e17
+    assert mem.with { m => m.lookup(work + 4 * 0x40) ?? 0u32 } == 0xe0000000
+    assert mem.with { m => m.lookup(work + 4 * (0x40 + 1)) ?? 0u32 } == 0x22200e80
+    // Tile (0,0) is empty -> points to shared empty list at GPU_LISTS_VA.
+    assert mem.with { m => m.lookup(work + GPU_REGIONS_OFF + 4) ?? 0u32 } == GPU_LISTS_VA
+    // Tile (tx=3, ty=2) = index 2*40+3 = 83 overlaps the triangle -> non-empty list.
+    let hit_list = mem.with { m => m.lookup(work + GPU_REGIONS_OFF + 83 * 8 + 4) ?? 0u32 }
+    assert hit_list > GPU_LISTS_VA
+    let list_off = hit_list - GPU_LISTS_VA
+    assert mem.with { m => m.lookup(work + GPU_LISTS_OFF + list_off) ?? 0u32 } == 0x4000002b
+    assert mem.with { m => m.lookup(work + GPU_LISTS_OFF + list_off + 4) ?? 0u32 } == 0x40800040
+    assert mem.with { m => m.lookup(work + GPU_LISTS_OFF + list_off + 8) ?? 0u32 } == 0xf0000000
+    // Last tile carries end bit 0x80000000.
+    let last_tile = mem.with { m => m.lookup(work + GPU_REGIONS_OFF + (GPU_TILES - 1) * 8) ?? 0u32 }
+    assert last_tile == (0x80000000u32 | (29 << 8) | 39)
+
+    // MBX MMU isolation: page 0 invalid, pages 1..16 = work, pages 17..166 = frame, 167+ invalid.
+    assert mem.with { m => m.lookup(scratch) ?? 0u32 } == 0xbad43210
+    assert mem.with { m => m.lookup(scratch + 4) ?? 0u32 } == work
+    assert mem.with { m => m.lookup(scratch + 4 * 16) ?? 0u32 } == work + 15 * PAGE
+    assert mem.with { m => m.lookup(scratch + 4 * 17) ?? 0u32 } == frame
+    assert mem.with { m => m.lookup(scratch + 4 * 166) ?? 0u32 } == frame + 149 * PAGE
+    assert mem.with { m => m.lookup(scratch + 4 * 167) ?? 0u32 } == 0xbad43210
+    assert mem.with { m => m.lookup(scratch + PAGE) ?? 0u32 } == 0xbad43210
+    let _ = mem.into_inner()
+}
+
+test "gpu_build_work falls back to global list when full-screen triangles exceed tile budget" {
+    let mem = std.sync.Mutex.new(Map.new<u32, u32>())
+    let work: u32 = 0x0a700000
+    let scene: Vec<u32> = Vec.with_capacity(GPU_SCENE_WORDS.to_u64())
+    for _ in 0..GPU_SCENE_WORDS.to_u64() { scene.push(0) }
+    scene[0] = GPU_MAGIC
+    scene[GPU_CLEAR] = 0x000000
+    scene[GPU_TRIS] = 16
+    // 16 full-screen triangles -> 16 * 1200 = 19,200 hits > GPU_LIST_CAP (7,600).
+    for t in 0u32..16 {
+        let s = GPU_HEADER + t * GPU_TRI_WORDS
+        scene[s] = 0x00000000; scene[s + 1] = 0x00000000; scene[s + 2] = 0x3f000000; scene[s + 3] = 0xffffff
+        scene[s + 4] = 0x439f8000; scene[s + 5] = 0x00000000; scene[s + 6] = 0x3f000000; scene[s + 7] = 0xffffff
+        scene[s + 8] = 0x00000000; scene[s + 9] = 0x43ef8000; scene[s + 10] = 0x3f000000; scene[s + 11] = 0xffffff
+    }
+    provide { GpuHw.Ram(mem) } {
+        gpu_build_work(work, scene.view_of())
+    }
+    let last_list = mem.with { m => m.lookup(work + GPU_REGIONS_OFF + (GPU_TILES - 1) * 8 + 4) ?? 0u32 }
+    assert last_list == GPU_LISTS_VA + GPU_GLOBAL_OFF * 4
+    assert mem.with { m => m.lookup(work + GPU_LISTS_OFF + GPU_GLOBAL_OFF * 4) ?? 0u32 } == 0x4000002b
+    assert mem.with { m => m.lookup(work + GPU_LISTS_OFF + (GPU_GLOBAL_OFF + 17) * 4) ?? 0u32 } == 0xf0000000
+    let _ = mem.into_inner()
+}
