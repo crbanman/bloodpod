@@ -271,3 +271,20 @@ test "landscape text and blended pads use checked physical bounds and skip layer
     assert(pixels[416*320+255] == 0x112233 && pixels[416*320+256] == 0x4c4c4c)
     assert(pixels[320*480-1] == 0x4c4c4c)
 }
+
+test "full panel density covers both edges, blends across strips and clears old drops" {
+    let pixels = Vec.filled(320*480, 0u32)
+    let d = [0u32; 352]
+    d[PUBLISHED+1] = SCREEN_FIELD | (192 << 24)
+    for i in 0u32..192 { d[PUBLISHED+2+i] = (160 << 7) | (160 << 23) }
+    draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 192)
+    assert(pixels[160*320+160] == 0x600311)
+    d[PUBLISHED+2] = 0
+    d[PUBLISHED+3] = (319 << 7) | (479 << 23)
+    d[PUBLISHED+4] = (80 << 7) | (320 << 23)
+    d[PUBLISHED+5] = 0xffffffff
+    draw_field(mut pixels.items.slice_mut(0, 320*480), d[..], 4)
+    assert(pixels[0] != BACKGROUND && pixels[320*480-1] != BACKGROUND)
+    assert(pixels[160*320+160] == BACKGROUND)
+    for y in 318u32..323 { assert(pixels[y*320+80] != BACKGROUND) }
+}

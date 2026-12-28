@@ -4,15 +4,18 @@ priv const VECTOR_LAYER: u32 = 7 << 21
 priv const MIXED_LAYER: u32 = 5 << 21
 priv const FIELD_LAYER: u32 = 6 << 21
 
+priv const SCREEN_FIELD: u32 = FIELD_LAYER | 1
+
 priv fn layer_count(first: u32) -> u32 {
     let kind = first & 0xffffff
-    if kind == VECTOR_LAYER || kind == FIELD_LAYER || kind & 0xffff00 == MIXED_LAYER {
+    if kind == VECTOR_LAYER || kind == FIELD_LAYER || kind == SCREEN_FIELD || kind & 0xffff00 == MIXED_LAYER {
         first >> 24
     } else { 0 }
 }
 
 // Mixed lists split one bounded payload into density samples and strokes.
 priv fn valid_layer(first: u32, samples: u32) -> bool {
+    if first & 0xffffff == SCREEN_FIELD { return samples <= 192 }
     if first & 0xffffff == FIELD_LAYER { return samples <= 128 }
     if first & 0xffff00 != MIXED_LAYER { return true }
     let points = first & 255

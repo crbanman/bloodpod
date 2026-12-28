@@ -442,7 +442,7 @@ reader["check_app"](image)
 reader["check_app"](image[:24] + b"CON1" + image[28:])
 reader["check_app"](image[:24] + b"SYS1" + image[28:])
 reader["check_app"](image[:24] + b"CPU1" + image[28:])
-reader["check_app"](image[:24] + b"FLX1" + image[28:])
+reader["check_app"](image[:24] + b"FLX2" + image[28:])
 
 
 def sized_app(size, abi=2, words=16384):

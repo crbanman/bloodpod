@@ -218,14 +218,19 @@ end
 set {unsigned int}$state = 1
 grid_input 0x00ea5a40 202 0x04000000
 grid_input 0x42505d40 0 0x50
-if $deck[81] != 0x24c00000
+if $deck[81] != 0x80c00001
     echo Flux did not start with the fluid layer\n
     quit 1
 end
 dump binary memory fluid.xrgb $fb $end
-grid_input 0x01085a40 409 0x01000050
+# Double tap reveals diagnostics, then use the bottom-right mode key.
+grid_input 0x00805a40 220 0x01000050
 grid_input 0x42505d40 0 0x50
-if ((unsigned int*)&user_data)[18] != 1 || $deck[81] != 0x90e00000 || *(unsigned int*)($fb + 4*(78*320+12)) != 0xff4258
+grid_input 0x00805a40 220 0x01000050
+grid_input 0x42505d40 0 0x50
+grid_input 0x01085a40 450 0x01000050
+grid_input 0x42505d40 0 0x50
+if ((unsigned int*)&user_data)[330] != 1 || $deck[81] != 0x90e00000 || *(unsigned int*)$fb != 0x1b1b1b
     echo Flux did not switch layers and submit its vectors on release\n
     quit 1
 end
@@ -235,14 +240,14 @@ dump binary memory flux.xrgb $fb $end
 grid_input 0x00945a40 270 0x01000050
 grid_input 0x00945b40 214 0x01000050
 grid_input 0x42505d40 0 0x50
-if ((unsigned int*)&user_data)[12] != 1002
+if ((unsigned int*)&user_data)[325] != 1002
     echo Tilt did not wrap on an upward drag\n
     quit 1
 end
 python flux = tagged("flux", b"flx!")
 python publish_app(flux)
 start_app 0x50
-if $deck[76] != 2 || ((unsigned int*)&user_data)[18] != 0
+if $deck[76] != 2 || ((unsigned int*)&user_data)[330] != 0
     echo Grid app retained state across replacement\n
     quit 1
 end
@@ -263,7 +268,7 @@ if $deck[76] != 2 || $shell[15] != 1
 end
 grid_input 0x00ea5a40 202 0x04000000
 grid_input 0x42505d40 0 0x50
-grid_input 0x01125a40 32 0x40000050
+grid_input 0x00085c40 0 0x58
 grid_input 0x42505d40 0 0
 grid_input 0x00565a40 374 0x07000000
 grid_input 0x42505d40 0 0x60

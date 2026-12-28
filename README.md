@@ -27,11 +27,10 @@ The two games, [Surge](apps/surge/) and [Suture](apps/suture/), were
 - **[Home](docs/screenshots/home.png)** shows six built-in tiles from the
   [app registry](apps/registry.json) and up to two installed apps.
   Press Home to leave any app.
-- **[Flux](docs/screenshots/flux.png)** simulates a pool of blood. Tap to
-  scatter drops, drag to stir and lift to let them settle. Tap **Twist**
-  to rotate a wire sculpture by hand and **Blood** to return. Volume
-  changes the number of drops or lines. The corners show FPS and peak
-  paint time.
+- **[Flux](docs/screenshots/flux.png)** fills the screen with a pool of blood.
+  Tilt to pour, stir with multiple fingers or flick to scatter drops.
+  Volume changes the drop count. Double-tap for diagnostics and **Twist**,
+  a wire sculpture you can rotate by hand.
 - **[Deck](docs/screenshots/deck.png)** connects to a Linux computer over USB.
   Run [`make deck`](docs/operations/00_development.md#desktop-companion)
   for live [CPU stats](docs/screenshots/stats.png) from Home or Deck. The example profile

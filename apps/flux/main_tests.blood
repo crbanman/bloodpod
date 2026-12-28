@@ -1,68 +1,76 @@
-test "only a completed mode tap changes views and switching back reseeds the fluid" {
-    let p = [0u32; 704]
-    for mode in [0u32, 1, 0] {
-        p[1] = 0x81080199
-        p[3] = 0
-        let _ = flux_main(mut p[..])
-        p[1] = 0
-        p[3] = if mode == 0 && p[SHAPE] == 0 { 0 } else { 1 }
-        let _ = flux_main(mut p[..])
-        assert(p[SHAPE] == mode)
-        assert(p[LIVE] == (if mode == 0 { 36u32 } else { 0u32 }))
-    }
+priv fn tap(mut p: [u32], point: u32, action: u32) {
+    p[1] = point
+    p[7] = point
+    p[3] = 0
+    provide { Display.Page, Input.Page, Frames.Page, MultiTouch.Page, Motion.Page, Fullscreen.Page } { update(mut p) }
+    p[1] = 0
+    p[7] = 0
+    p[3] = action
+    provide { Display.Page, Input.Page, Frames.Page, MultiTouch.Page, Motion.Page, Fullscreen.Page } { update(mut p) }
 }
 
-test "stirring changes the fluid, lifting preserves momentum, and the densest list stays bounded" {
-    let p = [0u32; 704]
-    let idle = [0u32; 704]
-    for keys in [1u32, 0, 1, 0, 1, 0] {
-        p[0] = keys
-        idle[0] = keys
-        let _ = flux_main(mut p[..])
-        let _ = flux_main(mut idle[..])
+test "two completed taps toggle the overlay and only its visible switch opens Twist" {
+    let p = [0u32; 1400]
+    let button = 0x810801c2u32
+    p[DENSITY] = 7
+    tap(mut p[..], button, 0)
+    tap(mut p[..], button, 1)
+    assert(p[HUD] == 0 && p[65] == 0xc0c00001 && p[64] == 193)
+    tap(mut p[..], button, 1)
+    assert(p[HUD] == 1 && p[SHAPE] == 0 && p[64] > 193 && p[64] <= 255)
+    tap(mut p[..], button, 1)
+    assert(p[65] == 0x90e00000 && p[SHAPE] == 1)
+    p[0] = 1
+    let _ = flux_main(mut p[..])
+    assert(p[65] == 0xc0e00000 && p[64] <= 255)
+    p[0] = 0
+    tap(mut p[..], button, 1)
+    assert(p[HUD] == 0 && p[65] == 0xc0c00001)
+}
+
+test "independent fingers carry drops in opposite directions and release preserves momentum" {
+    let p = [0u32; 1400]
+    p[LIVE] = 2
+    p[17] = 0x80000000
+    p[POS] = (60 << 7) | (180 << 23)
+    p[POS+1] = (260 << 7) | (180 << 23)
+    for i in 0u32..2 {
+        p[7] = 0x803c00b4+(i << 20)
+        p[16] = 0x810400b4-(i << 20)
+        provide { Display.Page, Motion.Page, MultiTouch.Page } { liquid(mut p[..], 2, 2) }
     }
-    for i in 0u32..180 {
+    assert(p[VX].to_i32() > 0 && p[VX+1].to_i32() < 0)
+    p[7] = 0
+    let before = p[POS]
+    provide { Display.Page, Motion.Page, MultiTouch.Page } { liquid(mut p[..], 2, 2) }
+    assert(p[POS] > before && p[PREV] == 0 && p[PREV+9] == p[16])
+}
+
+test "tilting reverses a full pool and all drops stay inside the vessel" {
+    let p = [0u32; 1400]
+    p[DENSITY] = 7
+    for i in 0u32..240 {
         p[4] = i*16667
-        idle[4] = p[4]
-        p[0] = if i == 0 { 1 } else { 0 }
-        idle[0] = p[0]
-        p[1] = if i < 60 { 0x804000c0 + ((3*i)<<16) } else { 0 }
-        p[3] = if i == 60 { 1 } else { 0 }
+        p[17] = if i < 120 { 0x8000c838 } else { 0x800038c8 }
         let _ = flux_main(mut p[..])
-        let _ = flux_main(mut idle[..])
-        assert(p[SHAPE] == 0 && p[65] == 0x80c00000 && 65+p[64] <= POS)
+        let sum_x = 0u32
+        let sum_y = 0u32
         for j in 0u32..MAX_DROPS {
             let point = p[POS+j]
-            let x = point >> 8 & 255
-            let y = point >> 24
-            assert(p[66+j] == (point & 0xfffffff0) | (j*13 & 15))
-            assert(x >= 16 && y >= 16 && x <= 239 && y <= 239)
-            let u = p[VX+j]
-            let v = p[VY+j]
-            assert((u <= 3072 || u >= 0xfffff400) && (v <= 3072 || v >= 0xfffff400))
+            let x = (point & 65535) >> 7
+            let y = point >> 23
+            assert(p[66+j] == (point & 0xfffffff0) | (j*13 % 10))
+            assert(x >= 8 && y >= 8 && x <= 311 && y <= 471)
+            sum_x += x
+            sum_y += y
         }
-        if i == 60 || i == 179 { assert(p[POS] != idle[POS]) }
+        if i == 119 { assert(sum_x > 175*MAX_DROPS && sum_y > 300*MAX_DROPS) }
+        if i == 239 { assert(sum_x < 145*MAX_DROPS && sum_y < 180*MAX_DROPS) }
     }
-}
-
-test "switching out of a dense fluid frame respects the vector budget" {
-    let p = [0u32; 704]
-    p[DENSITY] = 7
-    p[1] = 0x81080199
-    let _ = flux_main(mut p[..])
-    p[1] = 0
-    p[3] = 1
-    let _ = flux_main(mut p[..])
-    assert(p[65] == 0xc0e00000 && p[LIVE] == 0)
-    p[1] = 0x81080199
-    let _ = flux_main(mut p[..])
-    p[1] = 0
-    let _ = flux_main(mut p[..])
-    assert(p[65] == 0x30c00000 && p[LIVE] == 48)
 }
 
 test "volume edges change the line budget once and the largest list fits" {
-    let p = [0u32; 704]
+    let p = [0u32; 1400]
     p[SHAPE] = 1
     for keys in [1u32, 1, 0, 1, 0] {
         p[0] = keys
@@ -79,7 +87,7 @@ test "volume edges change the line budget once and the largest list fits" {
 }
 
 test "flip rate accounts for elapsed time, timer wrap and a long suspension" {
-    let p = [0u32; 704]
+    let p = [0u32; 1400]
     p[4] = 0xffff0000
     p[5] = 0xfffffff0
     let _ = flux_main(mut p[..])
@@ -91,13 +99,13 @@ test "flip rate accounts for elapsed time, timer wrap and a long suspension" {
     assert(p[RATE] == 75)
     assert(fps(61, 1_020_000) == 60)
     p[4] += 10_000_000
-    let phase = p[PHASE]
+    p[TAP] = 0x80800080
     let _ = flux_main(mut p[..])
-    assert(p[RATE] == 0 && p[PHASE] == phase)
+    assert(p[RATE] == 0 && p[TAP] == 0)
 }
 
 test "dragging up through zero keeps the turn inside its periodic range" {
-    let p = [0u32; 704]
+    let p = [0u32; 1400]
     p[SHAPE] = 1
     for sample in [0x8094010eu32, 0x809400e6, 0x809400d6, 0] {
         p[1] = sample
@@ -109,4 +117,62 @@ test "dragging up through zero keeps the turn inside its periodic range" {
     p[4] += 80000
     let _ = flux_main(mut p[..])
     assert(p[66] == first && p[209] == last)
+}
+
+test "the pool settles without touch and responds promptly to a steady tilt" {
+    let p = [0u32; 1400]
+    let previous = [0u32; 128]
+    let peak = 0u32
+    for i in 0u32..390 {
+        p[4] = i*16667
+        p[5] = i
+        // Flat, then lower the Home edge by 30 degrees.
+        p[17] = if i < 180 { 0x80000000 } else { 0x8000e400 }
+        let _ = flux_main(mut p[..])
+        let travel = 0u32
+        let height = 0u32
+        for j in 0u32..128 {
+            let point = p[POS+j]
+            height += point >> 23
+            if i > 0 {
+                let last = previous[j]
+                let dx = (point & 65535).to_i32()-(last & 65535).to_i32()
+                let dy = (point >> 16).to_i32()-(last >> 16).to_i32()
+                travel += ((if dx < 0 { -dx } else { dx }) + (if dy < 0 { -dy } else { dy })).to_u32()
+            }
+            previous[j] = point
+        }
+        if i == 209 { assert(height > 320*128) }
+        if ((i >= 150 && i < 180) || i >= 360) && travel > peak { peak = travel }
+    }
+    // Across each half-second at rest, average travel must stay below
+    // one eighth of a pixel per drop on every frame.
+    assert(peak < 128*16)
+}
+
+test "extra callbacks and missed flips leave the same amount of simulated time" {
+    let p = [0u32; 1400]
+    let q = [0u32; 1400]
+    for i in 0u32..11 {
+        p[17] = 0x8000001c
+        p[4] = i*33333
+        p[5] = i
+        let _ = flux_main(mut p[..])
+        q[17] = p[17]
+        q[4] = p[4]
+        q[5] = i*2
+        let _ = flux_main(mut q[..])
+        assert(p[POS..(VY+128)] == q[POS..(VY+128)])
+        q[4] += 2000
+        let _ = flux_main(mut q[..])
+        assert(p[POS] == q[POS])
+        q[4] += 14667
+        q[5] += 1
+        let _ = flux_main(mut q[..])
+    }
+    let before = p[POS]
+    p[4] += 10000000
+    p[5] += 1
+    let _ = flux_main(mut p[..])
+    assert(p[POS] == before)
 }

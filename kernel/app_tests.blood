@@ -173,7 +173,7 @@ test "animation waits for submission and panel wake, preserving a pending update
     let d = [0u32; 384]
     let log = empty_log()
     let page = [0u32; 320]
-    let touch = [0u32; 10]
+    let touch = [0u32; 48]
     let stage = [0u32; 1]
     state[5] = app_spec(FLUX_APP).screen
     d[MAPPED] = FLUX_APP
@@ -208,8 +208,9 @@ test "a vector prefix requires the grant, a complete payload and captions outsid
     page[66] = 0xffffffff
     page[67] = 16 | (82 << 9)
     for i in 0u32..4 {
-        d[MAPPED] = if i == 0 { CONSOLE_APP } else { FLUX_APP }
-        state[5] = app_spec(d[MAPPED]).screen
+        d[MAPPED] = if i == 0 { CONSOLE_APP } else { APP_COUNT+1 }
+        d[install_record(APP_COUNT+1)+1] = USE_DISPLAY | USE_FRAMES
+        state[5] = foreground_spec(d[MAPPED], d[..]).screen
         if i == 2 { page[67] = 16 | (122 << 9) }
         if i == 3 { page[65] = VECTOR_LAYER | (3 << 24) }
         assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
@@ -270,5 +271,26 @@ test "a mid-frame exit survives Home and distinguishes timeouts from user traps"
         assert(usb_setup(mut log[..], mut tx[..], [], mut shot[..], 0x425079c0, 0x100001, 0) == 16)
         assert(tx[0] == i+1 && tx[1] == app_spec(FLUX_APP).tag && tx[2] == 555+i)
         assert(tx[3] == (if i == 0 { 13u32 } else { 4u32 }))
+    }
+}
+
+test "full panel density needs fullscreen and frames and caps the sample count" {
+    let state = [0u32; 17]
+    let d = [0u32; 384]
+    let page = [0u32; 320]
+    let light = [0u32; 10]
+    let cache = [0u32; 1]
+    let slot = APP_COUNT+1
+    let both = USE_FRAMES | USE_FULLSCREEN
+    for grants in [USE_FRAMES, USE_FULLSCREEN, both] {
+        d[install_record(slot)+1] = USE_DISPLAY | grants
+        for n in [192u32, 193] {
+            d[MAPPED] = slot
+            state[5] = slot << 4
+            page[64] = n+1
+            page[65] = SCREEN_FIELD | (n << 24)
+            assert(app_result(mut d[..], page[..], 1, mut state[..], [], mut cache[..], mut light[..]) == 1)
+            assert(d[PUBLISHED] == (if grants == both && n == 192 { n+1 } else { 0u32 }))
+        }
     }
 }

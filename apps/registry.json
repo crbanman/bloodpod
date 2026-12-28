@@ -4,7 +4,7 @@
     {"name":"console",   "entry":"console_main",   "tag":"CON1", "route":"home.console", "needs":["Display", "Input", "Timer"]},
     {"name":"system",    "entry":"system_main",    "tag":"SYS1", "route":"home.system",  "needs":["Display", "Input", "Timer", "SystemInfo", "Backlight"]},
     {"name":"stats",     "entry":"stats_main",     "tag":"CPU1", "route":"deck.stats",   "needs":["Display", "Telemetry"]},
-    {"name":"flux",      "entry":"flux_main",      "tag":"FLX1", "route":"grid",         "needs":["Display", "Input", "Frames"]}
+    {"name":"flux",      "entry":"flux_main",      "tag":"FLX2", "route":"grid",         "needs":["Display", "Input", "Frames", "MultiTouch", "Motion", "Fullscreen"]}
   ],
   "home": [
     {"target":"deck",    "label":"DECK",    "icon":"deck"},

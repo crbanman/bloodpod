@@ -350,7 +350,7 @@ four-pixel units. Both kinds encode the palette index plus one so they
 cannot collide with a layer header.
 
 Grid apps with `Frames` can prefix the list with a layer header and
-n samples. Clear the 256 × 256 square at (32, 122) each frame. Framed apps
+n samples. The default viewport is a 256 × 256 square at (32, 122). Framed apps
 can use caption rows 3–4 and 19–21 around a layer. Fullscreen apps
 can overlay it anywhere. The header stores n in its high byte. The low
 24 bits select one format.
@@ -359,16 +359,26 @@ can overlay it anywhere. The header stores n in its high byte. The low
   x0, y0, x1 and y1 from low byte to high.
 - [Density fields](../../kernel/field.blood) use `0xc00000`. Up to 128
   samples encode quarter-pixel x and y in bits 6–15 and 22–31, with
-  falloff in bits 0–3. The renderer accumulates at most 128 × 457 in
-  each 16-bit cell of a 65 × 65 lattice on the supervisor stack.
-  It interpolates density and slope at each pixel. The
-  [particle simulation](../../apps/flux/liquid.blood) runs in user mode.
-  Flux stores Q8.8 positions and signed velocities in words 320–703,
-  separate from the published samples.
+  falloff in bits 0–3.
+- Fullscreen apps can use `0xc00001` for up to 192 samples across the
+  entire 320 × 480 panel. Coordinates use bits 5–15 and 21–31 for
+  quarter pixels. The low four bits still select falloff. The kernel
+  clips the contributions and paints every pixel before drawing overlays.
+  [Flux](../../apps/flux/liquid.blood) runs the simulation in user mode
+  with Q9.7 positions, signed velocities and a 32-pixel spatial grid.
+  It advances in 120 Hz steps using elapsed frame time, with a maximum
+  of four steps per call. A pause of 100 ms or longer clears the time
+  credit and contact history so wake cannot fling the pool.
 - A mixed layer uses `0xa00000 | points`. The first 1–96 samples form a
   density field with extra shading for deep pools. The remaining 0–64
-  samples draw foreground segments over it. The same lattice fits
-  96 × 457 per cell.
+  samples draw foreground segments over it.
+
+All three density formats accumulate on a four-pixel lattice, saturating
+at 65535 per cell. The kernel renders one strip at a time in an 81 × 41
+array of 16-bit samples on the supervisor stack. Each strip includes the
+next edge for interpolating density and slope at every pixel. A 751-entry
+table holds four palette indices per density. The slope selects the
+shadow, base, rim or highlight index for each pixel.
 
 For framed text each scanout page refreshes only changed rows when
 geometry and styles match. Both charts can draw inside the panel. Only
@@ -390,7 +400,9 @@ The [app linker](../../arch/arm/n72ap/app.ld) emits a word-aligned image
 of up to 256 KiB. Its eight little-endian words are `BPA1`, ABI 2,
 base 0x08012000, image bytes including header, entry 0x08012020, 16384 slice
 words, an app tag (zero for the dashboard, `CON1` for Console, `SYS1`
-for System, `CPU1` for Stats or `FLX1` for Flux) and a reserved zero.
+for System, `CPU1` for Stats or `FLX2` for Flux) and a reserved zero.
+Flux changed tags because its new input grants overwrite words used as
+private state by older `FLX1` images.
 The [loader](../../kernel/app.blood) also accepts ABI 1 with exactly
 320 words. The dispatcher passes the checked length to the entry point.
 The loader checks the published transfer ID, length, header and CRC32

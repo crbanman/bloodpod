@@ -237,10 +237,12 @@ Labels take up to ten uppercase letters, digits or spaces. Icons are
 for ink and `.` for empty space. Review the changed Home frames before
 updating their checksums.
 
-Open Flux and use Volume to vary the load from 12 to 128 drops. Tap to
-push them away or drag to pull them along. Select **Twist** for 48 to
-192 lines and drag to rotate. The angle holds on release. Select
-**Blood** to reset the fluid. FPS counts observed flips per second. The number in ms is the
+Open Flux and tilt the iPod to pour the pool toward the low edge.
+Stir with several fingers or flick to scatter drops. Volume changes
+the count from 24 to 192, starting at 128. Double-tap to show or hide
+diagnostics. Tap **Twist** with diagnostics open for 48 to 192 lines
+and drag to rotate. The angle holds on release. Tap **Blood** to
+resume the pool. FPS counts observed flips per second. The number in ms is the
 largest sampled kernel paint time in that interval. It excludes app
 computation and the wait for scanout. Allow a full interval after a
 change. Compare with `python3 tools/bloodpod.py display --seconds 5`.

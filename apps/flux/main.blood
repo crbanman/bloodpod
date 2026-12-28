@@ -38,23 +38,35 @@ priv fn filament(view: View, t: u32) -> u32 {
     project(view, t, 76+dr, dz) | (project(view, t+60, 76-dr, 0-dz) << 16)
 }
 
-priv const DENSITY: u32 = 7
-priv const KEYS: u32 = 8
-priv const HELD: u32 = 9
-priv const DRAG: u32 = 10
-priv const TURN: u32 = 11
-priv const TILT: u32 = 12
-priv const PHASE: u32 = 13
-priv const LAST: u32 = 14
-priv const START: u32 = 15
-priv const FLIPS: u32 = 16
-priv const RATE: u32 = 17
-priv const SHAPE: u32 = 18
-priv const PEAK: u32 = 19
-priv const PAINT_MS: u32 = 20
+// Keep state outside the input snapshot and published display list.
+priv const DENSITY: u32 = 320
+priv const KEYS: u32 = 321
+priv const HELD: u32 = 322
+priv const DRAG: u32 = 323
+priv const TURN: u32 = 324
+priv const TILT: u32 = 325
+priv const LAST: u32 = 326
+priv const START: u32 = 327
+priv const FLIPS: u32 = 328
+priv const RATE: u32 = 329
+priv const SHAPE: u32 = 330
+priv const PEAK: u32 = 331
+priv const PAINT_MS: u32 = 332
+priv const HUD: u32 = 333
+priv const TAP: u32 = 334
+priv const TAP_TIME: u32 = 335
+priv const DOWN_TIME: u32 = 336
+priv const SAVED: u32 = 337
 
 priv fn switch_key(point: u32) -> bool {
-    ((point >> 16) & 511) >= 222 && (point & 511) >= 382 && (point & 511) < 430
+    ((point >> 16) & 511) >= 212 && (point & 511) >= 414
+}
+
+@overflow(wrap)
+priv fn distance(a: u32, b: u32) -> u32 {
+    let dx = (a >> 16 & 511) - (b >> 16 & 511)
+    let dy = (a & 511) - (b & 511)
+    dx*dx+dy*dy
 }
 
 // Rounded flips per second. Avoid a variable divide on ARMv6 and bound
@@ -68,7 +80,7 @@ priv fn fps(flips: u32, elapsed: u32) -> u32 {
 }
 
 @overflow(wrap)
-priv fn control(mut page: [u32]) needs { Input } {
+priv fn control(mut page: [u32]) needs { Input, MultiTouch } {
     let keys = Input.buttons(page)
     if page[KEYS] == 0 {
         let limit = if page[SHAPE] == 0 { 7u32 } else { 4u32 }
@@ -78,43 +90,64 @@ priv fn control(mut page: [u32]) needs { Input } {
     page[KEYS] = keys
     let sample = Input.touch(page)
     let held = page[HELD]
-    if keys != 0 || (sample != 0 && sample >> 31 == 0) {
-        page[HELD] = 0
+    let contacts = 0u32
+    for i in 0u32..CONTACTS {
+        if MultiTouch.contact(page, i) != 0 { contacts += 1 }
+    }
+    if keys != 0 || contacts > 1 || (sample != 0 && sample >> 31 == 0) {
+        page[TAP] = 0
+        page[DRAG] = 1
+        page[HELD] = sample
     } else if sample == 0 {
-        if switch_key(held) && page[DRAG] == 0 && Input.action(page) != 0 {
-            page[SHAPE] ^= 1
-            if page[DENSITY] > 4 { page[DENSITY] = 4 }
-            page[LIVE] = 0
+        if held != 0 && page[DRAG] == 0 && Input.action(page) != 0 {
+            if page[HUD] != 0 && switch_key(held) {
+                page[TAP] = 0
+                page[SHAPE] ^= 1
+                if page[SHAPE] != 0 {
+                    page[SAVED] = page[DENSITY]
+                    page[DENSITY] = 3
+                } else {
+                    page[DENSITY] = page[SAVED]
+                    page[HUD] = 0
+                }
+            } else if page[SHAPE] == 0 && page[LAST]-page[DOWN_TIME] < 300000 {
+                if page[TAP] != 0 && page[LAST]-page[TAP_TIME] < 400000 && distance(held, page[TAP]) <= 1600 {
+                    page[HUD] ^= 1
+                    page[TAP] = 0
+                } else {
+                    page[TAP] = held
+                    page[TAP_TIME] = page[LAST]
+                }
+            }
         }
         page[HELD] = 0
     } else if held == 0 {
         page[HELD] = sample
+        page[DOWN_TIME] = page[LAST]
         page[DRAG] = 0
-    } else {
-        let dx = (sample >> 16) - (held >> 16)
-        let dy = (sample & 511) - (held & 511)
-        if page[DRAG] != 0 || dx*dx + dy*dy > 64 {
-            page[DRAG] = 1
-            if page[SHAPE] != 0 {
-                page[TURN] += dx << 12
-                page[TILT] = (page[TILT] + dy*2) & 1023
-            }
-            page[HELD] = sample
+    } else if page[DRAG] != 0 || distance(sample, held) > 100 {
+        page[DRAG] = 1
+        page[TAP] = 0
+        if page[SHAPE] != 0 {
+            page[TURN] += ((sample >> 16) - (held >> 16)) << 12
+            page[TILT] = (page[TILT] + ((sample & 511) - (held & 511))*2) & 1023
         }
+        page[HELD] = sample
     }
 }
 
 @overflow(wrap)
-priv fn advance(mut page: [u32]) needs { Frames } {
+priv fn advance(mut page: [u32]) -> u32 needs { Frames } {
     let now = Frames.micros(page)
     let dt = now - page[LAST]
     let first = page[DENSITY] == 0
     if first {
-        page[DENSITY] = 3
+        page[DENSITY] = if page[SHAPE] == 0 { 5 } else { 3 }
         page[TILT] = 90
         page[TURN] = 1024*1790
-    } else if dt < 200_000 {
-        page[PHASE] += dt
+    } else if dt >= 200_000 {
+        page[TAP] = 0
+        page[HELD] = 0
     }
     page[LAST] = now
     let elapsed = now-page[START]
@@ -130,17 +163,19 @@ priv fn advance(mut page: [u32]) needs { Frames } {
         page[START] = now
         page[FLIPS] = Frames.flips(page)
     }
+    dt
 }
 
-priv fn update(mut page: [u32]) needs { Display, Input, Frames } {
-    advance(mut page)
+priv fn update(mut page: [u32]) needs { Display, Input, Frames, MultiTouch, Motion, Fullscreen } {
+    let dt = advance(mut page)
     control(mut page)
     let lines = page[DENSITY]*48
     let blood = page[SHAPE] == 0
     if blood {
-        let drops = [0u32, 12, 24, 36, 48, 64, 96, MAX_DROPS]
+        let drops = [0u32, 24, 48, 72, 96, 128, 160, MAX_DROPS]
         lines = drops[page[DENSITY]]
-        liquid(mut page, lines)
+        let steps = ticks(mut page, dt, Frames.flips(page))
+        liquid(mut page, lines, steps)
     } else {
         let spin = page[TURN] >> 11
         let tilt = page[TILT]
@@ -154,30 +189,30 @@ priv fn update(mut page: [u32]) needs { Display, Input, Frames } {
             page[66+i] = filament(view, t)
         }
     }
-    line(mut page, 3, if blood { b"      BLOOD             " } else { b"      TWIST             " }, TEXT)
-    line(mut page, 19, if blood { b"drag to stir            " } else { b"drag to turn            " }, MUTED)
-    line(mut page, 19, if blood { b"                   TWIST" } else { b"                   BLOOD" }, REVERSE)
-    line(mut page, 21, if blood { b"VOL +/-     drops     ms" } else { b"VOL +/-     lines     ms" }, MUTED)
-    line(mut page, 3, b"FLUX                    ", REVERSE)
-    let digits = b"0123456789"
-    let rate = page[RATE]
-    let ms = page[PAINT_MS]
-    for i in 0u32..2 {
-        cell(mut page, 19-i, 3, if page[RATE] == 0 { '-' } else { digits[rate%10] }, TEXT)
-        let ch = if page[RATE] == 0 { '-' } else if i == 1 && ms == 0 { ' ' } else { digits[ms%10] }
-        cell(mut page, 21-i, 21, ch, TEXT)
-        rate /= 10
-        ms /= 10
-    }
-    line(mut page, 3, b"                     FPS", MUTED)
-    for i in 0u32..3 {
-        cell(mut page, 10-i, 21, if lines == 0 { ' ' } else { digits[lines%10] }, RED)
-        lines /= 10
+    if page[HUD] == 0 { return }
+    // Blank the two edges before drawing the diagnostic strips.
+    Fullscreen.fill(mut page, 0, 0, 320, 48, 5)
+    Fullscreen.fill(mut page, 0, 432, 320, 48, 5)
+    line(mut page, 0, b"FLUX            FPS   MS", MUTED)
+    line(mut page, 0, if blood { b"     BLOOD              " } else { b"     TWIST              " }, RED)
+    line(mut page, 21, if blood { b"    DROPS               " } else { b"    LINES               " }, MUTED)
+    line(mut page, 21, if blood { b"                   TWIST" } else { b"                   BLOOD" }, RED)
+    number(mut page, 2, 21, lines, 3)
+    number(mut page, 15, 0, page[RATE], 2)
+    number(mut page, 21, 0, page[PAINT_MS], 2)
+}
+
+priv fn number(mut page: [u32], col: u32, row: u32, value: u32, digits: u32) needs { Display } {
+    let n = value
+    for i in 0u32..digits {
+        let ch = if value == 0 { 45u32 } else if i != 0 && n == 0 { 32u32 } else { 48+n%10 }
+        Display.draw(mut page, 16+12*(col-i), 22+20*row, TEXT, ch)
+        n /= 10
     }
 }
 
 @export("flux_main")
 pub fn flux_main(mut page: [u32]) -> u32 {
-    provide { Display.Page, Input.Page, Frames.Page } { update(mut page) }
+    provide { Display.Page, Input.Page, Frames.Page, MultiTouch.Page, Motion.Page, Fullscreen.Page } { update(mut page) }
     1
 }

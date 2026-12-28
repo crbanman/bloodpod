@@ -2,18 +2,20 @@
 // packs two quarter-pixel coordinates and a falloff index. Include
 // the far edge of the viewport for the final interpolation cell.
 @overflow(wrap)
-priv fn splat(mut grid: [u16; 4225], point: u32) {
-    let x = (point >> 6) & 1023
-    let y = point >> 22
+priv fn splat(mut grid: [u16; 3321], point: u32, width: u32, top: u32, rows: u32) {
+    let x = if width == 80 { (point >> 5) & 2047 } else { (point >> 6) & 1023 }
+    let y = if width == 80 { point >> 21 } else { point >> 22 }
+    if y+86 < top*16 || y > (top+rows)*16+86 || x > width*16+86 { return }
     let size = point & 15
     let falloff = 32 + size*size/3
     // A weight below 12 contributes zero. Bound each size group by
     // its largest radius in quarter pixels (r² * falloff < 231 * 1024).
     let radius = if size < 5 { 86u32 } else if size < 10 { 77u32 } else { 61u32 }
     let x0 = if x < radius { 0u32 } else { (x-radius+15)/16 }
-    let y0 = if y < radius { 0u32 } else { (y-radius+15)/16 }
-    let x1 = if x+radius > 1024 { 64u32 } else { (x+radius)/16 }
-    let y1 = if y+radius > 1024 { 64u32 } else { (y+radius)/16 }
+    let y0 = if y < top*16+radius { top } else { (y-radius+15)/16 }
+    let x1 = if x+radius > width*16 { width } else { (x+radius)/16 }
+    let y1 = if y+radius > (top+rows)*16 { top+rows } else { (y+radius)/16 }
+    if y0 > y1 || x0 > x1 { return }
     for row in y0..(y1+1) {
         let dy = row*16-y
         let vertical = dy*dy*falloff
@@ -22,8 +24,10 @@ priv fn splat(mut grid: [u16; 4225], point: u32) {
             let distance = (dx*dx*falloff + vertical) >> 10
             if distance > 230 { continue }
             let w = 242-distance
-            let i = row*65+col
-            grid[i] += (w*w >> 7).to_u16()
+            let i = (row-top)*81+col
+            // Saturate even if every sample lands on one lattice point.
+            let sum = grid[i].to_u32() + (w*w >> 7)
+            grid[i] = (if sum > 65535 { 65535u32 } else { sum }).to_u16()
         }
     }
 }
@@ -31,44 +35,78 @@ priv fn splat(mut grid: [u16; 4225], point: u32) {
 // The largest negative difference is twice the peak lattice density.
 priv const SLOPE_BIAS: u32 = 1 << 17
 
-// A narrow rim and a light from the upper left. Use the slope of
-// the density field to shade the surface, including merged drops.
-@overflow(wrap)
-priv fn shade(density: u32, slope: u32, layered: bool) -> u32 {
-    if density < 72 { return BACKGROUND }
-    if density < 112 { return 0x490e17 }
-    if density < 129 { return ACCENT }
-    if density < 155 { return 0xa00a26 }
-    if slope > SLOPE_BIAS+108 && density < 300 { return 0xffddd6 }
-    if slope > SLOPE_BIAS+70 && density < 340 { return ACCENT }
-    if density < 202 { return 0xf31d3d }
-    if slope < SLOPE_BIAS-72 { return 0x85091e }
-    if density < 270 { return BRAND }
-    if density < 324 { return 0xb60c2a }
-    if density < 395 { return 0x980822 }
-    if !layered { return 0x780618 }
-    if density < 455 { return 0xa30b20 }
-    if density < 550 { return 0xc10f29 }
-    if density < 650 { return 0xa40821 }
-    if density < 750 { return 0x82051a }
-    0x600311
+// Each density has four palette indices, from shadow to specular.
+priv fn pigment(density: u32, layered: bool) -> u32 {
+    if density < 72 { return 0 }
+    if density < 112 { return 1 }
+    if density < 129 { return 2 }
+    if density < 155 { return 3 }
+    if density < 202 { return 4 }
+    if density < 270 { return 5 }
+    if density < 324 { return 6 }
+    if density < 395 { return 7 }
+    if !layered { return 8 }
+    if density < 455 { return 9 }
+    if density < 550 { return 10 }
+    if density < 650 { return 11 }
+    if density < 750 { return 12 }
+    13
+}
+
+priv fn lighting(density: u32, layered: bool) -> u32 {
+    let base = pigment(density, layered)
+    let shadow = if density >= 202 { 14u32 } else { base }
+    let rim = if density >= 155 && density < 340 { 2u32 } else { base }
+    let glint = if density >= 155 && density < 300 { 15u32 } else { rim }
+    shadow | (base << 8) | (rim << 16) | (glint << 24)
+}
+
+// Select one byte by counting crossed slope thresholds. The hot loop
+// needn't branch on both density and slope for each highlight.
+priv fn shade(inks: [u32; 16], ramp: [u32; 751], density: u32, slope: u32) -> u32 {
+    let bands = ramp[if density > 750 { 750u32 } else { density }]
+    let shift = if slope < SLOPE_BIAS-72 { 0u32 } else { 8u32 }
+    if slope > SLOPE_BIAS+70 { shift += 8 }
+    if slope > SLOPE_BIAS+108 { shift += 8 }
+    inks[(bands >> shift) & 15]
 }
 
 @overflow(wrap)
 priv fn draw_field(mut frame: [u32], d: [u32], count: u32) {
-    // At most 128 contributions of 457 per cell. The scratch pad uses
-    // 8,450 bytes of the 16 KiB supervisor stack only during this draw.
-    let layered = d[PUBLISHED+1] & 0xffff00 == MIXED_LAYER
-    let grid = [0u16; 4225]
-    for i in 0u32..count { splat(mut grid, d[PUBLISHED+2+i]) }
-    for row in 0u32..64 {
-        let a = grid[row*65].to_u32()
-        let c = grid[row*65+65].to_u32()
-        for col in 0u32..64 {
-            let k = row*65+col
+    // Share one 6,642-byte scratch pad across 160 px strips. Recompute
+    // the common edge to keep interpolation continuous at the seams.
+    let screen = d[PUBLISHED+1] & 0xffffff == SCREEN_FIELD
+    let layered = screen || d[PUBLISHED+1] & 0xffff00 == MIXED_LAYER
+    let ramp = [0u32; 751]
+    for i in 0u32..751 { ramp[i] = lighting(i, layered) }
+    if screen {
+        for strip in 0u32..3 {
+            draw_strip(mut frame, ramp, d, count, 80, strip*40, 40, 320*160*strip)
+        }
+    } else {
+        draw_strip(mut frame, ramp, d, count, 64, 0, 32, 122*320+32)
+        draw_strip(mut frame, ramp, d, count, 64, 32, 32, 250*320+32)
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn draw_strip(mut frame: [u32], ramp: [u32; 751], d: [u32], count: u32, width: u32, top: u32, rows: u32, origin: u32) {
+    let inks = [
+        BACKGROUND, 0x490e17, ACCENT, 0xa00a26, 0xf31d3d, BRAND, 0xb60c2a, 0x980822,
+        0x780618, 0xa30b20, 0xc10f29, 0xa40821, 0x82051a, 0x600311, 0x85091e, 0xffddd6,
+    ]
+    let grid = [0u16; 3321]
+    for i in 0u32..count { splat(mut grid, d[PUBLISHED+2+i], width, top, rows) }
+    let stride = 81u32
+    for row in 0u32..rows {
+        let a = grid[row*stride].to_u32()
+        let c = grid[row*stride+stride].to_u32()
+        for col in 0u32..width {
+            let k = row*stride+col
             let b = grid[k+1].to_u32()
-            let e = grid[k+66].to_u32()
-            let pos = (122+4*row)*320 + 32+4*col
+            let e = grid[k+stride+1].to_u32()
+            let pos = origin+4*row*320+4*col
             // Cover every pixel once, including empty cells. A moved
             // drop leaves no trail and the viewport needs no clear pass.
             if (a | b | c | e) < 72 {
@@ -90,10 +128,10 @@ priv fn draw_field(mut frame: [u32], d: [u32], count: u32) {
                     let right = b*(4-y)+e*y
                     let slope = near*4+delta*y
                     let offset = pos+y*320
-                    frame[offset+3] = shade((left+3*right)/16, (slope+3*delta)/4, layered)
-                    frame[offset+2] = shade((left+right)/8, (slope+2*delta)/4, layered)
-                    frame[offset+1] = shade((3*left+right)/16, (slope+delta)/4, layered)
-                    frame[offset] = shade(left/4, slope/4, layered)
+                    frame[offset+3] = shade(inks, ramp, (left+3*right)/16, (slope+3*delta)/4)
+                    frame[offset+2] = shade(inks, ramp, (left+right)/8, (slope+2*delta)/4)
+                    frame[offset+1] = shade(inks, ramp, (3*left+right)/16, (slope+delta)/4)
+                    frame[offset] = shade(inks, ramp, left/4, slope/4)
                 }
             }
             a = b

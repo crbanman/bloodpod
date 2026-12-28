@@ -1,96 +1,173 @@
-// The first 320 words hold the service ABI. Keep the complete Q8.8
-// positions and signed velocities private, separate from the display list.
-priv const MAX_DROPS: u32 = 128
-priv const POS: u32 = 320
+// Q9.7 positions and velocities in pixels per 120 Hz tick. Each linked list
+// holds earlier drops in one 32 px cell. Empty border cells let a drop
+// visit its entire neighbourhood without wrapping across the vessel.
+priv const LIVE: u32 = 338
+priv const GX: u32 = 339
+priv const GY: u32 = 340
+priv const PREV: u32 = 341
+priv const CREDIT: u32 = 351
+priv const MAX_DROPS: u32 = 192
+priv const POS: u32 = 352
 priv const VX: u32 = POS+MAX_DROPS
 priv const VY: u32 = VX+MAX_DROPS
-priv const LIVE: u32 = 21
+priv const NEXT: u32 = VY+MAX_DROPS
+priv const GRID: u32 = NEXT+MAX_DROPS
+priv const CELLS: u32 = 12*17
+priv const PHYSICS_FLIP: u32 = GRID+CELLS
 
+// Count 120 Hz ticks in millionths. Half a tick of slack absorbs
+// presentation jitter. Combine multiple updates for one display flip.
+// On single-buffer hardware the clock alone drives the simulation.
 @overflow(wrap)
-priv fn signed_shift(v: u32, n: u32) -> u32 {
-    ((v+0x80000000) >> n) - (0x80000000 >> n)
+priv fn ticks(mut p: [u32], dt: u32, flip: u32) -> u32 needs { MultiTouch } {
+    let changed = p[PHYSICS_FLIP] != flip
+    p[PHYSICS_FLIP] = flip
+    if p[LIVE] == 0 || dt >= 100000 {
+        p[CREDIT] = 500000
+        p[GX] = 0
+        p[GY] = 0
+        for slot in 0u32..CONTACTS { p[PREV+slot] = MultiTouch.contact(p, slot) }
+        return 0
+    }
+    let credit = p[CREDIT]+dt*120
+    let steps = 0u32
+    if changed || credit >= 2000000 {
+        steps = credit/1000000
+        credit %= 1000000
+    }
+    p[CREDIT] = credit
+    if steps > 4 { 4 } else { steps }
 }
 
-// Local pressure, a weaker attractive band and viscosity. Apply equal
-// and opposite impulses. Positions stay fixed until all pairs finish.
+// Pressure inside the rest distance, weaker cohesion outside. Viscosity
+// exchanges momentum between neighbours. Use sixteenth pixels for
+// distance and let both forces reach zero at the same separation.
 @overflow(wrap)
 priv fn interact(mut p: [u32], count: u32) {
+    for k in GRID..(GRID+CELLS) { p[k] = 0 }
     for i in 0u32..count {
         let a = p[POS+i]
-        let u = p[VX+i]
-        let v = p[VY+i]
-        for j in (i+1)..count {
-            let b = p[POS+j]
-            let x = ((b >> 8) & 255) - ((a >> 8) & 255)
-            let y = (b >> 24) - (a >> 24)
-            let r = x*x + y*y
-            if r >= 40*40 { continue }
-            let force = if r < 23*23 { signed_shift(r-529, 4) } else { (1600-r) >> 9 }
-            let dx = x*force + signed_shift(p[VX+j]-u, 5)
-            let dy = y*force + signed_shift(p[VY+j]-v, 5)
-            u += dx
-            v += dy
-            p[VX+j] -= dx
-            p[VY+j] -= dy
+        let x = (a & 65535) >> 3
+        let y = a >> 19
+        let bin = GRID+13+(y >> 9)*12+(x >> 9)
+        let u = p[VX+i].to_i32()
+        let v = p[VY+i].to_i32()
+        for row in 0u32..3 {
+            for col in 0u32..3 {
+                let link = p[bin-13+row*12+col]
+                while link != 0 {
+                    let j = link-1
+                    link = p[NEXT+j]
+                    let b = p[POS+j]
+                    let dx = (((b & 65535) >> 3)-x).to_i32()
+                    let dy = ((b >> 19)-y).to_i32()
+                    let r = (dx*dx+dy*dy) >> 8
+                    if r >= 1024 { continue }
+                    let gap = r-376
+                    if r == 0 { dx = if i & 1 == 0 { 16 } else { -16 } }
+                    let force = if gap < 0 { gap-gap*gap/256 }
+                        else if r < 512 { gap/8 }
+                        else { (1024-r)/32 }
+                    let du = dx*force/512 + (p[VX+j].to_i32()-u)/10
+                    let dv = dy*force/512 + (p[VY+j].to_i32()-v)/10
+                    u += du
+                    v += dv
+                    p[VX+j] -= du.to_u32()
+                    p[VY+j] -= dv.to_u32()
+                }
+            }
         }
-        p[VX+i] = u
-        p[VY+i] = v
+        p[NEXT+i] = p[bin]
+        p[bin] = i+1
+        p[VX+i] = u.to_u32()
+        p[VY+i] = v.to_u32()
     }
 }
 
-// Limit impulses, dissipate energy and bounce off the edges of the tank.
+// A stationary fingertip displaces liquid. Moving contacts also entrain
+// nearby drops, leaving them with momentum when that finger lifts.
 @overflow(wrap)
-priv fn move_axis(mut p: [u32], index: u32, x: u32, speed: u32) -> u32 {
-    let v = speed - signed_shift(speed, 4)
-    if v+3072 > 6144 { v = if v >> 31 == 0 { 3072 } else { 0-3072 } }
-    let next = x+v
-    if next < 16*256 || next > 239*256 {
-        next = if next < 16*256 { 16*256 } else { 239*256 }
-        v = signed_shift(0-v, 1)
+priv fn stir(mut p: [u32], count: u32, point: u32, last: u32) {
+    let x = (point >> 16) & 511
+    let y = point & 511
+    let u = if last == 0 { 0i32 } else { (x-((last >> 16) & 511)).to_i32() }
+    let v = if last == 0 { 0i32 } else { (y-(last & 511)).to_i32() }
+    for i in 0u32..count {
+        let a = p[POS+i]
+        let dx = (((a & 65535) >> 7)-x).to_i32()
+        let dy = ((a >> 23)-y).to_i32()
+        let r = dx*dx+dy*dy
+        if r >= 6400 { continue }
+        let push = if r < 1600 { (1600-r)/384 } else { 0i32 }
+        let drag = (6400-r)/512
+        p[VX+i] += (dx*push+u*drag).to_u32()
+        p[VY+i] += (dy*push+v*drag).to_u32()
     }
-    p[index] = v
-    next
 }
 
-@overflow(wrap)
-priv fn liquid(mut p: [u32], count: u32) needs { Display } {
-    let phase = p[PHASE] >> 12
+// The resting sensor varies by several 18 mg counts. Filter in mg
+// before applying the dead zone and roll off the force at steep angles.
+priv fn gravity(mut p: [u32], index: u32, mg: i32) -> i32 {
+    let value = (p[index].to_i32()+mg)/2
+    p[index] = value.to_u32()
+    let tilt = if value < 0 { -value } else { value }
+    if tilt <= 100 { return 0 }
+    let g = if tilt < 324 { (tilt-100)/16 } else { 14+(tilt-324)/128 }
+    if value < 0 { -g } else { g }
+}
+
+priv fn move_axis(mut p: [u32], index: u32, x: u32, g: i32, edge: i32) -> u32 {
+    let v = p[index].to_i32()
+    v = v*63/64+g
+    if v > 1536 { v = 1536 }
+    if v < -1536 { v = -1536 }
+    let next = x.to_i32()+v
+    // Absorb the normal component while leaving sideways flow intact.
+    if next < 8*128 || next > edge*128 {
+        next = if next < 8*128 { 8*128 } else { edge*128 }
+        v = 0
+    }
+    p[index] = v.to_u32()
+    next.to_u32()
+}
+
+priv fn tick(mut p: [u32], count: u32, mgx: i32, mgy: i32) needs { MultiTouch } {
+    let gx = gravity(mut p, GX, mgx)
+    let gy = gravity(mut p, GY, mgy)
+    interact(mut p, count)
+    for slot in 0u32..CONTACTS {
+        let point = MultiTouch.contact(p, slot)
+        if p[HUD] != 0 && switch_key(point) { point = 0 }
+        if point != 0 { stir(mut p, count, point, p[PREV+slot]) }
+        p[PREV+slot] = point
+    }
+    for i in 0u32..count {
+        let point = p[POS+i]
+        let x = move_axis(mut p, VX+i, point & 65535, gx, 311)
+        let y = move_axis(mut p, VY+i, point >> 16, gy, 471)
+        p[POS+i] = x | (y << 16)
+    }
+}
+
+priv fn liquid(mut p: [u32], count: u32, steps: u32) needs { Display, Motion, MultiTouch } {
+    // A golden-angle spiral adds drops around the pool as volume rises.
+    // Radius squared grows linearly so the centre starts as loose as the rim.
+    let radius = 0u32
     for i in p[LIVE]..count {
-        let t = i*391 + 61
-        let r = 36 + (i*31)%72
-        let x = 128+scale(r*wave(t))
-        let y = 128+scale(r*wave(t+256))
-        p[POS+i] = (x << 8) | (y << 24)
+        while radius*radius < i*96 { radius += 1 }
+        let x = (160+(radius.to_i32()*wave(i*391).to_i32())/1024).to_u32()
+        let y = (220+(radius.to_i32()*wave(i*391+256).to_i32())/1024).to_u32()
+        p[POS+i] = (x << 7) | (y << 23)
         p[VX+i] = 0
         p[VY+i] = 0
     }
     p[LIVE] = count
-    interact(mut p, count)
-    // Gravity toward the center and a soft double pulse between gestures.
-    let beat = phase & 255
-    let pulse = beat < 14 || (beat >= 40 && beat < 47)
-    let finger = if switch_key(p[HELD]) { 0u32 } else { p[HELD] }
-    field(mut p, count)
+    let ready = Motion.ready(p)
+    let mgx = if ready { Motion.x(p) } else { 0i32 }
+    let mgy = if ready { Motion.y(p) } else { 0i32 }
+    for _ in 0u32..steps { tick(mut p, count, mgx, mgy) }
+    screen_field(mut p, count)
     for i in 0u32..count {
-        let point = p[POS+i]
-        let x = (point >> 8) & 255
-        let y = point >> 24
-        let u = p[VX+i] + signed_shift(128-x, 1)
-        let v = p[VY+i] + signed_shift(128-y, 1)
-        if pulse && finger == 0 { u += (x-128)*2; v += (y-128)*2 }
-        if finger != 0 {
-            let dx = ((finger >> 16) & 511)-32-x
-            let dy = (finger & 511)-122-y
-            let r = dx*dx + dy*dy
-            let force = if p[DRAG] != 0 { 4u32 } else { 0u32-13 }
-            if r < 110*110 {
-                u += dx*force
-                v += dy*force
-            }
-        }
-        let a = move_axis(mut p, VX+i, point & 65535, u)
-        let b = move_axis(mut p, VY+i, point >> 16, v)
-        p[POS+i] = a | (b << 16)
-        p[66+i] = (p[POS+i] & 0xfffffff0) | (i*13 & 15)
+        p[66+i] = (p[POS+i] & 0xfffffff0) | (i*13 % 10)
     }
 }

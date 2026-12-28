@@ -114,6 +114,14 @@ pub fn field(mut page: [u32], count: u32) needs { Display } {
     page[64] += count
 }
 
+// Full panel, up to 192 Q9.7 pairs with falloff in the low nibble.
+// Requires Frames and Fullscreen in the grid app's registry entry.
+pub fn screen_field(mut page: [u32], count: u32) needs { Display } {
+    page[64] = 0
+    Display.draw(mut page, 1, 0, 48, count)
+    page[64] += count
+}
+
 // Up to 96 field samples followed by up to 64 foreground segments.
 pub fn field_vectors(mut page: [u32], points: u32, segments: u32) needs { Display } {
     page[64] = 0

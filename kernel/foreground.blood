@@ -263,6 +263,7 @@ pub fn app_result(
     if count == 0 || count > 255 { return stop_app(mut d, mut state, 10) }
     let samples = layer_count(page[65])
     if samples != 0 && (spec.grants & USE_FRAMES == 0 || samples >= count ||
+        (page[65] & 0xffffff == SCREEN_FIELD && spec.grants & USE_FULLSCREEN == 0) ||
         !valid_layer(page[65], samples)) {
         return stop_app(mut d, mut state, 10)
     }

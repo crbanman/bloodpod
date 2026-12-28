@@ -28,8 +28,8 @@ priv fn app_spec(slot: u32) -> AppSpec {
             grants: USE_DISPLAY | USE_TELEMETRY,
         },
         FLUX_APP => AppSpec {
-            tag: 0x31584c46, screen: FLUX_APP << 4, view: 0,
-            grants: USE_DISPLAY | USE_INPUT | USE_FRAMES,
+            tag: 0x32584c46, screen: FLUX_APP << 4, view: 0,
+            grants: USE_DISPLAY | USE_INPUT | USE_FRAMES | USE_MULTITOUCH | USE_MOTION | USE_FULLSCREEN,
         },
         _ => AppSpec { tag: 0, screen: 0, view: 0, grants: 0 },
     }
