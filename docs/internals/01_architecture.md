@@ -466,8 +466,9 @@ ABI and entry. Word 6 is a unique four-byte uppercase alphanumeric tag.
 Word 7 requests Display (1) and optionally Input (2), Timer (4),
 Frames (64), MultiTouch (128, requires Input), Fullscreen (256), Motion (512),
 Arena (1024, with requested size `1..63` MiB in bits 16–21; `0` defaults
-to 1 MiB), Gpu (2048, requires Frames and Fullscreen) and Audio (4096,
-requires Frames and Input). Apps with [Arena](../../apps/services/arena.blood) receive a
+to 1 MiB), Gpu (2048, requires Frames and Fullscreen), Audio (4096,
+requires Frames and Input) and Surface (8192, requires Frames, Fullscreen
+and Arena). Apps with [Arena](../../apps/services/arena.blood) receive a
 private, execute-never, write-back cached 1 MiB-section mapping starting at
 virtual `0x40000000` (with base and byte length in snapshot words 19–20).
 The size includes a 56-byte trailer with a space-padded 12-byte label
@@ -892,11 +893,11 @@ Index 1 of the same request returns four words for the last runtime
 stop. The count, app tag, Timer F sample and reason survive navigation
 until restart. Reason 4 identifies a user trap and 13 identifies eight
 preemptions. A normal Home action leaves the report alone.
-Vendor IN 0x7b with the same value and index 0 returns two 24-byte RAM
-slot records. Each contains slot number, tag, grants and the padded
-label. Empty records contain just the slot number. Vendor OUT 0x7c
-takes the low and high halves of the tag in wValue and wIndex and
-removes it only from idle Home.
+Vendor IN 0x7b with wValue 0x4250 and index 0 or 1 returns two 24-byte RAM
+slot records per page (four RAM install slots total on Home). Each contains
+slot number, tag, grants and the padded label. Empty records contain just the
+slot number. Vendor OUT 0x7c takes the low and high halves of the tag in
+wValue and wIndex and removes it only from idle Home.
 
 Vendor IN 0x7d with wValue 0x4250 and index 0 reads seven words without
 starting the sensor. They give demand, phase, chip ID and saved control

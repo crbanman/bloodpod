@@ -1,0 +1,327 @@
+// Real-time VFP11 interactive Mandelbrot (f64) & animated Julia (f32) explorer.
+// Renders directly into a 160x240 Arena pixel surface (2x-upscaled to 320x480)
+// with smooth 256-entry RGB color palettes and progressive tile refinement.
+
+priv const INIT: u32 = 320
+priv const MODE: u32 = 321       // 0 = Mandelbrot (f64), 1 = Animated Julia (f32)
+priv const PALETTE: u32 = 322    // 0 = Plasma, 1 = Solar Fire, 2 = Deep Ocean
+priv const ROW_CURSOR: u32 = 323 // Progressive row counter (0..240)
+priv const PASS: u32 = 324       // 0 = coarse preview, 1 = fine full-res
+priv const ZOOM_LVL: u32 = 325   // Zoom steps for HUD
+priv const JULIA_TICK: u32 = 326
+priv const BTN_DOWN: u32 = 327
+priv const LAST_TOUCH: u32 = 328
+// f64 viewport state (lo/hi pairs): cx, cy, scale (complex units across 160 px width).
+priv const CX_LO: u32 = 330
+priv const CX_HI: u32 = 331
+priv const CY_LO: u32 = 332
+priv const CY_HI: u32 = 333
+priv const SCALE_LO: u32 = 334
+priv const SCALE_HI: u32 = 335
+
+priv const WIDTH: u32 = 160
+priv const HEIGHT: u32 = 240
+// Arena word layout: [0..38,400) = 160x240 XRGB8888 surface; [38,400..38,656) = 256-word palette LUT.
+priv const PAL_WORD: u32 = WIDTH * HEIGHT
+
+priv fn load_f64(page: [u32], idx: u32) -> f64 {
+    let bits = page[idx].to_u64() | (page[idx + 1].to_u64() << 32)
+    std.f64.from_bits(bits)
+}
+
+priv fn store_f64(mut page: [u32], idx: u32, v: f64) {
+    let bits = v.to_bits()
+    page[idx] = (bits & 0xffffffff).to_u32()
+    page[idx + 1] = (bits >> 32).to_u32()
+}
+
+priv fn sin_approx(t: f32) -> f32 {
+    // Input t in [0, 1) -> sin(2*pi*t).
+    let a = t * 6.2831853f32 - 3.14159265f32
+    let x = if a > 1.5707963f32 { 3.14159265f32 - a }
+        else if a < -1.5707963f32 { -3.14159265f32 - a }
+        else { a }
+    let x2 = x * x
+    x * (1.0f32 + x2 * (-0.16666667f32 + x2 * (0.00833333f32 - x2 * 0.00019841f32)))
+}
+
+priv fn palette_rgb(pal: u32, i: u32) -> u32 {
+    if i == 0 { return 0x0004060c }
+    let t = i.to_f32() * (1.0f32 / 64.0f32)
+    let r: f32 = 0.0f32
+    let g: f32 = 0.0f32
+    let b: f32 = 0.0f32
+    if pal == 0 {
+        // Plasma cosine gradient.
+        let p = t - t.to_u32().to_f32()
+        r = 0.5f32 + 0.5f32 * sin_approx(p)
+        let p1 = p + 0.33f32
+        if p1 >= 1.0f32 { p1 -= 1.0f32 }
+        g = 0.5f32 + 0.5f32 * sin_approx(p1)
+        let p2 = p + 0.67f32
+        if p2 >= 1.0f32 { p2 -= 1.0f32 }
+        b = 0.5f32 + 0.5f32 * sin_approx(p2)
+    } else if pal == 1 {
+        // Solar Fire.
+        let u = i.to_f32() * (1.0f32 / 255.0f32)
+        r = if u * 2.6f32 > 1.0f32 { 1.0f32 } else { u * 2.6f32 }
+        let gu = (u - 0.28f32) * 2.2f32
+        g = if gu < 0.0f32 { 0.0f32 } else if gu > 1.0f32 { 1.0f32 } else { gu }
+        let bu = (u - 0.68f32) * 3.0f32
+        b = if bu < 0.0f32 { 0.0f32 } else if bu > 1.0f32 { 1.0f32 } else { bu }
+    } else {
+        // Deep Ocean.
+        let u = i.to_f32() * (1.0f32 / 255.0f32)
+        let ru = (u - 0.55f32) * 2.2f32
+        r = if ru < 0.0f32 { 0.0f32 } else if ru > 1.0f32 { 1.0f32 } else { ru }
+        let gu = u * 1.5f32
+        g = if gu > 1.0f32 { 1.0f32 } else { gu }
+        b = 0.20f32 + u * 0.80f32
+        if b > 1.0f32 { b = 1.0f32 }
+    }
+    let ri = (r * 255.0f32).to_u32() & 255
+    let gi = (g * 255.0f32).to_u32() & 255
+    let bi = (b * 255.0f32).to_u32() & 255
+    (ri << 16) | (gi << 8) | bi
+}
+
+priv fn build_palette(page: [u32], pal: u32) needs { Arena } {
+    for i in 0u32..256 {
+        Arena.write(page, PAL_WORD + i, palette_rgb(pal, i))
+    }
+}
+
+priv fn mandel_iter(cr: f64, ci: f64, max_it: u32) -> u32 {
+    // O(1) main cardioid and period-2 bulb check skips interior iterations.
+    let ci2 = ci * ci
+    let xm = cr - 0.25f64
+    let q = xm * xm + ci2
+    if q * (q + xm) <= 0.25f64 * ci2 { return 0 }
+    let xp = cr + 1.0f64
+    if xp * xp + ci2 <= 0.0625f64 { return 0 }
+    let zr = 0.0f64
+    let zi = 0.0f64
+    let zr2 = 0.0f64
+    let zi2 = 0.0f64
+    for it in 1u32..(max_it + 1) {
+        zi = 2.0f64 * zr * zi + ci
+        zr = zr2 - zi2 + cr
+        zr2 = zr * zr
+        zi2 = zi * zi
+        if zr2 + zi2 > 4.0f64 { return it }
+    }
+    0
+}
+
+priv fn julia_iter(zr0: f32, zi0: f32, cr: f32, ci: f32, max_it: u32) -> u32 {
+    let zr = zr0
+    let zi = zi0
+    for it in 1u32..(max_it + 1) {
+        let zr2 = zr * zr
+        let zi2 = zi * zi
+        if zr2 + zi2 > 4.0f32 { return it }
+        zi = 2.0f32 * zr * zi + ci
+        zr = zr2 - zi2 + cr
+    }
+    0
+}
+
+priv fn reset_view(mut page: [u32]) {
+    store_f64(mut page, CX_LO, -0.5f64)
+    store_f64(mut page, CY_LO, 0.0f64)
+    store_f64(mut page, SCALE_LO, 3.0f64)
+    page[ZOOM_LVL] = 0
+    page[PASS] = 0
+    page[ROW_CURSOR] = 0
+}
+
+priv fn render_mandel_coarse(page: [u32]) needs { Arena } {
+    let cx = load_f64(page, CX_LO)
+    let cy = load_f64(page, CY_LO)
+    let scale = load_f64(page, SCALE_LO)
+    let step = scale * (1.0f64 / 160.0f64)
+    let x0 = cx - 80.0f64 * step
+    let y0 = cy - 120.0f64 * step
+    // 40x60 quick preview (4x4 blocks in 160x240) so every tap responds instantly.
+    for by in 0u32..60 {
+        let ci = y0 + (by * 4 + 2).to_f64() * step
+        for bx in 0u32..40 {
+            let cr = x0 + (bx * 4 + 2).to_f64() * step
+            let it = mandel_iter(cr, ci, 32)
+            let color = Arena.read(page, PAL_WORD + ((it * 7) & 255))
+            let y_base = by * 4
+            let x_base = bx * 4
+            for dy in 0u32..4 {
+                let row_w = (y_base + dy) * WIDTH + x_base
+                for dx in 0u32..4 {
+                    Arena.write(page, row_w + dx, color)
+                }
+            }
+        }
+    }
+}
+
+priv fn render_mandel_rows(page: [u32], start_y: u32, count: u32) needs { Arena } {
+    let cx = load_f64(page, CX_LO)
+    let cy = load_f64(page, CY_LO)
+    let scale = load_f64(page, SCALE_LO)
+    let step = scale * (1.0f64 / 160.0f64)
+    let x0 = cx - 80.0f64 * step
+    let y0 = cy - 120.0f64 * step
+    let max_it = 48u32 + page[ZOOM_LVL] * 6
+    if max_it > 112 { max_it = 112 }
+    let end_y = start_y + count
+    if end_y > HEIGHT { end_y = HEIGHT }
+    for y in start_y..end_y {
+        let ci = y0 + y.to_f64() * step
+        let row_w = y * WIDTH
+        for x in 0u32..WIDTH {
+            let cr = x0 + x.to_f64() * step
+            let it = mandel_iter(cr, ci, max_it)
+            let color = if it == 0 {
+                Arena.read(page, PAL_WORD)
+            } else {
+                let idx = (it * 5) & 255
+                Arena.read(page, PAL_WORD + (if idx == 0 { 1u32 } else { idx }))
+            }
+            Arena.write(page, row_w + x, color)
+        }
+    }
+}
+
+priv fn render_julia_frame(page: [u32], tick: u32) needs { Arena } {
+    // Smoothly orbit c = 0.7885 * e^(i * theta) across 80x120 (interleaved 2-frame
+    // update so every slice stays well under 3 ms on ARM1176 VFP11).
+    let theta = (tick & 511).to_f32() * (1.0f32 / 512.0f32)
+    let cos_t = theta + 0.25f32
+    if cos_t >= 1.0f32 { cos_t -= 1.0f32 }
+    let cr = 0.7885f32 * sin_approx(cos_t)
+    let ci = 0.7885f32 * sin_approx(theta)
+    let step = 0.036f32
+    let phase = tick & 1
+    let by = phase
+    while by < 120 {
+        let zi0 = (by.to_f32() - 60.0f32) * step
+        let row0 = (by * 2) * WIDTH
+        let row1 = (by * 2 + 1) * WIDTH
+        for bx in 0u32..80 {
+            let zr0 = (bx.to_f32() - 40.0f32) * step
+            let it = julia_iter(zr0, zi0, cr, ci, 24)
+            let color = if it == 0 {
+                Arena.read(page, PAL_WORD)
+            } else {
+                let idx = (it * 9) & 255
+                Arena.read(page, PAL_WORD + (if idx == 0 { 1u32 } else { idx }))
+            }
+            let x_w = bx * 2
+            Arena.write(page, row0 + x_w, color)
+            Arena.write(page, row0 + x_w + 1, color)
+            Arena.write(page, row1 + x_w, color)
+            Arena.write(page, row1 + x_w + 1, color)
+        }
+        by += 2
+    }
+}
+
+priv fn hit_hud(pt: u32) -> u32 {
+    if pt == 0 { return 0 }
+    let x = (pt >> 16) & 511
+    let y = pt & 511
+    if y >= 36 { return 0 }
+    if x < 84 { 1 } else if x < 164 { 2 } else if x < 244 { 3 } else { 4 }
+}
+
+priv fn put_word(mut page: [u32], x: u32, y: u32, text: [u8; 4], style: u32) needs { Display } {
+    for i in 0u32..4 {
+        if text[i] != ' ' { Display.draw(mut page, x + i * 11, y, style, text[i].to_u32()) }
+    }
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Display, Input, Frames, Fullscreen, Arena, Surface } {
+    let _ = Frames.micros(page)
+    if page[INIT] == 0 {
+        page[INIT] = 1
+        page[MODE] = 0
+        page[PALETTE] = 0
+        build_palette(page, 0)
+        reset_view(mut page)
+    }
+
+    let touch = Input.touch(page)
+    if touch != 0 {
+        page[LAST_TOUCH] = touch
+        page[BTN_DOWN] = hit_hud(touch)
+    } else if Input.action(page) != 0 {
+        let btn = page[BTN_DOWN]
+        let pt = page[LAST_TOUCH]
+        page[BTN_DOWN] = 0
+        if btn == 1 {
+            page[MODE] = 1 - page[MODE]
+            page[PASS] = 0
+            page[ROW_CURSOR] = 0
+        } else if btn == 2 {
+            // Zoom out 2x in Mandelbrot mode.
+            if page[MODE] == 0 && page[ZOOM_LVL] > 0 {
+                store_f64(mut page, SCALE_LO, load_f64(page, SCALE_LO) * 2.0f64)
+                page[ZOOM_LVL] -= 1
+                page[PASS] = 0
+                page[ROW_CURSOR] = 0
+            }
+        } else if btn == 3 {
+            page[PALETTE] = (page[PALETTE] + 1) % 3
+            build_palette(page, page[PALETTE])
+            page[PASS] = 0
+            page[ROW_CURSOR] = 0
+        } else if btn == 4 {
+            reset_view(mut page)
+        } else if page[MODE] == 0 && pt != 0 {
+            // Tap on the fractal: center on finger and zoom in 2x!
+            let tx = ((pt >> 16) & 511).to_f64() * 0.5f64
+            let ty = (pt & 511).to_f64() * 0.5f64
+            let scale = load_f64(page, SCALE_LO)
+            let step = scale * (1.0f64 / 160.0f64)
+            let ncx = load_f64(page, CX_LO) + (tx - 80.0f64) * step
+            let ncy = load_f64(page, CY_LO) + (ty - 120.0f64) * step
+            store_f64(mut page, CX_LO, ncx)
+            store_f64(mut page, CY_LO, ncy)
+            store_f64(mut page, SCALE_LO, scale * 0.5f64)
+            if page[ZOOM_LVL] < 40 { page[ZOOM_LVL] += 1 }
+            page[PASS] = 0
+            page[ROW_CURSOR] = 0
+        }
+    }
+
+    if page[MODE] == 0 {
+        if page[PASS] == 0 {
+            render_mandel_coarse(page)
+            page[PASS] = 1
+            page[ROW_CURSOR] = 0
+        } else if page[ROW_CURSOR] < HEIGHT {
+            render_mandel_rows(page, page[ROW_CURSOR], 8)
+            page[ROW_CURSOR] += 8
+        }
+    } else {
+        render_julia_frame(page, page[JULIA_TICK])
+        page[JULIA_TICK] += 1
+    }
+
+    Surface.present(mut page, SURFACE_160X240, 0)
+
+    // Compact top HUD bar drawn on top of the blitted pixel surface.
+    page[64] = 0
+    Fullscreen.fill(mut page, 0, 0, 320, 34, 5)
+    put_word(mut page, 16, 10, if page[MODE] == 0 { b"MND " } else { b"JUL " }, GREEN)
+    put_word(mut page, 98, 10, b"OUT ", if page[MODE] == 0 && page[ZOOM_LVL] > 0 { TEXT } else { MUTED })
+    put_word(mut page, 178, 10, if page[PALETTE] == 0 { b"PLSM" } else if page[PALETTE] == 1 { b"FIRE" } else { b"OCEN" }, GOLD)
+    put_word(mut page, 260, 10, b"RST ", RED)
+}
+
+@export("fractal_main")
+pub fn fractal_main(mut page: [u32]) -> u32 {
+    if page.len < 16384 { return 0 }
+    provide { Display.Page, Input.Page, Frames.Page, Fullscreen.Page, Arena.Page, Surface.Page } {
+        update(mut page)
+    }
+    1
+}

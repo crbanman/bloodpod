@@ -8,7 +8,7 @@ import sys
 
 APP_BYTES = 256 * 1024
 DATA_WORDS = 16 * 1024
-INSTALL_LIMIT = 2
+INSTALL_LIMIT = 4
 
 ROUTES = {
     "home.console": ("CONSOLE", "0"),
@@ -16,7 +16,7 @@ ROUTES = {
     "deck.panel": ("DECK", "PANEL_VIEW"),
     "deck.stats": ("DECK", "CPU_VIEW"),
 }
-SERVICES = ("Display", "Input", "Timer", "Telemetry", "SystemInfo", "Backlight", "Frames", "MultiTouch", "Fullscreen", "Motion", "Arena", "Gpu", "Audio")
+SERVICES = ("Display", "Input", "Timer", "Telemetry", "SystemInfo", "Backlight", "Frames", "MultiTouch", "Fullscreen", "Motion", "Arena", "Gpu", "Audio", "Surface")
 TABLE = Path("kernel/registry.blood")
 
 
@@ -43,9 +43,10 @@ def validate(apps):
         if ("Display" not in needs or needs.difference(SERVICES) or len(needs) != len(app["needs"])
                 or ("Telemetry" in needs) != route.startswith("deck.")
                 or (needs & {"SystemInfo", "Backlight"} and route != "home.system")
-                or (needs & {"Frames", "MultiTouch", "Fullscreen", "Motion", "Arena", "Gpu", "Audio"} and route != "grid")
+                or (needs & {"Frames", "MultiTouch", "Fullscreen", "Motion", "Arena", "Gpu", "Audio", "Surface"} and route != "grid")
                 or ("Gpu" in needs and not ({"Frames", "Fullscreen"} <= needs))
                 or ("Audio" in needs and not ({"Frames", "Input"} <= needs))
+                or ("Surface" in needs and not ({"Frames", "Fullscreen", "Arena"} <= needs))
                 or (needs & {"Backlight", "MultiTouch"} and "Input" not in needs)):
             sys.exit(f"Invalid service grants for {name}")
 

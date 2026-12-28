@@ -114,7 +114,7 @@ if $deck[76] != 4 || $deck[80] != 0 || *(unsigned int*)&panic_record != 0
     quit 1
 end
 # A failed trial must free TRIAL_SLOT cleanly.
-if ((unsigned int*)&space_table)[4 + 7 * 12] != 0
+if ((unsigned int*)&space_table)[4 + 9 * 12] != 0
     echo Failed trial leaked TRIAL_SLOT\n
     quit 1
 end
@@ -449,6 +449,45 @@ end
 grid_input 0x59537c40 0x314e 0
 if $shell[15] != 0 || ((unsigned int*)&audio_state)[0] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_synth
     echo Removing Synth app leaked physical pages or left audio active\n
+    quit 1
+end
+
+# Standalone VFP11 + USE_SURFACE Fractal app: verifies 160x240 -> 320x480
+# Arena pixel surface blitting, tap-to-zoom, Julia mode toggle, and complete
+# physical page reclaim on removal.
+set $pool_before_fractal = ((unsigned int*)&phys_pool)[1]
+python publish_app(open("fractal.app", "rb").read())
+start_app 0
+if $deck[76] != 2 || $shell[15] != 1
+    echo Fractal app did not publish a Home tile\n
+    quit 1
+end
+grid_input 0x00565a40 374 0x07000000
+grid_input 0x42505d40 0 0x60
+set $surf = (unsigned int*)&surface_state
+set $frac_data = ((unsigned int*)&active_space)[2]
+if $surf[0] != 6 || $surf[1] != 2 || *(unsigned int*)($fb + 120 * 320 * 4 + 40 * 4) == 0x000a0a0a
+    echo Fractal Arena pixel surface did not blit to framebuffer\n
+    quit 1
+end
+# Tap on fractal canvas (120, 240) to zoom in 2x, then tap MND/JUL button (40, 16).
+grid_input 0x00785a40 240 0x01000060
+grid_input 0x42505d40 0 0x60
+if ((unsigned int*)$frac_data)[325] != 1
+    echo Fractal canvas tap did not zoom in\n
+    quit 1
+end
+grid_input 0x00285a40 16 0x01000060
+grid_input 0x42505d40 0 0x60
+if ((unsigned int*)$frac_data)[321] != 1
+    echo Fractal HUD tap did not switch to Julia mode\n
+    quit 1
+end
+grid_input 0x00085c40 0 0x68
+grid_input 0x42505d40 0 0
+grid_input 0x4e4d7c40 0x3144 0
+if $shell[15] != 0 || ((unsigned int*)&phys_pool)[1] != $pool_before_fractal
+    echo Removing Fractal app leaked physical pages\n
     quit 1
 end
 

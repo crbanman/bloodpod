@@ -148,7 +148,7 @@ draw:
     ldr r1, =gpu_scene
     ldr r2, [r1]
     cmp r2, #0
-    beq do_paint
+    beq try_surface
     ldr r0, =mbx_scratch
     ldr r2, =mbx_work
     push {r0, r2}              @ scratch_phys, work_phys
@@ -164,6 +164,25 @@ draw:
     bl gpu_frame
     add sp, sp, #24
     str r0, [r11, #20]         @ page[5] = 1 if MBX rendered this frame
+    cmp r0, #0
+    bne do_paint
+try_surface:
+    ldr r1, =surface_state
+    ldr r2, [r1]
+    cmp r2, #0
+    beq do_paint
+    mov r2, #4
+    push {r1, r2}              @ surface_state slice
+    ldr r0, =space_table
+    ldr r1, =space_words
+    push {r0, r1}              @ space_table slice
+    mov r0, r10                @ frame_phys
+    mov r1, r7                 @ controls
+    ldr r2, =deck_state
+    ldr r3, =DECK_WORDS
+    bl surface_frame
+    add sp, sp, #16
+    str r0, [r11, #20]         @ page[5] = 1 if Arena surface blitted this frame
 do_paint:
     ldr r0, =touch_state
     ldr r1, =diagnostics
@@ -377,9 +396,12 @@ run_app_slice:
     ldr r2, [r10, #0]          @ l1_phys
     ldr r3, [r10, #4]          @ asid
     bl app_slice
+    ldr r10, =surface_state
+    mov r11, #4
+    push {r10, r11, r12}       @ surface_state + alignment pad
     ldr r10, =gpu_scene
     ldr r11, =gpu_words
-    push {r10, r11, r12}       @ gpu_scene + alignment pad
+    push {r10, r11}
     ldr r10, =phys_pool
     ldr r11, =phys_words
     push {r10, r11}
@@ -404,7 +426,7 @@ run_app_slice:
     ldr r0, =deck_state
     ldr r1, =DECK_WORDS
     bl app_result
-    add sp, sp, #64
+    add sp, sp, #72
     and r1, r0, #1
     orr r5, r5, r1
     cmp r1, #0

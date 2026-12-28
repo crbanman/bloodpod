@@ -279,12 +279,17 @@ pub fn space_evict(mut spaces: [u32], mut pool: [u32], slot: u32) {
 }
 
 @export("space_report")
-pub fn space_report(spaces: [u32], mut tx: [u32]) -> u32 {
-    for i in 0u32..SPACE_SLOTS {
-        let base = space_base(i)
-        let state = if space_resident(spaces, i) { 1u32 } else { 0u32 }
+pub fn space_report(spaces: [u32], mut tx: [u32], page: u32) -> u32 {
+    let start = page * 7
+    if start >= SPACE_SLOTS { return 0 }
+    let rem = SPACE_SLOTS - start
+    let count = if rem < 7 { rem } else { 7u32 }
+    for i in 0u32..count {
+        let slot = start + i
+        let base = space_base(slot)
+        let state = if space_resident(spaces, slot) { 1u32 } else { 0u32 }
         tx[i * 2] = (state << 31) | (spaces[base + SP_ASID] << 16) | spaces[base + SP_CODE_PAGES]
         tx[i * 2 + 1] = (spaces[base + SP_ARENA_MIB] << 16) | (spaces[base + SP_GEN] & 0xffff)
     }
-    SPACE_SLOTS * 8
+    count * 8
 }

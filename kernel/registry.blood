@@ -1,7 +1,7 @@
 // Generated from apps/registry.json by make registry.
 priv const APP_BYTES: u32 = 262144
 priv const DATA_WORDS: u32 = 16384
-priv const INSTALL_LIMIT: u32 = 2
+priv const INSTALL_LIMIT: u32 = 4
 priv const APP_COUNT: u32 = 5
 priv const DASHBOARD_APP: u32 = 1
 priv const CONSOLE_APP: u32 = 2

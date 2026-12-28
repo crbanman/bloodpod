@@ -162,10 +162,11 @@ def registered_apps():
 def valid_install(tag, grants, label):
     arena_bits = grants & 0x003f0000
     base = grants & ~0x003f0000
-    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0x1fc7
+    return (re.fullmatch(rb"[A-Z0-9]{4}", tag) and base & 1 and not base & ~0x3fc7
             and (not arena_bits or base & 0x400)
             and (not base & 0x800 or (base & 0x140) == 0x140)
             and (not base & 0x1000 or (base & 0x42) == 0x42)
+            and (not base & 0x2000 or (base & 0x540) == 0x540)
             and (not base & 0x80 or base & 2)
             and re.fullmatch(rb"[A-Z0-9][A-Z0-9 ]{9}  ", label))
 
@@ -199,6 +200,11 @@ def installed_apps(fd):
         data = control(fd, 0x7b, 0x4250, 0, 48)
     except BrokenPipeError:
         sys.exit("The running kernel does not support app installation")
+    try:
+        data += control(fd, 0x7b, 0x4250, 1, 48)
+    except OSError as exc:
+        if exc.errno != errno.EPIPE:
+            raise
     apps = []
     for slot, tag, grants, label in struct.iter_unpack("<I4sI12s", data):
         empty = tag == bytes(4) and grants == 0 and label == bytes(12)
@@ -259,7 +265,7 @@ def launch_app(fd, data):
         sys.exit("Another app is starting")
     install = data[:4] == b"BPA2"
     if install and all(app.label and app.tag != data[24:28] for app in installed_apps(fd)):
-        sys.exit("Both RAM slots are full. Update a matching tag or use remove-app TAG from Home.")
+        sys.exit("All RAM install slots are full. Update a matching tag or use remove-app TAG from Home.")
     upload = put(fd, transfer_info(fd), data)
     try:
         control(fd, 0x7a, upload.published, 0x4150, 0)
@@ -952,10 +958,15 @@ def storage(fd):
 
 def spaces(fd):
     status(fd)
-    words = struct.unpack("<14I", control(fd, 0x79, 0x4250, 2, 56))
-    names = [a["name"] for a in registered_apps()] + ["install-1", "install-2"]
+    words = list(struct.unpack("<14I", control(fd, 0x79, 0x4250, 2, 56)))
+    try:
+        words.extend(struct.unpack("<4I", control(fd, 0x79, 0x4250, 3, 16)))
+    except OSError as exc:
+        if exc.errno != errno.EPIPE:
+            raise
+    names = [a["name"] for a in registered_apps()] + [f"install-{i}" for i in range(1, 5)]
     any_live = False
-    for slot in range(7):
+    for slot in range(len(words) // 2):
         w0, w1 = words[slot * 2], words[slot * 2 + 1]
         if not (w0 >> 31):
             continue

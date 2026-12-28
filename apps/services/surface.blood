@@ -1,0 +1,24 @@
+// Direct Arena pixel surface presentation for USE_SURFACE apps.
+// Write XRGB8888 pixels into your private Arena (at byte_offset) and call
+// Surface.present so the kernel blits them to scanout before HUD overlays.
+pub const SURFACE_320X480: u32 = 1
+pub const SURFACE_160X240: u32 = 2
+pub const SURF_MAGIC: u32 = 0x53555246
+pub const SURF_PAGE_OFFSET: u32 = 12096
+
+pub service Surface {
+    fn present(mut page: [u32], mode: u32, byte_offset: u32);
+    fn clear(mut page: [u32]);
+}
+
+pub layer Surface.Page: Surface {
+    fn present(mut page: [u32], mode: u32, byte_offset: u32) {
+        page[SURF_PAGE_OFFSET] = SURF_MAGIC
+        page[SURF_PAGE_OFFSET + 1] = mode
+        page[SURF_PAGE_OFFSET + 2] = byte_offset
+        page[SURF_PAGE_OFFSET + 3] = 0
+    }
+    fn clear(mut page: [u32]) {
+        page[SURF_PAGE_OFFSET] = 0
+    }
+}

@@ -1,0 +1,76 @@
+// Direct Arena pixel surface presentation for USE_SURFACE apps.
+// Apps render XRGB8888 pixels into their private Arena (either 320x480 native
+// or 160x240 2x-upscaled) and write a 4-word header at page[12096..12099].
+priv const SURF_MAGIC: u32 = 0x53555246 // "SURF"
+priv const SURF_PAGE_OFFSET: u32 = 12096
+priv const SURF_MODE_FULL: u32 = 1      // 320x480 (614,400 bytes)
+priv const SURF_MODE_2X: u32 = 2        // 160x240 -> 320x480 (153,600 bytes)
+priv const SURF_FULL_BYTES: u32 = 320 * 480 * 4
+priv const SURF_2X_BYTES: u32 = 160 * 240 * 4
+priv const SURF_WORDS: u32 = 4
+
+priv extern service BlitHw {
+    fn blit_2x(dst: u32, src: u32) = "n72_blit_2x"
+}
+
+// Validate and stage a USE_SURFACE app's Arena pixel buffer on completion.
+// Returns (valid, has_surface). Rejects bad modes, alignment or out-of-bounds offsets.
+priv fn surface_stage(
+    page: [u32], app: u32, space_slot: u32, spaces: [u32], mut surf: [u32],
+) -> (bool, bool) {
+    if surf.len < SURF_WORDS.to_u64() { return (false, false) }
+    if page.len < (SURF_PAGE_OFFSET + 4).to_u64() || page[SURF_PAGE_OFFSET] != SURF_MAGIC {
+        if surf[0] == app { surf[0] = 0; surf[1] = 0 }
+        return (true, false)
+    }
+    let mode = page[SURF_PAGE_OFFSET + 1]
+    let offset = page[SURF_PAGE_OFFSET + 2]
+    let flags = page[SURF_PAGE_OFFSET + 3]
+    if flags != 0 || (mode != SURF_MODE_FULL && mode != SURF_MODE_2X) || (offset & 3) != 0 {
+        return (false, false)
+    }
+    if !space_resident(spaces, space_slot) { return (false, false) }
+    let base = space_base(space_slot)
+    let arena_phys = spaces[base + SP_ARENA]
+    let arena_mib = spaces[base + SP_ARENA_MIB]
+    let need = if mode == SURF_MODE_FULL { SURF_FULL_BYTES } else { SURF_2X_BYTES }
+    let arena_bytes = arena_mib * 0x100000
+    if arena_mib == 0 || arena_phys == 0 || offset > arena_bytes || need > arena_bytes - offset {
+        return (false, false)
+    }
+    surf[0] = app
+    surf[1] = mode
+    surf[2] = arena_phys + offset
+    surf[3] = flags
+    (true, true)
+}
+
+// Blit the staged pixel surface into frame_phys before paint overlays any HUD.
+// Returns 1 if pixels were blitted (tells grid_layout not to clear background).
+@export("surface_frame")
+pub fn surface_frame(
+    frame_phys: u32, controls: u32, d: [u32], spaces: [u32], surf: [u32],
+) -> u32 {
+    if surf.len < SURF_WORDS.to_u64() || controls & PROMPT != 0 || controls & GRID_SLOT == 0 {
+        return 0
+    }
+    let app = screen_slot(controls & SCREEN, 0)
+    if app == 0 || app != d[MAPPED] || app != surf[0] || d[APP_RESULT] == TRIAL { return 0 }
+    if foreground_spec(app, d).grants & USE_SURFACE == 0 { return 0 }
+    let slot = app - 1
+    if !space_resident(spaces, slot) { return 0 }
+    let base = space_base(slot)
+    let arena_phys = spaces[base + SP_ARENA]
+    let arena_bytes = spaces[base + SP_ARENA_MIB] * 0x100000
+    let mode = surf[1]
+    let need = if mode == SURF_MODE_FULL { SURF_FULL_BYTES } else if mode == SURF_MODE_2X { SURF_2X_BYTES } else { 0u32 }
+    if need == 0 || arena_bytes == 0 || surf[2] < arena_phys ||
+        surf[2] - arena_phys > arena_bytes || need > arena_bytes - (surf[2] - arena_phys) {
+        return 0
+    }
+    provide { Mmu, BlitHw } {
+        if mode == SURF_MODE_FULL { Mmu.copy_words(frame_phys, surf[2], 320 * 480) }
+        else { BlitHw.blit_2x(frame_phys, surf[2]) }
+    }
+    1
+}

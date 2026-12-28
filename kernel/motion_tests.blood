@@ -1,5 +1,5 @@
 test "accelerometer checks the identity, waits for startup and restores the saved byte on release" {
-    let m = [0u32; 384]
+    let m = [0u32; 416]
     assert(!motion_due(mut m[..], 0))
     m[MOTION] = 1
     motion_reply(mut m[..], 0x32, 1000)
@@ -27,7 +27,7 @@ test "accelerometer checks the identity, waits for startup and restores the save
 }
 
 test "a failed axis read drops the whole sample and a failed restore backs off" {
-    let m = [0u32; 384]
+    let m = [0u32; 416]
     m[MOTION] = 1
     m[MOTION_PHASE] = READ_X
     m[MOTION_CONFIG] = 0x073b
@@ -44,7 +44,7 @@ test "a failed axis read drops the whole sample and a failed restore backs off" 
 }
 
 test "motion words belong only to a granted foreground app" {
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let page = [77u32; 320]
     d[MOTION] = 1
     d[MOTION_STAMP] = 123
@@ -61,7 +61,7 @@ test "motion words belong only to a granted foreground app" {
 }
 
 test "a brief I2C miss restarts at X and keeps the last reading until the deadline" {
-    let m = [0u32; 384]
+    let m = [0u32; 416]
     m[MOTION] = 1
     m[MOTION_PHASE] = READ_X
     m[MOTION_STAMP] = 0xfffffff0

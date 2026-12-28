@@ -261,7 +261,7 @@ test "a second finger can move alone and keep the app open without inheriting a 
     let light = [0u32; 10]
     let audio = [0u32; 18]
     let page = [0u32; 320]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let spec = AppSpec { tag: 1, screen: 0x60, view: 0, grants: USE_INPUT | USE_MULTITOUCH | USE_FULLSCREEN }
     let p = [0u32; 87]
     sample_contact(mut p[..])

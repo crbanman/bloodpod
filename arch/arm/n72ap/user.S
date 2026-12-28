@@ -337,3 +337,27 @@ n72_copy_words:
     b 2b
 3:
     pop {r4-r10, pc}
+
+@ Expand a 160x240 XRGB8888 surface at src (r1) into a 320x480 framebuffer at dst (r0).
+.global n72_blit_2x
+.type n72_blit_2x, %function
+n72_blit_2x:
+    push {r4-r11, lr}
+    mov r12, #240
+1:
+    add r2, r0, #1280
+    mov r3, #40
+2:
+    ldmia r1!, {r4, r6, r8, r10}
+    mov r5, r4
+    mov r7, r6
+    mov r9, r8
+    mov r11, r10
+    stmia r0!, {r4-r11}
+    stmia r2!, {r4-r11}
+    subs r3, r3, #1
+    bne 2b
+    mov r0, r2
+    subs r12, r12, #1
+    bne 1b
+    pop {r4-r11, pc}

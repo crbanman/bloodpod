@@ -7,7 +7,7 @@ test "a stale, malformed or corrupt publication leaves the running app and space
     let layout = test_page_layout()
     let pool = [0u32; 892]
     phys_init(mut pool[..])
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let log = empty_log()
     let shell = [0u32; 16]
@@ -46,13 +46,13 @@ test "a stale, malformed or corrupt publication leaves the running app and space
 }
 
 test "a bad first display list or exhausted time budget destroys the trial space cleanly" {
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     d[MAPPED] = DASHBOARD_APP
     let state = [0u32; 17]
     let cache = [0u32; 1]
     let light = [0u32; 10]
     let page = [0u32; 320]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let pool = [0u32; 892]
     phys_init(mut pool[..])
@@ -72,7 +72,7 @@ test "loading during a split GPU sample keeps both halves and CPU-only updates l
     let layout = test_page_layout()
     let pool = [0u32; 892]
     phys_init(mut pool[..])
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let log = empty_log()
     let shell = [0u32; 16]
@@ -97,11 +97,11 @@ test "Console freezes a preempted sample, reuses its resident space and rejects 
     let layout = test_page_layout()
     let pool = [0u32; 892]
     phys_init(mut pool[..])
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let active = [0u32; 8]
     let slot_words = (APP_BYTES/4).to_u64()
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let state = [0u32; 17]
     let touch = [0u32; 10]
     let page = [0u32; 1024]
@@ -147,7 +147,7 @@ test "a staged Console failure restores the old role and cannot replace its save
     let layout = test_page_layout()
     let pool = [0u32; 892]
     phys_init(mut pool[..])
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let active = [0u32; 8]
     let slot_words = (APP_BYTES/4).to_u64()
@@ -174,11 +174,11 @@ test "a staged Console failure restores the old role and cannot replace its save
 
 test "Stats receives only current host telemetry and cannot draw over its Back button" {
     let state = [0u32; 17]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let page = [77u32; 1024]
     let light = [0u32; 10]
     let cache = [0u32; 1]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     fake_resident(mut spaces[..], STATS_APP - 1)
     let pool = [0u32; 892]
@@ -218,11 +218,11 @@ test "Stats receives only current host telemetry and cannot draw over its Back b
 
 test "animation waits for submission and panel wake, preserving a pending update" {
     let state = [0u32; 17]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let log = empty_log()
     let page = [0u32; 320]
     let touch = [0u32; 48]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     fake_resident(mut spaces[..], FLUX_APP - 1)
     let pool = [0u32; 892]
@@ -256,11 +256,11 @@ test "animation waits for submission and panel wake, preserving a pending update
 
 test "a vector prefix requires the grant, a complete payload and captions outside the viewport" {
     let state = [0u32; 17]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let pool = [0u32; 892]
     phys_init(mut pool[..])
@@ -283,11 +283,11 @@ test "a vector prefix requires the grant, a complete payload and captions outsid
 
 test "the field layer accepts up to 128 samples" {
     let state = [0u32; 17]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let pool = [0u32; 892]
     phys_init(mut pool[..])
@@ -305,11 +305,11 @@ test "the field layer accepts up to 128 samples" {
 
 test "mixed layers bound both parts and reject an incomplete field" {
     let state = [0u32; 17]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let pool = [0u32; 892]
     phys_init(mut pool[..])
@@ -333,7 +333,7 @@ test "a mid-frame exit survives Home and distinguishes timeouts from user traps"
     let page = [0u32; 320]
     let cache = [0u32; 1]
     let light = [0u32; 10]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let pool = [0u32; 892]
     phys_init(mut pool[..])
@@ -357,11 +357,11 @@ test "a mid-frame exit survives Home and distinguishes timeouts from user traps"
 
 test "full panel density needs fullscreen and frames and caps the sample count" {
     let state = [0u32; 17]
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let page = [0u32; 320]
     let light = [0u32; 10]
     let cache = [0u32; 1]
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let pool = [0u32; 892]
     phys_init(mut pool[..])

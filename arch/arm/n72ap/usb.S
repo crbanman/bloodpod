@@ -15,7 +15,7 @@
 .global AUDIO_WORDS
 .equ AUDIO_WORDS, 18
 .global DECK_WORDS
-.equ DECK_WORDS, 384
+.equ DECK_WORDS, 416
 .equ FILE_WORDS, 2688          @ Browser, six data forks and one 4 KiB file block
 .equ DIAG_WORDS, 20 + 64 * 12 + 7 + REMOTE_WORDS + BATTERY_WORDS + LIGHT_WORDS + IDLE_WORDS + DISPLAY_WORDS + AUDIO_WORDS + FILE_WORDS + DECK_WORDS
 
@@ -303,11 +303,14 @@ benchmark:
     add sp, sp, #16
     b transmit
 report_spaces:
+    and r0, r7, #1             @ index 2 -> page 0 (slots 0..6), index 3 -> page 1 (slots 7..8)
+    push {r0, r12}
     ldr r0, =space_table
     ldr r1, =space_words
     ldr r2, =usb_tx
     mov r3, #16
     bl space_report
+    add sp, sp, #8
     b transmit
 evict_space:
     uxth r0, r0

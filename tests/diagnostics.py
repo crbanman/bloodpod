@@ -63,6 +63,9 @@ assert "Pool probe OK" in report
 def spaces_packet(fd, request, value, index, size):
     if request == 0x51:
         return struct.pack("<4s7I", b"BPOD", 1, 0, 0, 0, 0, 0, 0)
+    if index == 3:
+        assert (request, value, size) == (0x79, 0x4250, 16)
+        return struct.pack("<4I", (1 << 31) | (5 << 16) | 2, (1 << 16) | 3, 0, 0)
     assert (request, value, index, size) == (0x79, 0x4250, 2, 56)
     words = [0] * 14
     words[8] = (1 << 31) | (3 << 16) | 3   # slot 5 (flux): ASID 3, 12 KiB code
@@ -79,6 +82,7 @@ with patch.dict(spaces.__globals__, control=spaces_packet), contextlib.redirect_
 spaces_report = output.getvalue()
 assert "Slot 5  flux" in spaces_report and "ASID   3" in spaces_report
 assert "Slot 6  install-1" in spaces_report and "arena 4 MiB" in spaces_report
+assert "Slot 8  install-3" in spaces_report and "arena 1 MiB" in spaces_report
 
 
 def user_packet(fd, request, value, index, size):
@@ -593,16 +597,17 @@ with patch.dict(last_stop.__globals__, control=stops), contextlib.redirect_stdou
     assert stops.call_args.args == (None, 0x79, 0x4250, 1, 16)
 
 report = reader["installed_apps"]
-with patch.dict(report.__globals__, control=Mock(return_value=empty + ink)):
+empty2 = struct.pack("<I20xI20x", 8, 9)
+with patch.dict(report.__globals__, control=Mock(side_effect=[empty + ink, empty2])):
     slots = report(None)
-    assert not slots[0].label and slots[1].label == "INK"
+    assert len(slots) == 4 and not slots[0].label and slots[1].label == "INK"
     assert not slots[0].grants and slots[1].grants == 0x43
-with patch.dict(report.__globals__, control=Mock(side_effect=[struct.pack("<3I", 0, 0, 0x70), empty + ink])):
+with patch.dict(report.__globals__, control=Mock(side_effect=[struct.pack("<3I", 0, 0, 0x70), empty + ink, empty2])):
     assert reader["input_state"](None) == (0, 0, "INK")
-attempt = Mock(side_effect=[empty + ink, TimeoutError(), empty + struct.pack("<I20x", 7)])
+attempt = Mock(side_effect=[empty + ink, empty2, TimeoutError(), empty + struct.pack("<I20x", 7), empty2])
 with patch.dict(report.__globals__, status=Mock(), control=attempt), contextlib.redirect_stdout(io.StringIO()):
     reader["remove_app"](None, "INK1")
-    assert attempt.call_args_list[1].args == (None, 0x7c, 0x4e49, 0x314b, 0)
+    assert attempt.call_args_list[2].args == (None, 0x7c, 0x4e49, 0x314b, 0)
 
 # A motion query must not initiate a sensor transaction or unsigned-wrap Z.
 motion = reader["motion"]

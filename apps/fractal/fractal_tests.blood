@@ -1,0 +1,19 @@
+test "mandelbrot and julia escape math distinguishes interior and exterior points" {
+    // Origin (0, 0) stays inside the Mandelbrot set forever -> returns 0.
+    assert mandel_iter(0.0f64, 0.0f64, 32) == 0
+    // (2.5, 0.0) escapes immediately on iteration 1 (2.5^2 = 6.25 > 4).
+    assert mandel_iter(2.5f64, 0.0f64, 32) == 1
+    // Julia set for c=0: |z| < 1 stays inside, |z| > 2 escapes on iteration 1.
+    assert julia_iter(0.0f32, 0.0f32, 0.0f32, 0.0f32, 24) == 0
+    assert julia_iter(2.5f32, 0.0f32, 0.0f32, 0.0f32, 24) == 1
+}
+
+test "palette_rgb stays bounded and non-zero for escaped points across all 3 palettes" {
+    for pal in 0u32..3 {
+        assert palette_rgb(pal, 0) == 0x0004060c
+        for i in [1u32, 32, 128, 255] {
+            let c = palette_rgb(pal, i)
+            assert c != 0 && (c >> 24) == 0
+        }
+    }
+}

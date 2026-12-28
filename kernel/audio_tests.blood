@@ -120,7 +120,7 @@ test "circular stream advance flips halves, silences underruns, and wakes foregr
 }
 
 test "audio_stream_submit starts streaming for USE_AUDIO apps and stops on zero magic" {
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let audio = [0u32; 18]
     let st = [0u32; 16]
     let ring = [0u32; 512]

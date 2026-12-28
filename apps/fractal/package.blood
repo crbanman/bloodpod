@@ -1,0 +1,6 @@
+Package {
+    name: "fractal"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["fractal_main"] }
+}

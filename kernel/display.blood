@@ -219,7 +219,12 @@ pub fn paint(
             }
         } else if controls & SCREEN == 0 && changed & (SCREEN | SOUND_MASK | PRESS_PLAY) != 0 {
             if controls & SOUND_MASK != 0 { sound_button(mut frame, controls) }
-            else { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
+            else if log[DECK_LOG+INSTALL_MASK] & 0xc == 0 { rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND) }
+            else if changed & SOUND_MASK != 0 {
+                rect(mut frame, 16, CHOICE_Y, 288, BUTTON_HEIGHT, BACKGROUND)
+                installed_art(mut frame, HOME_COUNT + 3, false, log[DECK_LOG..])
+                installed_art(mut frame, HOME_COUNT + 4, false, log[DECK_LOG..])
+            }
         } else if controls & GRID != 0 {
             let fresh = changed & (SCREEN | PROMPT) != 0
             if fresh || page[1] != log[DECK_LOG+VERSION] {

@@ -56,7 +56,7 @@ test "per-app address spaces map isolated code, workspace, stack and multi-MiB a
     assert(build_pages(mut base_tables[..], layout[..]) != 0)
     let pool = [0u32; 892]
     phys_init(mut pool[..])
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let mem = std.sync.Mutex.new(Map.new<u32, u32>())
 
@@ -102,9 +102,10 @@ test "per-app address spaces map isolated code, workspace, stack and multi-MiB a
 
         // Space report encodes resident slots, ASIDs, code pages, arena MiB and generations.
         let tx = [0u32; 16]
-        assert(space_report(spaces[..], mut tx[..]) == SPACE_SLOTS * 8)
+        assert(space_report(spaces[..], mut tx[..], 0) == 56)
         assert(tx[0] == ((1u32 << 31) | (3u32 << 16) | 1u32) && (tx[1] >> 16) == 1u32)
         assert(tx[2] == ((1u32 << 31) | (2u32 << 16) | 1u32) && (tx[3] >> 16) == 2u32)
+        assert(space_report(spaces[..], mut tx[..], 1) == (SPACE_SLOTS - 7) * 8)
 
         // Destroying both spaces returns every single physical page to phys_pool.
         space_destroy(mut spaces[..], mut pool[..], 0)

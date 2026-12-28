@@ -98,13 +98,15 @@ SECTIONS {
         . += 892 * 4;
         phys_words = ABSOLUTE((. - phys_pool) / 4);
         space_table = .;
-        . += 100 * 4;
+        . += 128 * 4;
         space_words = ABSOLUTE((. - space_table) / 4);
         active_space = .;
         . += 8 * 4;
         gpu_scene = .;
         . += 3080 * 4;
         gpu_words = ABSOLUTE((. - gpu_scene) / 4);
+        surface_state = .;
+        . += 4 * 4;
         audio_stream = .;
         . += 16 * 4;
         /* Clear metadata only. The lengths bound access to the NOLOAD buffers. */

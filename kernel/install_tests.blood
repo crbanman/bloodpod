@@ -4,7 +4,7 @@ priv fn sample_install() -> [u32; 23] {
 }
 
 test "standalone packages cannot claim a system tag, a device service or malformed artwork" {
-    let d = [0u32; 384]
+    let d = [0u32; 416]
     let image = sample_install()
     let slot = APP_COUNT+1
     assert(install_slot(image[..], d[..]) == slot)
@@ -36,7 +36,7 @@ test "a failed update leaves the tile, grants, resident space and saved code tog
     let layout = test_page_layout()
     let pool = [0u32; 892]
     phys_init(mut pool[..])
-    let spaces = [0u32; 100]
+    let spaces = [0u32; 128]
     space_init(mut spaces[..])
     let slot_words = (APP_BYTES/4).to_u64()
     let log = empty_log()
@@ -77,7 +77,9 @@ test "full slots refuse new tags and removal leaves the other tile in place" {
     let image = sample_install()
     log[DECK_LOG+INSTALLED] = 0x324b4e49
     log[DECK_LOG+INSTALLED+RECORD_WORDS] = image[6]
-    log[DECK_LOG+INSTALL_MASK] = 3
+    log[DECK_LOG+INSTALLED+2*RECORD_WORDS] = 0x344b4e49
+    log[DECK_LOG+INSTALLED+3*RECORD_WORDS] = 0x354b4e49
+    log[DECK_LOG+INSTALL_MASK] = 15
     assert(install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+2)
     image[6] = 0x334b4e49
     assert(install_slot(image[..], log[DECK_LOG..]) == 0)
@@ -85,7 +87,7 @@ test "full slots refuse new tags and removal leaves the other tile in place" {
     assert(remove_install(mut log[..], 0x324b4e49) == 0xffffffff)
     log[REMOTE+4] = 0
     assert(remove_install(mut log[..], 0x324b4e49) == (0xa0000 | APP_COUNT))
-    assert(log[DECK_LOG+INSTALL_MASK] == 2 && install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+1)
+    assert(log[DECK_LOG+INSTALL_MASK] == 14 && install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+1)
     image[6] = 0x314b4e49
     assert(install_slot(image[..], log[DECK_LOG..]) == APP_COUNT+2)
     let state = [0u32; 17]

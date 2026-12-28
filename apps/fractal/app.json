@@ -1,0 +1,6 @@
+{
+  "label": "FRACTAL",
+  "tag": "MND1",
+  "needs": ["Display", "Input", "Frames", "Fullscreen", "Arena", "Surface"],
+  "arena_mib": 1
+}
