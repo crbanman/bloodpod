@@ -167,6 +167,23 @@ you exit Tilt. The numbers always show the unadjusted readings.
 of a g. Press Home and check that the sensor returns to idle and the
 count stops. Remove Tilt with `python3 tools/bloodpod.py remove-app TLT1`.
 
+Run `make install-app APP=surge` for [Surge](../../apps/surge/).
+Tap to start. The drop bounces on landing. Tilt left or right to climb
+above the pool, or hold Volume Up for left and Volume Down for right.
+Cross either edge to wrap to the other side. Green platforms move. Gold
+platforms break on the first bounce. Best floor lasts until you leave the game.
+Press Home to exit and use `python3 tools/bloodpod.py remove-app SRG1`
+to free the slot.
+
+Run `make install-app APP=suture` for [Suture](../../apps/suture/).
+Turn the iPod sideways with Home on the right. Hold a direction at
+bottom left and press the up arrow at bottom right to jump. Hold for
+height or release early for a short hop. Reach the green door in each
+of four courses. Landing on the flag platform sets a checkpoint.
+Spikes and the pool send you back, but you keep the gold crosses you
+collected. Jump after the final door to replay. Press Home to exit.
+Remove the game with `python3 tools/bloodpod.py remove-app SUT1`.
+
 ### Reload a bundled app
 
 The boot image includes [System](../../apps/system/main.blood),

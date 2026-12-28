@@ -1,0 +1,1 @@
+{"tag":"SRG1", "label":"SURGE", "needs":["Display", "Frames", "Fullscreen", "Input", "Motion"]}

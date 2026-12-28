@@ -228,7 +228,11 @@ priv fn allowed_fullscreen(word: u32) -> bool {
     let x = word & 511
     let y = word >> 9 & 511
     let kind = word >> 21 & 7
-    if word >> 18 & 7 == 7 { return false }
+    // Kinds 5 and 6 use one-based ink. Zero is reserved for layer headers.
+    let ink = word >> 18 & 7
+    if kind == 5 { return ink != 0 && x+16 <= 320 && y+10 <= 480 }
+    if kind == 6 { return ink != 0 && x+4*box_width(word) <= 320 && y+4*box_height(word) <= 480 }
+    if ink == 7 { return false }
     if kind == 0 { return x+10 <= 320 && y+16 <= 480 }
     if kind == 3 { return word >> 18 & 7 == 0 && x >= 4 && y >= 4 && x+14 <= 320 && y+18 <= 480 }
     (kind == 1 || kind == 2 || kind == 4) && x+box_width(word) <= 320 && y+box_height(word) <= 480

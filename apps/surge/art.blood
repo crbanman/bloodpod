@@ -1,0 +1,133 @@
+priv const SHADE: u32 = 5
+priv const RIM: u32 = 6
+
+priv fn number(mut p: [u32], x: u32, y: u32, value: u32) needs { Display } {
+    let n = value
+    for i in 0u32..4 {
+        Display.draw(mut p, x+36-12*i, y, TEXT, 48+n%10)
+        n /= 10
+    }
+}
+
+priv fn pad(mut p: [u32], x: u32, y: u32, r: u32, ink: u32) needs { Fullscreen } {
+    let left = x-r
+    Fullscreen.fill(mut p, left+4, y+4, 2*r-8, 9, RIM)
+    Fullscreen.fill(mut p, left, y, 2*r, 6, ink)
+    Fullscreen.fill(mut p, left+8, y+6, 5, 9, ink)
+}
+
+// Small sprite strips can straddle the seam. Split only those strips.
+@overflow(wrap)
+priv fn wrap(mut p: [u32], x: u32, y: u32, w: u32, h: u32, ink: u32) needs { Fullscreen } {
+    let left = (x+320)%320
+    if left+w > 320 {
+        Fullscreen.fill(mut p, left, y, 320-left, h, ink)
+        Fullscreen.fill(mut p, 0, y, left+w-320, h, ink)
+    } else { Fullscreen.fill(mut p, left, y, w, h, ink) }
+}
+
+@overflow(wrap)
+priv fn drop(mut p: [u32], x: u32, foot: u32) needs { Fullscreen } {
+    // Compress on contact, stretch as the drop takes off again.
+    let h = if p[SPLASH] >= 12 { 3u32 } else if p[SPLASH] >= 8 { 5u32 } else { 4u32 }
+    let widths = [2u32, 4, 6, 9, 12, 14, 14, 12, 9]
+    for i in 0u32..9 {
+        let half = widths[i]+4-h
+        wrap(mut p, x-half, foot-(9-i)*h, half*2, h, RED)
+    }
+    for i in 0u32..2 {
+        wrap(mut p, x-7+i*10, foot-4*h, 5, 8, SHADE)
+        wrap(mut p, x-7+i*10, foot-4*h, 3, 3, TEXT)
+    }
+    wrap(mut p, x-5, foot-6*h, 4, 4, TEXT)
+}
+
+@overflow(wrap)
+priv fn pool(mut p: [u32]) needs { Fullscreen } {
+    Fullscreen.fill(mut p, 0, 448, 320, 32, RED)
+    for i in 0u32..10 {
+        let phase = (i*6+(p[CLOCK] >> 1)) & 31
+        let y = 448-(if phase < 16 { phase } else { 31-phase })
+        Fullscreen.fill(mut p, i*32, y, 32, 16, RED)
+        Fullscreen.fill(mut p, i*32+20, y-9-phase%7, 3, 4, RED)
+    }
+}
+
+priv fn title(mut p: [u32]) needs { Fullscreen } {
+    // SURGE, five columns per letter, least significant pixel first.
+    let letters = [0x1f8c387eu32, 0x1dbdef7b, 0x37b7ef6f, 0x3dbd8c7e, 0x3e31bc7f]
+    for i in 0u32..5 {
+        let left = 29+i*54
+        let bits = letters[i]
+        for j in 0u32..30 {
+            if bits & 1 != 0 {
+                Fullscreen.fill(mut p, left+j%5*9, 32+j/5*12, 9, 12, RED)
+            }
+            bits >>= 1
+        }
+        Fullscreen.fill(mut p, left+11, 104, 5, 6+i*3, RED)
+    }
+}
+
+@overflow(wrap)
+priv fn draw(mut p: [u32]) needs { Display, Fullscreen } {
+    p[64] = 0
+    let clock = p[CLOCK]
+    // Suspended cells drift more slowly than the ledges.
+    for i in 0u32..12 {
+        let x = 9+i*117%290
+        let y = (i*71+p[CAMERA]/48-clock/5) & 511
+        Fullscreen.fill(mut p, x, y, 16, 8, SHADE)
+    }
+    let top = 296+ORIGIN/16
+    if p[MODE] == PLAY {
+        top = 380+p[CAMERA]/16
+        let first = (p[CAMERA]-ORIGIN)/GAP
+        for row in first..(first+7) {
+            let y = top-ORIGIN/16-row*80
+            if y >= 42 && y < 448 && !broken(p, row) {
+                let ink = if fragile(row) { GOLD } else if moving(row) { GREEN } else { TEXT }
+                pad(mut p, ledge(p, row), y, radius(row), ink)
+            }
+        }
+    } else {
+        title(mut p)
+        pad(mut p, 160, 296, 48, TEXT)
+        if p[MODE] == LOST {
+            line(mut p, 19, b"      TAP TO RETRY      ", RED)
+        } else {
+            line(mut p, 15, b"      TILT TO STEER     ", TEXT)
+            line(mut p, 16, b"       EDGES WRAP       ", TEXT)
+            line(mut p, 17, b"       GOLD BREAKS      ", GOLD)
+            line(mut p, 19, b"      TAP TO START      ", RED)
+        }
+    }
+    if p[MODE] != 0 {
+        let row = if p[MODE] == PLAY { 0u32 } else { 16u32 }
+        line(mut p, row, b"FLOOR        BEST       ", MUTED)
+        number(mut p, 88, 22+row*20, p[SCORE])
+        number(mut p, 232, 22+row*20, p[BEST])
+    }
+    let x = p[X]/16
+    let y = top-p[HEIGHT]/16
+    let age = 15-p[SPLASH]
+    if age < 15 {
+        let foot = top-p[IMPACT_HEIGHT]
+        for i in 0u32..10 {
+            let speed = i%5+1
+            let side = if i < 5 { age } else { 0-age }
+            let size = 6-i%4
+            wrap(mut p, p[IMPACT]+side*speed, foot-age*(15-age)*(2+i%3)/8, size, size, RED)
+        }
+    }
+    if p[DY].to_i32() > 24 && age > 3 {
+        for i in 0u32..5 {
+            let t = (clock+3*i) & 15
+            let drift = (p[DX].to_i32()*t.to_i32()/16).to_u32()
+            let size = 6-t/3
+            wrap(mut p, x+7*i-16-drift, y+3*t, size, size, RED)
+        }
+    }
+    drop(mut p, x, y)
+    pool(mut p)
+}

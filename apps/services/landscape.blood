@@ -1,0 +1,34 @@
+// Home on the right. Physical (px, py) becomes (py, 319-px). The
+// controller and the kernel's input snapshot both stay in portrait.
+pub layer MultiTouch.Landscape: MultiTouch {
+    fn contact(page: [u32], slot: u32) -> u32 {
+        if slot >= CONTACTS { return 0 }
+        let point = page[7+slot]
+        if point == 0 { return 0 }
+        0x80000000 | ((point & 511) << 16) | (319-(point >> 16 & 511))
+    }
+}
+
+pub layer Fullscreen.Landscape: Fullscreen {
+    fn fill(mut page: [u32], x: u32, y: u32, w: u32, h: u32, color: u32) {
+        if y >= 320 || h > 320-y { return }
+        strips(mut page, 320-y-h, x, h, w, color)
+    }
+}
+
+// Landscape text supports normal palette glyphs on transparent paper.
+pub layer Display.Landscape: Display {
+    fn draw(mut page: [u32], x: u32, y: u32, style: u32, value: u32) {
+        if style > 6 || x > 470 || y > 304 { return }
+        page[65+page[64]] = (304-y) | (x << 9) | ((style+1) << 18) | (5 << 21) | (value << 24)
+        page[64] += 1
+    }
+}
+
+// A half-opacity square in the same coordinates, in four-pixel units.
+pub fn landscape_tint(mut page: [u32], x: u32, y: u32, units: u32, color: u32) {
+    if units == 0 || units > 16 || color > 6 || y > 320-units*4 || x > 480-units*4 { return }
+    page[65+page[64]] = (320-y-units*4) | (x << 9) | ((color+1) << 18) |
+        (6 << 21) | ((units-1)*17 << 24)
+    page[64] += 1
+}

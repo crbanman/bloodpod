@@ -285,6 +285,14 @@ and 4 with width minus one in bits 24–27 and height minus one in 28–31.
 Kind 2 scales width by 16 and kind 4 scales height by 16. The service
 splits larger fills across commands within the same 255-command limit.
 
+The [landscape layers](../../apps/services/landscape.blood) present a
+480 × 320 surface with Home on the right. They map physical contacts to
+`(y, 319-x)` and rotate rectangles before submission. The kernel draws
+kind 5 glyphs clockwise in 16 × 10 physical pixels. Kind 6 blends a
+palette color equally with the pixels beneath it, sizing both axes in
+four-pixel units. Both kinds encode the palette index plus one so they
+cannot collide with a layer header.
+
 Grid apps with `Frames` can prefix the list with a layer header and
 n samples. Clear the 256 × 256 square at (32, 122) each frame. Framed apps
 can use caption rows 3–4 and 19–21 around a layer. Fullscreen apps

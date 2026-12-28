@@ -1,0 +1,194 @@
+// Each course has nine ledges. The low bits count 20 px steps above
+// the floor. The central checkpoint and the exit always stay put.
+priv const TEETH: u32 = 8
+priv const SLIDE: u32 = 16
+priv const PICKUP: u32 = 32
+priv const THIN: u32 = 64
+
+priv fn course(stage: u32, i: u32) -> u32 {
+    let map = [
+        0u32, 1+PICKUP, 3, 2+PICKUP, 1, TEETH, 2, 3+PICKUP, 2,
+        1, 2+SLIDE, 3+PICKUP, 1+TEETH, 2, 4+THIN+PICKUP, 2+SLIDE, PICKUP, 2,
+        0, TEETH, 2+THIN+PICKUP, 4+SLIDE, 3, 1+PICKUP, 1+TEETH, 2+SLIDE+PICKUP, 4,
+        1, 3+SLIDE+PICKUP, 2+TEETH, THIN, 2, 4+PICKUP+THIN, 1+SLIDE, 2+TEETH+PICKUP, 3,
+    ]
+    map[stage*9+i]
+}
+
+priv fn floor_y(tile: u32) -> u32 { 240-(tile & 7)*20 }
+priv fn radius(tile: u32) -> u32 {
+    if tile & TEETH != 0 { 64 } else if tile & THIN != 0 { 22 }
+    else if tile & SLIDE != 0 { 28 } else { 44 }
+}
+
+@overflow(wrap)
+priv fn center(tile: u32, i: u32, time: u32) -> u32 {
+    let x = 64+128*i
+    // The narrow shelves pair a short approach with a longer exit jump.
+    if tile & THIN != 0 { return x-24 }
+    if tile & SLIDE == 0 { return x }
+    let phase = (time+23*i)%96
+    x-24+(if phase < 48 { phase } else { 95-phase })
+}
+
+priv const STAGE: u32 = 17
+priv const TIME: u32 = 18
+priv const X: u32 = 19
+priv const Y: u32 = 20
+priv const VX: u32 = 21
+priv const VY: u32 = 22
+priv const PAD: u32 = 23 // one-based support, or zero in the air
+priv const GRACE: u32 = 24
+priv const BUFFER: u32 = 25
+priv const KEYS: u32 = 26
+priv const CHECK: u32 = 27
+priv const MASK: u32 = 28
+priv const GOLDEN: u32 = 29
+priv const SPLAT: u32 = 30
+priv const FLIP: u32 = 31
+priv const LAST: u32 = 32
+priv const FACE: u32 = 33
+priv const LAND: u32 = 34
+priv const TRAIL_COUNT: u32 = 35
+priv const TRAIL: u32 = 36 // sixteen packed positions
+priv const IMPACT_X: u32 = 52
+priv const IMPACT_Y: u32 = 53
+
+priv fn spawn(mut p: [u32]) {
+    let i = p[CHECK]
+    p[X] = (64+i*128)*16
+    p[Y] = floor_y(course(p[STAGE], i))*16
+    p[VX] = 0
+    p[VY] = 0
+    p[PAD] = i+1
+    p[GRACE] = 6
+    p[BUFFER] = 0
+    p[FACE] = 1
+    p[LAND] = 0
+    p[TRAIL_COUNT] = 0
+}
+
+// The body is 16 px wide. Test the swept feet against one-way ledges.
+// Keep all movement in sixteenths of a pixel until drawing.
+@overflow(wrap)
+priv fn step(mut p: [u32]) {
+    let old = p[TIME]
+    p[TIME] += 1
+    if p[STAGE] == 4 {
+        if p[BUFFER] != 0 {
+            p[STAGE] = 0
+            p[GOLDEN] = 0
+            spawn(mut p)
+        }
+        return
+    }
+    if p[SPLAT] != 0 {
+        p[SPLAT] -= 1
+        if p[SPLAT] == 0 { spawn(mut p) }
+        return
+    }
+    // Save foot positions in world pixels so the trail follows turns
+    // and stays attached to the course as the camera scrolls.
+    if p[TRAIL_COUNT] < 16 { p[TRAIL_COUNT] += 1 }
+    p[TRAIL+(old & 15)] = (p[X]/16) | ((p[Y]/16) << 16)
+    let held = p[KEYS]
+    let target = 0i32
+    if held & 3 == 1 { target = -64; p[FACE] = 0 }
+    if held & 3 == 2 { target = 64; p[FACE] = 1 }
+    let vx = p[VX].to_i32()
+    if target > vx+16 { vx += 16 }
+    else if target < vx-16 { vx -= 16 }
+    else { vx = target }
+    p[VX] = vx.to_u32()
+    let next = p[X]+p[VX]
+    if p[PAD] != 0 {
+        let i = p[PAD]-1
+        let tile = course(p[STAGE], i)
+        next += (center(tile, i, p[TIME])-center(tile, i, old))*16
+    }
+    p[X] = if next < 192 { 192u32 } else if next > 1140*16 { 1140u32 } else { next }
+    if p[BUFFER] != 0 {
+        p[BUFFER] -= 1
+        if p[GRACE] != 0 {
+            p[VY] = (-160i32).to_u32()
+            p[BUFFER] = 0
+            p[GRACE] = 0
+        }
+    }
+    if p[LAND] != 0 { p[LAND] -= 1 }
+    if p[GRACE] != 0 { p[GRACE] -= 1 }
+    let before = p[Y]
+    // Held jump rises 85 px in 19 ticks. Release brakes the ascent.
+    // A softer apex leads into a faster fall between ledges.
+    let v = p[VY].to_i32()
+    p[VY] += if v < -24 { if held & 4 != 0 { 9u32 } else { 22u32 } }
+        else if v < 20 { 5u32 } else { 14u32 }
+    p[Y] += p[VY]
+    p[PAD] = 0
+    let x = p[X]/16
+    for i in 0u32..9 {
+        let tile = course(p[STAGE], i)
+        let cx = center(tile, i, p[TIME])
+        let dist = if x > cx { x-cx } else { cx-x }
+        if dist > radius(tile)+5 { continue }
+        let top = floor_y(tile)*16
+        if tile & PICKUP != 0 && p[MASK] & (1<<i) == 0 && dist <= 16 &&
+            p[Y] >= top-60*16 && p[Y] <= top-20*16 {
+            p[MASK] |= 1<<i
+            p[GOLDEN] += 1
+        }
+        if tile & TEETH != 0 && dist <= 17 && p[Y] > top-14*16 && p[Y] < top+16*16 {
+            p[SPLAT] = 20
+            return
+        }
+        if before <= top && p[Y] >= top {
+            if p[VY] > 16 {
+                p[LAND] = 6
+                p[IMPACT_X] = x
+                p[IMPACT_Y] = top/16
+            }
+            p[PAD] = i+1
+            p[Y] = top
+            p[VY] = 0
+            p[GRACE] = 6
+            if i == 4 { p[CHECK] = 4 }
+        }
+    }
+    if p[Y] >= 290*16 { p[SPLAT] = 20 }
+    if p[PAD] == 9 && x >= 1080 {
+        p[STAGE] += 1
+        p[CHECK] = 0
+        p[MASK] = 0
+        p[BUFFER] = 0
+        if p[STAGE] != 4 { spawn(mut p) }
+    }
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Display, Frames, Fullscreen, Input, MultiTouch } {
+    if page[Y] == 0 { spawn(mut page) }
+    let keys = Input.buttons(page) & 3
+    for i in 0u32..CONTACTS {
+        let point = MultiTouch.contact(page, i)
+        if point & 511 < 208 { continue }
+        let x = point >> 16 & 511
+        keys |= if x < 96 { 1u32 } else if x < 200 { 2u32 } else if x >= 344 { 4u32 } else { 0u32 }
+    }
+    // Keep short taps through extra input turns before a display flip.
+    if keys & 4 != 0 && page[KEYS] & 4 == 0 { page[BUFFER] = 7 }
+    page[KEYS] = keys
+    let now = Frames.micros(page)
+    let flip = Frames.flips(page)
+    if flip != page[FLIP] || now-page[LAST] >= 33334 {
+        page[LAST] = now
+        page[FLIP] = flip
+        step(mut page)
+    }
+    draw(mut page)
+}
+
+@export("suture_main")
+pub fn suture_main(mut page: [u32]) -> u32 {
+    provide { Display.Landscape, Frames.Page, Fullscreen.Landscape, Input.Page, MultiTouch.Landscape } { update(mut page) }
+    1
+}

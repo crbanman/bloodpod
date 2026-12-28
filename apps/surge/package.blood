@@ -1,0 +1,6 @@
+Package {
+    name: "surge"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["surge_main"] }
+}

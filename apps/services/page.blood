@@ -140,27 +140,31 @@ pub service Fullscreen {
 }
 pub layer Fullscreen.Page: Fullscreen {
     fn fill(mut page: [u32], x: u32, y: u32, w: u32, h: u32, color: u32) {
-        if x >= 320 || y >= 480 || w > 320-x || h > 480-y || color > 6 { return }
-        let row = 0u32
-        while row < h {
-            let height = h-row
-            let tall = w <= 16 && height > 16
-            if tall { height = if height >= 256 { 256u32 } else { height/16*16 } }
-            else if height > 16 { height = 16 }
-            let col = 0u32
-            while col < w {
-                let width = w-col
-                let wide = width > 16
-                if wide { width = if width >= 256 { 256u32 } else { width/16*16 } }
-                let kind = if wide { 2u32 } else if tall { 4u32 } else { 1u32 }
-                let dx = if wide { width/16 } else { width }
-                let dy = if tall { height/16 } else { height }
-                page[65+page[64]] = (x+col) | ((y+row) << 9) | (color << 18) |
-                    (kind << 21) | ((dx-1) << 24) | ((dy-1) << 28)
-                page[64] += 1
-                col += width
-            }
-            row += height
+        strips(mut page, x, y, w, h, color)
+    }
+}
+
+priv fn strips(mut page: [u32], x: u32, y: u32, w: u32, h: u32, color: u32) {
+    if x >= 320 || y >= 480 || w > 320-x || h > 480-y || color > 6 { return }
+    let row = 0u32
+    while row < h {
+        let height = h-row
+        let tall = w <= 16 && height > 16
+        if tall { height = if height >= 256 { 256u32 } else { height/16*16 } }
+        else if height > 16 { height = 16 }
+        let col = 0u32
+        while col < w {
+            let width = w-col
+            let wide = width > 16
+            if wide { width = if width >= 256 { 256u32 } else { width/16*16 } }
+            let kind = if wide { 2u32 } else if tall { 4u32 } else { 1u32 }
+            let dx = if wide { width/16 } else { width }
+            let dy = if tall { height/16 } else { height }
+            page[65+page[64]] = (x+col) | ((y+row) << 9) | (color << 18) |
+                (kind << 21) | ((dx-1) << 24) | ((dy-1) << 28)
+            page[64] += 1
+            col += width
         }
+        row += height
     }
 }

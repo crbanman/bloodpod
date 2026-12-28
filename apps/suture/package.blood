@@ -1,0 +1,6 @@
+Package {
+    name: "suture"
+    deps: [Dep { name: "pod" }]
+    caps: []
+    ffi: Ffi { symbols: ["suture_main"] }
+}

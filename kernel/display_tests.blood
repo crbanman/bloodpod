@@ -244,3 +244,22 @@ test "fullscreen owns the edges until the power menu or Home takes over" {
     assert(!allowed_fullscreen(0xf0800000 | (225 << 9)))
     assert(!allowed_cell(dot, screen))
 }
+
+test "landscape text and blended pads use checked physical bounds and skip layer headers" {
+    let pixels = Vec.filled(320*480, 0x112233u32)
+    let ch = (5u32 << 21) | (1 << 18) | (33 << 24)
+    let glass = (6u32 << 21) | (7 << 18) | (255 << 24)
+    for word in [ch, glass] {
+        assert(allowed_fullscreen(word) && layer_count(word) == 0)
+        assert(!allowed_fullscreen(word & 0xffe3ffff))
+    }
+    let corner = ch | 304 | (470 << 9)
+    assert(allowed_fullscreen(corner) && !allowed_fullscreen(corner+1) && !allowed_fullscreen(corner+512))
+    sideways(mut pixels.items.slice_mut(0, 320*480), corner, FOREGROUND)
+    assert(pixels[474*320+318] == FOREGROUND && pixels[470*320+318] == 0x112233)
+    let pad = glass | 256 | (416 << 9)
+    assert(allowed_fullscreen(pad) && !allowed_fullscreen(pad+1) && !allowed_fullscreen(pad+512))
+    tint(mut pixels.items.slice_mut(0, 320*480), pad, 0x887766)
+    assert(pixels[416*320+255] == 0x112233 && pixels[416*320+256] == 0x4c4c4c)
+    assert(pixels[320*480-1] == 0x4c4c4c)
+}

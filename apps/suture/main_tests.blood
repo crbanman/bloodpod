@@ -1,0 +1,111 @@
+test "two thumbs run and jump together, with one motion step per flip" {
+    let p = [0u32; 320]
+    p[5] = 1
+    assert(suture_main(mut p[..]) == 1)
+    let floor = p[Y]
+    p[7] = 0x80000000 | (47 << 16) | 140
+    p[11] = 0x80000000 | (47 << 16) | 424
+    assert(suture_main(mut p[..]) == 1 && p[Y] == floor && p[BUFFER] == 7)
+    p[5] += 1
+    assert(suture_main(mut p[..]) == 1 && p[Y] < floor && p[X] > 64*16)
+    p[11] = 0
+    p[5] += 1
+    assert(suture_main(mut p[..]) == 1 && p[VY].to_i32() == -129 && p[KEYS] == 2)
+}
+
+test "all scrolling views and the last splash fit the fullscreen command list" {
+    let p = [0u32; 320]
+    for stage in 0u32..5 {
+        p[STAGE] = stage
+        for x in 12u32..1141 {
+            p[TIME] = x
+            p[X] = x*16
+            p[Y] = 220*16
+            p[SPLAT] = if x & 1 == 0 { 7 } else { 0 }
+            p[VX] = 64
+            p[LAND] = 4
+            p[IMPACT_X] = x
+            p[IMPACT_Y] = 220
+            p[TRAIL_COUNT] = 16
+            for j in 0u32..16 { p[TRAIL+j] = x | (220 << 16) }
+            provide { Display.Landscape, Fullscreen.Landscape } { draw(mut p[..]) }
+            assert(p[64] <= 255)
+        }
+    }
+}
+
+test "a spike hit returns to the flag without duplicating gold" {
+    let p = [0u32; 320]
+    p[X] = 576*16
+    p[Y] = floor_y(course(0, 4))*16
+    step(mut p[..])
+    assert(p[CHECK] == 4)
+    p[X] = 704*16
+    p[Y] = (floor_y(course(0, 5))-8)*16
+    p[GOLDEN] = 2
+    p[MASK] = 10
+    step(mut p[..])
+    assert(p[SPLAT] == 20)
+    for i in 0..20 { step(mut p[..]) }
+    assert(p[PAD] == 5 && p[X] == 576*16 && p[SPLAT] == 0)
+    assert(p[GOLDEN] == 2 && p[MASK] == 10 && p[TRAIL_COUNT] == 0)
+}
+
+test "a two-thumb run can finish all four courses with twelve pickups" {
+    // Hold right continuously. Each pair is the frame to jump and the hold duration.
+    let jumps = [
+        6u32*100+9, 40*100+9, 92*100+18, 137*100+6, 174*100+4, 200*100+6, 234*100+2,
+        264*100+9, 299*100+4, 330*100+4, 366*100+2, 402*100+18, 447*100+6, 485*100+9,
+        520*100+9, 551*100+6, 580*100+6, 609*100+6, 645*100+2, 679*100+9, 715*100+4,
+        745*100+4, 771*100+18, 811*100+4, 865*100+18, 902*100+6, 931*100+9, 972*100+9,
+        1006*100+2,
+    ]
+    let p = [0u32; 320]
+    p[7] = 0x80000000 | (47 << 16) | 140
+    for frame in 0u32..1026 {
+        p[5] += 1
+        p[4] += 16667
+        p[10] = 0
+        for j in jumps {
+            if frame >= j/100 && frame < j/100+j%100 { p[10] = 0x80000000 | (47 << 16) | 424 }
+        }
+        assert(suture_main(mut p[..]) == 1 && p[SPLAT] == 0)
+    }
+    assert(p[STAGE] == 4 && p[GOLDEN] == 12)
+    p[5] += 1
+    p[10] = 0x80000000 | (47 << 16) | 424
+    assert(suture_main(mut p[..]) == 1 && p[STAGE] == 0 && p[GOLDEN] == 0)
+}
+
+test "jump length follows thumb release and the runner recovers after impact" {
+    for hold in [1u32, 18u32] {
+        let p = [0u32; 320]
+        spawn(mut p[..])
+        let ground = p[Y]
+        let high = ground
+        p[BUFFER] = 7
+        for frame in 0u32..40 {
+            p[KEYS] = if frame < hold { 4 } else { 0 }
+            step(mut p[..])
+            if p[Y] < high { high = p[Y] }
+            if p[PAD] != 0 { break }
+        }
+        let rise = (ground-high)/16
+        if hold == 1 { assert(rise >= 36 && rise <= 40 && p[TIME] < 26) }
+        else { assert(rise >= 82 && rise <= 86 && p[TIME] == 36) }
+        assert(p[Y] == ground && p[LAND] == 6)
+        for i in 0..6 { step(mut p[..]) }
+        assert(p[LAND] == 0 && p[Y] == ground)
+    }
+}
+
+test "spike clearance is the same at every point in the run" {
+    for t in 0u32..128 {
+        let p = [0u32; 320]
+        p[TIME] = t
+        p[X] = 704*16
+        p[Y] = (floor_y(course(0, 5))-20)*16
+        step(mut p[..])
+        assert(p[SPLAT] == 0)
+    }
+}

@@ -1,0 +1,132 @@
+priv const SHADE: u32 = 5
+priv const RIM: u32 = 6
+
+// Clip the scrolling world at the left and right edges.
+@overflow(wrap)
+priv fn box(mut p: [u32], x: u32, y: u32, w: u32, h: u32, ink: u32) needs { Fullscreen } {
+    let last = x+w
+    if x.to_i32() >= 480 || last.to_i32() <= 0 { return }
+    let left = if x.to_i32() < 0 { 0u32 } else { x }
+    let end = if last > 480 { 480u32 } else { last }
+    Fullscreen.fill(mut p, left, y, end-left, h, ink)
+}
+
+@overflow(wrap)
+priv fn ledge(mut p: [u32], i: u32, tile: u32, x: u32) needs { Fullscreen } {
+    let r = radius(tile)
+    let y = floor_y(tile)
+    let ink = if tile & SLIDE != 0 { GREEN } else { TEXT }
+    box(mut p, x-r+5, y+2, r*2-10, 16, SHADE)
+    box(mut p, x-r, y, r*2, 4, ink)
+    box(mut p, x-r+6, y+6, r*2-12, 2, RIM)
+    if tile & TEETH != 0 {
+        for tooth in 0u32..3 {
+            for k in 0u32..4 {
+                box(mut p, x-13+tooth*9+k, y-4-k*4, 8-2*k, 4, RED)
+            }
+        }
+    }
+    if tile & PICKUP != 0 && p[MASK] & (1<<i) == 0 {
+        let cy = y-51+(p[TIME] >> 4 & 1)*3
+        box(mut p, x-8, cy-3, 16, 6, GOLD)
+        box(mut p, x-3, cy-8, 6, 16, GOLD)
+    }
+    if i == 4 {
+        box(mut p, x-2, y-42, 3, 42, MUTED)
+        box(mut p, x+1, y-42, 20, 13, if p[CHECK] == 4 { GREEN } else { RED })
+    }
+    if i == 8 {
+        box(mut p, x-16, y-46, 32, 46, GREEN)
+        box(mut p, x-12, y-42, 24, 42, SHADE)
+        box(mut p, x+4, y-20, 4, 4, GREEN)
+    }
+}
+
+@overflow(wrap)
+priv fn runner(mut p: [u32], camera: u32) needs { Fullscreen } {
+    let x = p[X]/16-camera
+    let y = p[Y]/16
+    if p[SPLAT] != 0 || p[LAND] != 0 {
+        let age = if p[SPLAT] != 0 { 20-p[SPLAT] } else { (7-p[LAND])*2 }
+        let origin = if p[SPLAT] != 0 { x } else { p[IMPACT_X]-camera }
+        let floor = if p[SPLAT] != 0 { y } else { p[IMPACT_Y] }
+        for i in 0u32..11 {
+            box(mut p, origin+(i-5)*age, floor-(i%4+2)*age+age*age/4, 5, 5, RED)
+        }
+        if p[SPLAT] != 0 { return }
+    }
+    let dx = if p[FACE] != 0 { 1u32 } else { 0xffffffffu32 }
+    let gait = if p[VX] == 0 { 0u32 } else { p[TIME] >> 2 & 1 }
+    // Compress around planted feet, then spring back to running height.
+    let squash = p[LAND]
+    box(mut p, x-10-squash/2, y-19+squash, 20+squash, 15-squash, RED)
+    box(mut p, x-6, y-23+squash, 12, 5, RED)
+    box(mut p, x-2*dx-3, y-28+squash, 6, 6, RED)
+    box(mut p, x-6, y-6, 12, 4, RED)
+    box(mut p, x-8, y-5, 6, 5-gait*3, RED)
+    box(mut p, x+2, y-5, 6, 2+gait*3, RED)
+    box(mut p, x-10, y-18+squash, 20, 4, TEXT)
+    for j in 0u32..2 {
+        box(mut p, x+dx*(j*7-1)-2, y-14+squash, 4, 6, SHADE)
+        box(mut p, x-dx*(13+j*6)-3, y-17+squash+j*3-gait*2, 7, 3, TEXT)
+    }
+}
+
+@overflow(wrap)
+priv fn pad(mut p: [u32], i: u32) needs { Fullscreen } {
+    let x = if i == 2 { 424u32 } else { 52+88*i }
+    let down = p[KEYS] & (1<<i) != 0
+    landscape_tint(mut p, x-32, 240, 16, if down { RED } else { MUTED })
+    for j in 0u32..6 {
+        for k in 0u32..2 {
+            if i == 2 { Fullscreen.fill(mut p, x-3-j*4+k*j*8, 253+j*4, 7, 6, TEXT) }
+            else { Fullscreen.fill(mut p, x-14+j*4+i*20-i*j*8, 269-j*4+k*j*8, 8, 6, TEXT) }
+        }
+    }
+    if i == 2 { Fullscreen.fill(mut p, x-3, 258, 7, 34, TEXT) }
+}
+
+@overflow(wrap)
+priv fn draw(mut p: [u32]) needs { Display, Fullscreen } {
+    p[64] = 0
+    let x = p[X]/16
+    let camera = if x < 160 { 0u32 } else if x > 832 { 672u32 } else { x-160 }
+    // The horizon scrolls behind the towers and the playable ledges.
+    let sun = 362-camera/16
+    let widths = [12u32, 20, 24, 28, 28, 28, 24, 20, 12]
+    for j in 0u32..9 {
+        let w = widths[j]
+        box(mut p, sun-w, 50+j*6, w*2, 6-j/3, RED)
+    }
+    for i in 0u32..12 {
+        let sx = ((i*43-camera/3) & 511)-16
+        let y = 102+(i*43+p[STAGE]*67)%146
+        box(mut p, sx, y, 16, 290-y, SHADE)
+        box(mut p, sx+7, y-23, 2, 23, SHADE)
+        box(mut p, sx+6, y-24, 4, 3, RIM)
+    }
+    let stage = if p[STAGE] < 4 { p[STAGE] } else { 3u32 }
+    for i in 0u32..9 {
+        let tile = course(stage, i)
+        let sx = center(tile, i, p[TIME])-camera
+        if sx+64 < 608 { ledge(mut p, i, tile, sx) }
+    }
+    for j in 0u32..p[TRAIL_COUNT] {
+        let pos = p[TRAIL+((p[TIME]-1-j) & 15)]
+        let size = 7-j/3
+        box(mut p, (pos & 65535)-camera-3, (pos >> 16)-3+j*j/32, size, size, RED)
+    }
+    runner(mut p, camera)
+    Fullscreen.fill(mut p, 0, 290, 480, 15, RED)
+    Fullscreen.fill(mut p, 0, 305, 480, 15, RED)
+    for i in 0u32..15 {
+        let cy = 290-((i*7+p[TIME]/4) & 7)
+        Fullscreen.fill(mut p, 32*i, cy, 32, 8, RED)
+    }
+    for i in 0u32..3 { pad(mut p, i) }
+    line(mut p, 0, b"SUTURE     /4   +   /12 ", TEXT)
+    cell(mut p, 10, 0, (49+stage).to_u8(), TEXT)
+    cell(mut p, 18, 0, (48+p[GOLDEN]/10).to_u8(), GOLD)
+    cell(mut p, 19, 0, (48+p[GOLDEN]%10).to_u8(), GOLD)
+    if p[STAGE] == 4 { line(mut p, 3, b"    CLEAR  JUMP AGAIN   ", GREEN) }
+}

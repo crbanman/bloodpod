@@ -1,0 +1,184 @@
+test "Surge waits for launch, falls behind the pool and restarts without a midair boost" {
+    let p = [0u32; 320]
+    for i in 0u32..64 {
+        p[4] += 16667
+        assert(surge_main(mut p[..]) == 1 && p[64] <= 255 && p[MODE] == 0)
+    }
+    p[3] = 1
+    assert(surge_main(mut p[..]) == 1 && p[MODE] == PLAY)
+    p[3] = 0
+    p[4] += 900_000
+    assert(surge_main(mut p[..]) == 1 && p[HEIGHT] == ORIGIN)
+    for i in 0u32..300 {
+        p[4] += 16667
+        assert(surge_main(mut p[..]) == 1 && p[64] <= 255)
+    }
+    assert(p[MODE] == LOST)
+    p[3] = 1
+    assert(surge_main(mut p[..]) == 1 && p[MODE] == PLAY && p[SCORE] == 0)
+    assert(surge_main(mut p[..]) == 1 && p[DY] == 160)
+    p[DY] = 7
+    assert(surge_main(mut p[..]) == 1 && p[DY] == 7)
+}
+
+test "gold breaks once on a downward crossing and best survives a retry" {
+    let p = [0u32; 320]
+    start(mut p[..])
+    let top = ORIGIN+3*GAP
+    p[HEIGHT] = top-4
+    p[X] = ledge(p[..], 3)*16
+    tick(mut p[..], 0)
+    assert(!broken(p[..], 3) && p[SCORE] == 0)
+    for i in 0..2 {
+        p[HEIGHT] = top+4
+        p[DY] = (-10i32).to_u32()
+        tick(mut p[..], 0)
+        assert(broken(p[..], 3) && p[SCORE] == 3)
+        if i == 0 { assert(p[HEIGHT] == top && p[DY] == 160) }
+        else { assert(p[HEIGHT] < top) }
+    }
+    start(mut p[..])
+    assert(p[BEST] == 3 && p[SCORE] == 0 && !broken(p[..], 3))
+}
+
+test "tilt alone can climb past the moving and narrow ledges across different routes" {
+    for seed in [1u32, 24567u32, 0xffab57ffu32, 0x12345678u32] {
+        let p = [0u32; 320]
+        p[LAST] = seed
+        start(mut p[..])
+        for i in 0u32..1500 {
+            // A player aiming at the next visible ledge with up to 270 mg of tilt.
+            let error = ledge(p[..], p[SCORE]+1).to_i32()-(p[X]/16).to_i32()
+            if error > 160 { error -= 320 }
+            if error < -160 { error += 320 }
+            let tilt = if error > 15 { 15 } else if error < -15 { -15 } else { error }
+            p[17] = 0x80000000 | (tilt.to_u32() & 255)
+            p[4] += 16667
+            p[5] += 1
+            assert(surge_main(mut p[..]) == 1 && p[64] <= 255 && p[MODE] == PLAY)
+            if p[SCORE] >= 25 { break }
+        }
+        assert(p[SCORE] >= 25)
+    }
+}
+
+test "extra sensor turns cannot repeat or skip a step between display flips" {
+    let p = [0u32; 320]
+    p[4] = 400000
+    p[5] = 0xfffffffe
+    assert(surge_main(mut p[..]) == 1)
+    // A completed flip can arrive just short of the timer threshold.
+    // A second call for motion in that refresh must not move the drop.
+    for flip in [0xffffffffu32, 0u32, 1u32, 2u32] {
+        let before = p[CLOCK]
+        p[5] = flip
+        p[4] += 12000
+        assert(surge_main(mut p[..]) == 1 && p[CLOCK] == before+1)
+        p[4] += 5400
+        assert(surge_main(mut p[..]) == 1 && p[CLOCK] == before+1)
+    }
+    // A stopped flip counter falls back to the clock. A long sleep
+    // discards partial ticks and resumes at one step on the next flip.
+    p[4] += 30000
+    assert(surge_main(mut p[..]) == 1 && p[CLOCK] == 6)
+    p[4] += 1_000_000
+    p[5] += 1
+    assert(surge_main(mut p[..]) == 1 && p[CLOCK] == 6)
+    p[4] += 16000
+    p[5] += 1
+    assert(surge_main(mut p[..]) == 1 && p[CLOCK] == 7)
+}
+
+test "a bounce clears one row and lands on the next in time to steer" {
+    let p = [0u32; 320]
+    start(mut p[..])
+    p[X] = ledge(p[..], 1)*16
+    let peak = ORIGIN
+    for i in 0..40 {
+        tick(mut p[..], 0)
+        if p[HEIGHT] > peak { peak = p[HEIGHT] }
+    }
+    assert((peak-ORIGIN)/16 == 120 && p[HEIGHT] == ORIGIN+GAP)
+    assert(p[SPLASH] == 14 && p[SCORE] == 1)
+    for i in 0..2 {
+        tick(mut p[..], 0)
+        assert(p[HEIGHT] == ORIGIN+GAP)
+    }
+    for i in 0..5 { tick(mut p[..], 0) }
+    assert(p[SPLASH] == 7 && p[HEIGHT] > ORIGIN+GAP)
+}
+
+test "the drop keeps momentum across both seams and paints on both sides" {
+    let p = [0u32; 320]
+    start(mut p[..])
+    p[X] = 16
+    p[DX] = (-64i32).to_u32()
+    tick(mut p[..], -64)
+    assert(p[X] == 317*16 && p[DX].to_i32() == -64)
+    p[DX] = 64
+    tick(mut p[..], 64)
+    assert(p[X] == 16 && p[DX] == 64)
+    provide { Fullscreen.Page } { drop(mut p[..], 1, 200) }
+    let edges = 0u32
+    for i in 65u32..(65+p[64]) {
+        let word = p[i]
+        let x = word & 511
+        if x == 0 { edges |= 1 }
+        if x+(word >> 24 & 15)+1 == 320 { edges |= 2 }
+    }
+    assert(edges == 3)
+}
+
+test "title and first bounce have identical airtime, compression and splash" {
+    let title_page = [0u32; 320]
+    let play_page = [0u32; 320]
+    assert(surge_main(mut title_page[..]) == 1)
+    start(mut play_page[..])
+    for i in 0..60 {
+        tick(mut title_page[..], 72)
+        tick(mut play_page[..], 0)
+        assert(title_page[X] == 160*16 && title_page[HEIGHT] == play_page[HEIGHT])
+        assert(title_page[SPLASH] == play_page[SPLASH])
+    }
+    assert(title_page[SPLASH] > 0)
+}
+
+test "a foot across the seam can catch the outer lip of a ledge" {
+    let p = [0u32; 320]
+    start(mut p[..])
+    assert(ledge(p[..], 2) == 38)
+    p[X] = 318*16
+    p[HEIGHT] = ORIGIN+2*GAP+5
+    p[DY] = (-16i32).to_u32()
+    tick(mut p[..], 0)
+    assert(p[SCORE] == 2 && p[SPLASH] == 14)
+}
+
+test "tilt reverses in two frames and levels out without extra speed or drift" {
+    let p = [0u32; 320]
+    start(mut p[..])
+    for side in [1i32, -1i32] {
+        // One sensor count is noise. Full tilt reaches the same cruising speed.
+        p[17] = 0x80000000 | (side.to_u32() & 255)
+        p[5] += 1
+        assert(surge_main(mut p[..]) == 1 && p[DX] == 0)
+        p[17] = 0x80000000 | ((side*15).to_u32() & 255)
+        for i in 0..15 {
+            p[5] += 1
+            assert(surge_main(mut p[..]) == 1)
+        }
+        assert(p[DX].to_i32() == side*69)
+        p[17] = 0x80000000 | ((side*(-15)).to_u32() & 255)
+        for i in 0..2 {
+            p[5] += 1
+            assert(surge_main(mut p[..]) == 1)
+        }
+        assert(p[DX].to_i32()*side < 0)
+        p[17] = 0x80000000
+        for i in 0..6 {
+            p[5] += 1
+            assert(surge_main(mut p[..]) == 1)
+        }
+        assert(p[DX] == 0)
+    }
+}

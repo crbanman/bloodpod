@@ -1,0 +1,169 @@
+// Positions and velocities use sixteenths of a pixel. Height increases
+// upward. Row zero starts above the pool so even a miss stays positive.
+priv const MODE: u32 = 19
+priv const LAST: u32 = 20
+priv const CREDIT: u32 = 21
+priv const CLOCK: u32 = 22
+priv const X: u32 = 23
+priv const HEIGHT: u32 = 24
+priv const DX: u32 = 25
+priv const DY: u32 = 26
+priv const CAMERA: u32 = 27
+priv const SCORE: u32 = 28
+priv const BEST: u32 = 29
+priv const SEED: u32 = 31
+priv const SPLASH: u32 = 32
+priv const IMPACT: u32 = 33
+priv const FLIP: u32 = 35
+priv const SYNCED: u32 = 36
+priv const IMPACT_HEIGHT: u32 = 37
+priv const STEP_US: u32 = 16667
+priv const ORIGIN: u32 = 4096
+priv const GAP: u32 = 80*16
+priv const PLAY: u32 = 1
+priv const LOST: u32 = 2
+
+priv fn launch(mut p: [u32]) {
+    p[X] = 160*16
+    p[HEIGHT] = ORIGIN
+    p[CAMERA] = ORIGIN
+    p[DX] = 0
+    p[DY] = 160
+    p[SPLASH] = 0
+}
+
+priv fn start(mut p: [u32]) {
+    launch(mut p)
+    p[MODE] = PLAY
+    p[SCORE] = 0
+    p[SEED] = p[LAST]
+}
+
+// The first edge pair teaches the shortcut. After that a half-screen
+// traverse is the longest possible route, even when a ledge moves.
+priv fn moving(row: u32) -> bool { row >= 4 && row & 3 == 0 }
+priv fn fragile(row: u32) -> bool { row & 3 == 3 }
+
+@overflow(wrap)
+priv fn ledge(p: [u32], row: u32) -> u32 {
+    if row == 0 { return 160 }
+    let bits = (row+p[SEED])*0x9e3779b9
+    bits = (bits ^ (bits >> 16))*0x45d9f3b
+    if row <= 3 {
+        let x = if row == 1 { 84u32 } else if row == 2 { 38u32 } else { 282u32 }
+        return if p[SEED] & 1 == 0 { x } else { 320-x }
+    }
+    if !moving(row) { return 32+(bits >> 24) }
+    let wave = (p[CLOCK]+bits) & 127
+    64+(bits >> 25)+(if wave < 64 { wave } else { 127-wave })
+}
+
+priv fn radius(row: u32) -> u32 {
+    if row == 0 { 48 } else if row < 5 { 38 } else if row < 12 { 32 } else { 24 }
+}
+
+priv fn broken(p: [u32], row: u32) -> bool {
+    fragile(row) && row <= p[SCORE]
+}
+
+@overflow(wrap)
+priv fn tick(mut p: [u32], steer: i32) {
+    p[CLOCK] += 1
+    let playing = p[MODE] == PLAY
+    // Follow 3/8 of the requested change per frame. A full reversal
+    // crosses zero on the second flip while slight tilts stay smooth.
+    let vx = if playing { (5*p[DX].to_i32()+3*steer)/8 } else { 0i32 }
+    p[X] = (p[X]+vx.to_u32()+320*16)%(320*16)
+    p[DX] = vx.to_u32()
+    let before = p[HEIGHT]
+    // 121 px of lift over an 80 px row. Give tilt steering about
+    // 40 frames to line up the next landing before the rebound.
+    let v = p[DY].to_i32()
+    // Steering stays live during the two ticks of landing compression.
+    if p[SPLASH] < 13 || v <= 0 {
+        p[HEIGHT] += p[DY]
+        p[DY] -= if v > 20 { 7u32 } else if v > -20 { 4u32 } else { 10u32 }
+    }
+    // Cross the top from above. A late save can still reach an older pad.
+    if before >= ORIGIN && before > p[HEIGHT] {
+        let row = if playing { (before-ORIGIN)/GAP } else { 0u32 }
+        let top = ORIGIN+row*GAP
+        let center = ledge(p, row)
+        // Measure from the leftmost reachable point, wrapping at the seam.
+        let reach = (radius(row)+7)*16
+        let offset = (p[X]+(320-center)*16+reach)%(320*16)
+        if p[HEIGHT] <= top && !broken(p, row) && offset <= 2*reach {
+            p[HEIGHT] = top
+            p[DY] = 160
+            p[IMPACT] = p[X]/16
+            p[IMPACT_HEIGHT] = top/16
+            p[SPLASH] = 15
+            if row > p[SCORE] {
+                p[SCORE] = row
+                if row > p[BEST] { p[BEST] = row }
+            }
+        }
+    }
+    if p[SPLASH] != 0 { p[SPLASH] -= 1 }
+    if !playing { return }
+    // Pressure keeps rising even if the player bounces in place.
+    p[CAMERA] += if p[SCORE] < 6 { 7u32 } else { 14u32 }
+    if p[HEIGHT] > p[CAMERA]+184*16 { p[CAMERA] = p[HEIGHT]-184*16 }
+    if p[HEIGHT]+68*16 <= p[CAMERA] { p[MODE] = LOST; launch(mut p) }
+}
+
+// Integer smoothing settles two units below the target at full tilt.
+// Keep the cruising speed at 69 sixteenths of a pixel per frame.
+priv const FULL_STEER: i32 = 71
+priv const DEAD_ZONE: i32 = 34
+
+priv fn steering(p: [u32]) -> i32 needs { Input, Motion } {
+    let buttons = Input.buttons(p)
+    if buttons & 1 != 0 { return -FULL_STEER }
+    if buttons & 2 != 0 { return FULL_STEER }
+    if !Motion.ready(p) { return 0 }
+    let mg = Motion.x(p)
+    let tilt = if mg < 0 { -mg } else { mg }
+    if tilt <= DEAD_ZONE { return 0 }
+    let speed = (tilt-DEAD_ZONE)/3
+    if speed > FULL_STEER { speed = FULL_STEER }
+    if mg < 0 { -speed } else { speed }
+}
+
+@overflow(wrap)
+priv fn update(mut page: [u32]) needs { Display, Frames, Fullscreen, Input, Motion } {
+    if page[HEIGHT] == 0 { launch(mut page) }
+    let now = Frames.micros(page)
+    let dt = now-page[LAST]
+    page[LAST] = now
+    if Input.action(page) != 0 && page[MODE] != PLAY { start(mut page) }
+    // A sensor or touch update can replace an already prepared frame.
+    // Advance once per observed 60 Hz flip, regardless of that call's time.
+    let flip = Frames.flips(page)
+    let changed = flip != page[FLIP]
+    page[FLIP] = flip
+    if dt >= 100_000 {
+        page[CREDIT] = 0 // discard time asleep
+    } else if changed {
+        page[SYNCED] = 1
+        page[CREDIT] = STEP_US
+    } else {
+        page[CREDIT] += dt
+        // Single-buffer scanout has no flips. Fall back if they stop.
+        if page[CREDIT] >= 2*STEP_US { page[SYNCED] = 0 }
+    }
+    if changed || page[SYNCED] == 0 {
+        let steer = steering(page)
+        while page[CREDIT] >= STEP_US {
+            page[CREDIT] -= STEP_US
+            tick(mut page, steer)
+        }
+    }
+    draw(mut page)
+}
+
+@export("surge_main")
+pub fn surge_main(mut page: [u32]) -> u32 {
+    provide { Display.Page, Frames.Page, Fullscreen.Page, Input.Page, Motion.Page } { update(mut page) }
+    1
+}

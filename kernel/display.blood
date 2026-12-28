@@ -34,6 +34,39 @@ priv fn layout(mut frame: [u32]) {
     rect(mut frame, 16, 65, 288, 1, RULE)
 }
 
+// A landscape glyph occupies 16 by 10 physical pixels. Draw directly into
+// scanout order without rotating the framebuffer or changing the panel.
+@overflow(wrap)
+priv fn sideways(mut frame: [u32], word: u32, ink: u32) {
+    let bits = glyph((word >> 24).to_u8())
+    let origin = (word & 511)+(word >> 9 & 511)*320+14
+    for row in 0u32..8 {
+        for col in 0u32..5 {
+            if bits & (0x1000000000000000u64 >> col) == 0 { continue }
+            let pos = origin+col*640-row*2
+            frame[pos] = ink
+            frame[pos+1] = ink
+            frame[pos+320] = ink
+            frame[pos+321] = ink
+        }
+        bits <<= 8
+    }
+}
+
+// Average RGB lanes independently. A single overlay covers at most 64².
+@overflow(wrap)
+priv fn tint(mut frame: [u32], word: u32, ink: u32) {
+    let pos = (word & 511)+(word >> 9 & 511)*320
+    let width = box_width(word)*4
+    for _ in 0u32..(box_height(word)*4) {
+        for x in 0u32..width {
+            let old = frame[pos+x]
+            frame[pos+x] = (old & ink) + (((old ^ ink) & 0xfefefe) >> 1)
+        }
+        pos += 320
+    }
+}
+
 // Compare with this scanout page, which can skip several updates. While
 // positions and styles match, only rows with new glyphs need repainting.
 priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, fresh: bool) {
@@ -87,6 +120,12 @@ priv fn grid_layout(mut frame: [u32], d: [u32], mut page: [u32], controls: u32, 
             continue
         }
         let kind = word >> 21 & 7
+        if fullscreen && (kind == 5 || kind == 6) {
+            let ink = palette[(word >> 18 & 7)-1]
+            if kind == 5 { sideways(mut frame, word, ink) }
+            else { tint(mut frame, word, ink) }
+            continue
+        }
         if fullscreen && kind != 0 && kind != 3 {
             rect(mut frame, (word & 511).to_u64(), (word >> 9 & 511).to_u64(),
                 box_width(word).to_u64(), box_height(word).to_u64(), palette[word >> 18 & 7])
