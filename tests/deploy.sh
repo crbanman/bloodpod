@@ -25,19 +25,18 @@ test ! -e "$CALLS"
 
 LISTING=$target
 bash tools/deploy.sh > /dev/null
-test "$(cat "$CALLS")" = '-d 05ac:ff00 -p 1-3 -a payload -D build/bloodpod.itb -R'
-STATUS=251
-OUTPUT=$'Download 100%\nDone!\nResetting USB...'
-bash tools/deploy.sh 2>&1 | grep 'USB reset returned 251' > /dev/null
+expected=$'-d 05ac:ff00 -p 1-3 -a payload -D build/bloodpod.itb\n-d 05ac:ff00 -p 1-3 -e'
+test "$(cat "$CALLS")" = "$expected"
 expect_failure() {
     local result=0
     bash tools/deploy.sh > /dev/null 2>&1 || result=$?
     test "$result" = "$STATUS"
 }
 STATUS=1 expect_failure
-OUTPUT='Download 64%' expect_failure
-OUTPUT='Download 100% Done!' expect_failure
+STATUS=251 expect_failure
 
 # The private path must reach the same checked target, even with spaces.
+: > "$CALLS"
 STATUS=0 OUTPUT='' bash tools/deploy.sh "$tmp/private touch.itb" > /dev/null
-test "$(tail -1 "$CALLS")" = "-d 05ac:ff00 -p 1-3 -a payload -D $tmp/private touch.itb -R"
+expected=$(printf '%s\n%s' "-d 05ac:ff00 -p 1-3 -a payload -D $tmp/private touch.itb" '-d 05ac:ff00 -p 1-3 -e')
+test "$(cat "$CALLS")" = "$expected"

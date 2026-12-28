@@ -72,10 +72,10 @@ target named `payload` at alternate 0, then sends `build/bloodpod.itb` to RAM
 on that USB port. To check for the target without sending anything, run
 `dfu-util --list --device 05ac:ff00`.
 
-On the test iPod, `dfu-util` 0.11 can exit with status 251 after a successful transfer.
-The [deployment script](../../tools/deploy.sh) warns on 251 only if it sees
-`100%`, `Done!` and `Resetting USB` in order. Other errors stop deployment.
-Confirm the BloodPod home screen appears before assuming a boot succeeded.
+[The deployment script](../../tools/deploy.sh) sends the FIT without `-R` and then
+detaches with `-e` so U-Boot exits DFU directly into `bootm` instead of racing a
+post-detach USB reset (`do_reset`). Confirm the BloodPod home screen appears before
+assuming a boot succeeded.
 
 ### Desktop companion
 

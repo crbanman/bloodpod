@@ -5,7 +5,6 @@ constraints in the architecture notes.
 
 ## Remaining hardware checks
 
-- Trace why a completed DFU transfer occasionally returns to U-Boot until the same image is sent again.
 - After a hardware reset from a hung kernel, load a replacement FIT over USB and confirm it boots.
 
 ## Deferred

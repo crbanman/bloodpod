@@ -13,13 +13,10 @@ if (( ${#targets[@]} != 1 )) || ! [[ ${targets[0]} =~ $target ]]; then
     exit 1
 fi
 
-status=0
-output=$(dfu-util -d "$device" -p "${BASH_REMATCH[1]}" -a payload -D "${1:-build/bloodpod.itb}" -R 2>&1) || status=$?
-printf '%s\n' "$output"
-if (( status == 251 )) && [[ $output == *"100%"*"Done!"*"Resetting USB"* ]]; then
-    echo "Transfer completed. USB reset returned 251. Check the console before retrying." >&2
-elif (( status != 0 )); then
-    exit "$status"
-else
-    echo "Transfer completed. Check the iPod for the BloodPod console."
-fi
+path=${BASH_REMATCH[1]}
+# Download without -R, then issue DFU_DETACH (-e) without a USB bus reset.
+# U-Boot treats a post-detach USB reset as a reboot request (do_reset), which
+# races with exiting dfu into bootm and can reboot back into the picker.
+dfu-util -d "$device" -p "$path" -a payload -D "${1:-build/bloodpod.itb}"
+dfu-util -d "$device" -p "$path" -e
+echo "Transfer completed. Check the iPod for the BloodPod console."
