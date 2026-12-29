@@ -25,7 +25,9 @@ The two games, [Surge](apps/surge/) and [Suture](apps/suture/), were
 ## On the iPod
 
 - **[Home](docs/screenshots/home.png)** shows six built-in tiles from the
-  [app registry](apps/registry.json) and up to two installed apps.
+  [app registry](apps/registry.json) and up to four installed apps.
+  Each app runs in its own hardware-ASID address space whose workspace and
+  Arena state persist across app switches until replaced, removed or faulted.
   Press Home to leave any app.
 - **[Flux](docs/screenshots/flux.png)** fills the screen with a pool of blood.
   Tilt to pour, stir with multiple fingers or flick to scatter drops.
@@ -38,12 +40,19 @@ The two games, [Surge](apps/surge/) and [Suture](apps/suture/), were
   On the GPU dashboard, tap **Hold** to freeze a reading and **Resume** to catch up.
 - **[Files](docs/screenshots/files.png)** previews text and hex on a
   [writable RAM disk](docs/operations/00_development.md#named-ram-files).
-  With the private NAND read program, switch between RAM and the read-only
-  System volume. The Data volume stays closed.
+  With the private NAND read program, cycle between read-only **System**,
+  read-only **Data** and **RAM**, and tap `.app` or `.bplm` files to install
+  apps or load LLM weights straight from NAND.
 - **[System](docs/screenshots/system.png)** shows battery voltage, kernel
   activity and brightness controls.
 - **[Console](docs/screenshots/console.png)** shows live touch coordinates,
   button presses and the hardware timer.
+- **[Standalone apps](docs/operations/00_development.md#install-an-app-in-ram)**
+  extend Home via USB or NAND, including **[TINY LLM](apps/llm/)** (offline
+  Q4 GQA Llama/Qwen3 Transformer inference up to 135M parameters in an 82 MiB
+  Arena), **[POLY 3D](apps/poly/)** (PowerVR MBX Lite 3D renderer),
+  **[SYNTH](apps/synth/)** (24 kHz real-time audio sequencer with background
+  playback) and **[FRACTAL](apps/fractal/)** (VFP11 Mandelbrot/Julia explorer).
 
 The [optional touch build](docs/operations/00_development.md#touchscreen-ram-test)
 uses the iPod’s own firmware and calibration.

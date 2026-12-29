@@ -484,7 +484,7 @@ apps opting into `arena_slice` enter through a 4-instruction
 The size includes a 56-byte trailer with a space-padded 12-byte label
 (ten visible characters) and eleven 32-bit icon rows (bit 10 on the left).
 The kernel validates the metadata and selects a matching or free slot
-after the bundle. Two slots have RAM backing only.
+after the bundle. Four slots have RAM backing only.
 On first-frame acceptance the shell publishes the icon and grants,
 invalidates both Home histories by revision and returns to Home.
 Removing a tag revokes its route, grants and resident address space,

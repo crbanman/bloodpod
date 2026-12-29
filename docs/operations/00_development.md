@@ -136,7 +136,7 @@ command after an edit to replace Ink in place. From Home, run
 `python3 tools/bloodpod.py remove-app INK1` to free its slot.
 These commands use sudo if usbfs requires it.
 
-Two extra apps fit on Home. Each installation lasts until removal or
+Four extra apps fit on Home. Each installation lasts until removal or
 restart. The kernel tests the first frame before publishing a tile.
 An unsuccessful update keeps the previous code, icon and permissions.
 Like a bundled reload, installing replaces the anonymous RAM transfer
@@ -147,11 +147,14 @@ Rename the package and its `<name>_main` export. Set a unique four-character
 uppercase alphanumeric tag, a label of up to ten characters and matching
 `needs` in `app.json`. Supply an 11 × 11 `icon.txt` using `#` and `.`.
 Use `Display` with optional `Input`, `Timer`, `Frames`, `MultiTouch` (requires
-`Input`), `Fullscreen` and `Motion`. Leave the boot
-registry unchanged. The entire package, including artwork, must fit in
-256 KiB. ABI 2 apps receive a 64 KiB workspace and a separate 16 KiB
-stack. Use words 320–16383 for private state between calls. Switching
-apps clears that state. Older ABI 1 builds still receive 320 words.
+`Input`), `Fullscreen`, `Motion`, `Arena` (`1..82` MiB via `arena_mib`),
+`Gpu` (requires `Frames` and `Fullscreen`), `Audio` (requires `Frames` and
+`Input`) and `Surface` (requires `Frames`, `Fullscreen` and `Arena`). Leave the
+boot registry unchanged. The entire package, including artwork, must fit in
+256 KiB. ABI 2 apps receive a 64 KiB workspace and a separate 16 KiB stack
+inside their own hardware-ASID address space; workspace and Arena state
+persist across app switches until replaced, removed or faulted. Older ABI 1
+builds still receive 320 words.
 `make app APP=ink` builds locally. To install a prebuilt package, run
 `python3 tools/bloodpod.py install-app build/ink.app`.
 
@@ -187,6 +190,24 @@ Spikes and the pool send you back, but you keep the gold crosses you
 collected. Jump after the final door to replay. Press Home to exit.
 Remove the game with `python3 tools/bloodpod.py remove-app SUT1`.
 
+Run `make install-app APP=llm` for **[TINY LLM](../../apps/llm/)**, an offline
+freestanding Blood Transformer supporting Q4 GQA Llama, SmolLM2 and Qwen3
+(per-head Q/K RMSNorm) models in an 82 MiB Arena. Convert a model locally into
+gitignored `build/models/` with [tools/export_llm.py](../../tools/export_llm.py)
+(`--synthetic`, `--llama2c` or `--hf-dir`), then stream it directly into the
+app's Arena over high-speed USB (~4.5–5.0 MiB/s) or load it directly from NAND:
+
+```sh
+python3 tools/export_llm.py --hf-dir build/models/supra2-100m --seq-len 256 -o build/models/supra2-100m.bplm
+python3 tools/bloodpod.py llm-load build/models/supra2-100m.bplm --slot 6
+python3 tools/bloodpod.py llm-prompt build/models/supra2-100m.bplm "What is an iPod?" --slot 6 \
+    --tokenizer build/models/supra2-100m/tokenizer.json
+```
+
+Additional standalone apps include [Poly 3D](../../apps/poly/) (`APP=poly`),
+[Synth](../../apps/synth/) (`APP=synth`) and [Fractal](../../apps/fractal/)
+(`APP=fractal`).
+
 ### Reload a bundled app
 
 The boot image includes [System](../../apps/system/main.blood),
@@ -208,8 +229,9 @@ to accept its first display list. System, Console and Flux work offline.
 Run `make deck` for CPU history. Add the GPU tile above for live GPU readings.
 Use only trusted builds and hosts. USB carries unauthenticated native code.
 
-Replacements stay in RAM until reboot. Switching apps clears their
-working state. A malformed image leaves the running app alone. A failed
+Replacements stay in RAM until reboot. Each resident app keeps its own
+hardware-ASID workspace and Arena across app switches until replaced, removed
+or faulted. A malformed image leaves the running app alone. A failed
 first call restores the previous image. Later faults stop the app.
 Reopen Flux, System, Console or Stats from Home. Deck also offers Stats
 and the optional GPU tile.
@@ -271,7 +293,12 @@ one matching product named BloodPod and checks its protocol signature.
 | `python3 tools/bloodpod.py storage` | Temporarily enable FMSS clocks, reset and identify NAND on both chip selects, then restore the gates |
 | `python3 tools/bloodpod.py nand-page 0 128` | Compare two physical page reads on CE0 with the private NAND read program |
 | `python3 tools/bloodpod.py partitions` | Verify the read-only partition map and show both volumes with the private NAND read program |
-| `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth and peak stack use |
+| `python3 tools/bloodpod.py memory` | Show RAM reservations, room for kernel growth, managed pools, VFP11 ID and peak stack use |
+| `python3 tools/bloodpod.py spaces` | List resident per-app ASID address spaces, code sizes, generations and Arena sizes |
+| `python3 tools/bloodpod.py arena-status` | Read direct high-speed USB EP2 Arena streaming status |
+| `python3 tools/bloodpod.py arena-put FILE --slot N` | Stream a raw payload directly into a resident app's Arena |
+| `python3 tools/bloodpod.py llm-load MODEL.bplm --slot N` | Stream a BPLM model into TINY LLM's Arena with atomic offset-0 magic publication |
+| `python3 tools/bloodpod.py llm-prompt MODEL.bplm "TEXT"` | Send a tokenized prompt directly to TINY LLM's Arena mailbox |
 | `python3 tools/bloodpod.py screenshot build/screen.png` | Save the current 320 × 480 screen as a lossless PNG |
 | `python3 tools/bloodpod.py user-test` | Run the built-in user program, check preemption and fault recovery, and return to Home |
 | `python3 tools/bloodpod.py restart` | Request a watchdog restart into the picker |
@@ -303,10 +330,15 @@ On the test iPod, expect 713,031,680 bytes for System and 7,334,961,152
 for Data. An interrupted scan can be started again. A dirty YAFTL record
 or invalid checksum stops the scan without attempting a repair.
 
-With this image, **Files** opens on System. Tap **RAM** or **System** at
-the volume root to switch. To check System, open **Applications**, tap **Next**
+With this image, **Files** opens on System. Tap **DATA**, **RAM** or **SYSTEM**
+at the volume root to cycle between read-only System, read-only Data and
+writable RAM. To check System, open **Applications**, tap **Next**
 then **Prev**, and tap **Up** to return to the same page of System.
-Red folders open. Gray entries are unavailable. The
+Red folders open. Highlighted `.app` and `.bplm` files load straight from NAND:
+tapping a `.app` stages and installs it onto Home through `load_app`, and
+tapping a `.bplm` streams it directly into `TINY LLM`'s resident 82 MiB Arena
+(~4.0–4.5 MiB/s with full double-read verification) and opens `TINY LLM`.
+Gray entries are unavailable. The
 [directory browser](../internals/01_architecture.md#system-directory-listings)
 omits dot names and NUL-prefixed metadata. It shows up to 20 characters
 and substitutes a question mark for unsupported glyphs. Home cancels a
